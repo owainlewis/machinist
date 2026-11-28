@@ -133,13 +133,23 @@ func isMigrationPath(lower string) bool {
 }
 
 func isTestFile(path string) bool {
-	base := strings.ToLower(filepath.Base(path))
-	return strings.HasSuffix(base, "_test.go") ||
+	clean := strings.ToLower(filepath.ToSlash(strings.TrimPrefix(path, "./")))
+	base := filepath.Base(clean)
+	if strings.HasSuffix(base, "_test.go") ||
 		strings.Contains(base, ".test.") ||
 		strings.Contains(base, ".spec.") ||
 		(strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py")) ||
 		strings.HasSuffix(base, "_test.py") ||
-		strings.HasSuffix(base, ".rs")
+		strings.HasSuffix(base, ".rs") {
+		return true
+	}
+	if strings.HasPrefix(clean, "__tests__/") || strings.Contains(clean, "/__tests__/") {
+		switch filepath.Ext(base) {
+		case ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts":
+			return true
+		}
+	}
+	return false
 }
 
 func findSkippedTests(patch string) []string {

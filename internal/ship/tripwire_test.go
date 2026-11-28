@@ -40,6 +40,7 @@ func TestCheckTripwireCatchesProtectedPathsAndSkippedTests(t *testing.T) {
 				"db/migrations/004_drop_users.sql",
 				"pkg/calc/calc_test.go",
 				"web/app.test.js",
+				"src/__tests__/widget.js",
 				"src/lib.rs",
 			}, "\x00")+"\x00")
 		case len(args) >= 3 && args[0] == "diff" && args[1] == "--no-renames" && args[2] == "--unified=0":
@@ -54,6 +55,10 @@ func TestCheckTripwireCatchesProtectedPathsAndSkippedTests(t *testing.T) {
 				"@@ -5,0 +6 @@",
 				"+test.skip('broken', () => {});",
 				"+  xit('also skipped', () => {});",
+				"--- a/src/__tests__/widget.js",
+				"+++ b/src/__tests__/widget.js",
+				"@@ -1,0 +2 @@",
+				"+describe.skip('widget', () => {});",
 				"--- a/src/lib.rs",
 				"+++ b/src/lib.rs",
 				"@@ -20,0 +21 @@",
@@ -75,6 +80,7 @@ func TestCheckTripwireCatchesProtectedPathsAndSkippedTests(t *testing.T) {
 		"skips tests in pkg/calc/calc_test.go (t.Skip)",
 		"skips tests in web/app.test.js (test.skip)",
 		"skips tests in web/app.test.js (xit)",
+		"skips tests in src/__tests__/widget.js (describe.skip)",
 		"skips tests in src/lib.rs (#[ignore])",
 	}
 	if strings.Join(findings, "\n") != strings.Join(want, "\n") {
