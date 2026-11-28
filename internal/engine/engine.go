@@ -539,17 +539,21 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 				}
 			}
 		}
-		if run, runErr := e.Store.Run(ctx, runID); runErr == nil {
-			if ticket, tkErr := e.Store.Ticket(ctx, run.TicketID); tkErr == nil {
-				gate = e.lookupGate(ticket.Agent, gateStepName)
-				if ticket.Automation() && (gate == nil || gate.TimeoutMillis <= 0) {
-					automationNoTimeout = true
-					runStatus = tickets.RunFailed
-					checkpoint = nil
-				} else {
-					remainingTimeoutMillis = e.remainingBudgetMillisFor(run, ticket)
-				}
-			}
+		run, err := e.Store.Run(ctx, runID)
+		if err != nil {
+			return err
+		}
+		ticket, err := e.Store.Ticket(ctx, run.TicketID)
+		if err != nil {
+			return err
+		}
+		gate = e.lookupGate(ticket.Agent, gateStepName)
+		if ticket.Automation() && (gate == nil || gate.TimeoutMillis <= 0) {
+			automationNoTimeout = true
+			runStatus = tickets.RunFailed
+			checkpoint = nil
+		} else {
+			remainingTimeoutMillis = e.remainingBudgetMillisFor(run, ticket)
 		}
 	}
 	var reviews *tickets.Reviews

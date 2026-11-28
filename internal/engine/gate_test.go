@@ -1,10 +1,13 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -587,4 +590,120 @@ printf 'Finished on runner-b.\n' > "$MACHINIST_DIR/result.md"
 	if final.State != tickets.StateDone {
 		t.Fatalf("final.State = %q, want %q", final.State, tickets.StateDone)
 	}
+}
+
+type failFirstContext struct {
+	context.Context
+	mu      sync.Mutex
+	failed  bool
+	inFault bool
+	err     error
+}
+
+var closedContextChan = func() <-chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
+
+func (c *failFirstContext) Done() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.failed {
+		c.failed = true
+		c.inFault = true
+		return closedContextChan
+	}
+	c.inFault = false
+	return c.Context.Done()
+}
+
+func (c *failFirstContext) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.inFault {
+		return c.err
+	}
+	return c.Context.Err()
+}
+
+func TestCompleteWaitingReturnsStoreErrors(t *testing.T) {
+	t.Run("missing run returns ErrNotFound", func(t *testing.T) {
+		e := newEngine(t)
+		err := e.Complete(t.Context(), "run_missing", protocol.Completion{
+			State:    tickets.RunWaiting,
+			GateStep: "approve-spec",
+		})
+		if !errors.Is(err, tickets.ErrNotFound) {
+			t.Fatalf("Complete(missing) = %v, want %v", err, tickets.ErrNotFound)
+		}
+	})
+
+	t.Run("transient store error fails closed without parking automated job", func(t *testing.T) {
+		e := newEngine(t)
+		e.Factory = &factory.Factory{Presets: map[string]factory.Preset{
+			"deploy": {
+				Name:    "deploy",
+				Timeout: time.Hour,
+				Steps: []runner.Step{
+					{Name: "checkout", Run: "checkout.sh"},
+					{Name: "staging", Run: "deploy.sh staging"},
+					{Name: "approve-prod", Gate: &runner.Gate{Message: "Promote?"}},
+					{Name: "prod", Run: "deploy.sh prod"},
+				},
+			},
+		}}
+		tk, _, err := e.Store.CreateTicket(t.Context(), tickets.NewTicket{
+			Source:    "schedule:nightly-deploy",
+			Repo:      "owner/repo",
+			Title:     "Nightly deploy",
+			Body:      "Deploy nightly",
+			Agent:     "deploy",
+			CreatedBy: "automation",
+			SourceKey: "sched:nightly:transient",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := assignRun(t, e)
+
+		transientErr := context.DeadlineExceeded
+		ctx := &failFirstContext{Context: t.Context(), err: transientErr}
+		err = e.Complete(ctx, req.RunID, protocol.Completion{
+			State:      tickets.RunWaiting,
+			GateStep:   "approve-prod",
+			Checkpoint: &protocol.Checkpoint{FailedStep: "approve-prod", HeadSHA: "abc123"},
+		})
+		if !errors.Is(err, transientErr) {
+			t.Fatalf("Complete(transient error) = %v, want %v", err, transientErr)
+		}
+
+		// Ticket must remain working and run must remain running so the runner can retry.
+		got, err := e.Store.Ticket(t.Context(), tk.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State != tickets.StateWorking {
+			t.Fatalf("state after transient error = %q, want %q", got.State, tickets.StateWorking)
+		}
+		run, err := e.Store.Run(t.Context(), req.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Status != tickets.RunRunning {
+			t.Fatalf("run.Status = %q, want %q", run.Status, tickets.RunRunning)
+		}
+
+		// Retrying once the transient error clears enforces the automation rule cleanly.
+		if err := e.Complete(t.Context(), req.RunID, protocol.Completion{
+			State:      tickets.RunWaiting,
+			GateStep:   "approve-prod",
+			Checkpoint: &protocol.Checkpoint{FailedStep: "approve-prod", HeadSHA: "abc123"},
+		}); err != nil {
+			t.Fatalf("Complete retry: %v", err)
+		}
+		if got := state(t, e, tk.ID); got != tickets.StateFailed {
+			t.Fatalf("state after retry = %q, want %q", got, tickets.StateFailed)
+		}
+	})
 }

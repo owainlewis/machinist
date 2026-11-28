@@ -364,6 +364,31 @@ func resolveRestoreBase(ctx context.Context, dir string, env []string, baseRef s
 	return "", fmt.Errorf("cannot resolve base ref %q", baseRef)
 }
 
+func resolveCheckpointBaseSHA(ctx context.Context, dir string, env []string, base string) (string, error) {
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "git", "merge-base", base, "HEAD")
+	cmd.Dir = dir
+	cmd.Env = env
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err == nil {
+		if sha := strings.TrimSpace(stdout.String()); sha != "" {
+			return sha, nil
+		}
+	} else {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+			msg := strings.TrimSpace(stderr.String())
+			if msg == "" {
+				msg = err.Error()
+			}
+			return "", errors.New(msg)
+		}
+	}
+	return gitStdout(ctx, dir, env, "rev-parse", "--verify", base+"^{commit}")
+}
+
 func captureCommitPatch(ctx context.Context, workspace Workspace, env []string, branch string) (string, string, []byte, error) {
 	base, err := resolveCheckpointBase(ctx, workspace.Directory, env, branch)
 	if err != nil {
@@ -375,7 +400,7 @@ func captureCommitPatch(ctx context.Context, workspace Workspace, env []string, 
 		}
 		return "", "", nil, nil
 	}
-	baseSHA, err := gitStdout(ctx, workspace.Directory, env, "rev-parse", "--verify", base+"^{commit}")
+	baseSHA, err := resolveCheckpointBaseSHA(ctx, workspace.Directory, env, base)
 	if err != nil {
 		return "", "", nil, err
 	}

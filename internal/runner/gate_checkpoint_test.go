@@ -170,6 +170,102 @@ printf 'Restored pinned base cleanly.\n' > "$MACHINIST_DIR/result.md"
 	}
 }
 
+func TestGateMultiGateCheckpointPinsMergeBaseWhenOriginAdvancesWithConflict(t *testing.T) {
+	bare := initBareRemote(t)
+
+	probe := t.TempDir()
+	runTestGit(t, probe, "clone", "--quiet", bare, ".")
+	initialBaseSHA := runTestGit(t, probe, "rev-parse", "HEAD")
+
+	steps := func(failSpec, failImpl bool) []Step {
+		specRun := `
+printf 'agent spec version\n' > README.md
+git add README.md
+git commit -m "Agent spec commit"
+printf 'Spec details\n' > "$MACHINIST_DIR/spec.md"
+`
+		if failSpec {
+			specRun = `exit 99`
+		}
+		implRun := `
+grep -q "Spec details" "$MACHINIST_DIR/spec.md"
+printf 'agent impl version\n' > README.md
+git add README.md
+git commit -m "Agent impl commit"
+printf 'Impl details\n' > "$MACHINIST_DIR/impl.md"
+`
+		if failImpl {
+			implRun = `exit 99`
+		}
+		return []Step{
+			{Name: "checkout", Run: checkoutScript(bare)},
+			{Name: "spec", Run: specRun},
+			{Name: "approve-spec", Gate: &Gate{Message: "Approve spec?", Details: "spec.md"}},
+			{Name: "implement", Run: implRun},
+			{Name: "approve-prod", Gate: &Gate{Message: "Approve prod?", Details: "impl.md"}},
+			{Name: "deploy", Run: `
+test "$(git rev-parse HEAD~2)" = "` + initialBaseSHA + `"
+test "$(git log -1 --format=%s)" = "Agent impl commit"
+test "$(git log -1 --skip=1 --format=%s)" = "Agent spec commit"
+test "$(cat README.md)" = "agent impl version"
+grep -q "Impl details" "$MACHINIST_DIR/impl.md"
+printf 'Deployed multi-gate cleanly.\n' > "$MACHINIST_DIR/result.md"
+`},
+		}
+	}
+
+	// Run 1: pause at the first gate.
+	res1, _ := run(t, stepsRequest(steps(false, false)...))
+	if res1.State != StateWaiting || res1.GateStep != "approve-spec" || res1.Checkpoint == nil {
+		t.Fatalf("res1 = %+v", res1)
+	}
+	if res1.Checkpoint.BaseSHA != initialBaseSHA {
+		t.Fatalf("res1.Checkpoint.BaseSHA = %q, want %q", res1.Checkpoint.BaseSHA, initialBaseSHA)
+	}
+
+	// While waiting at the first gate, origin/main advances with a conflicting commit on README.md.
+	advancer := t.TempDir()
+	runTestGit(t, advancer, "clone", "--quiet", bare, ".")
+	if err := os.WriteFile(filepath.Join(advancer, "README.md"), []byte("upstream conflicting change on main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, advancer, "add", "README.md")
+	runTestGit(t, advancer, "commit", "-m", "Upstream conflicting change")
+	runTestGit(t, advancer, "push", "origin", "main")
+	advancedMainSHA := runTestGit(t, advancer, "rev-parse", "HEAD")
+	if advancedMainSHA == initialBaseSHA {
+		t.Fatal("expected origin/main to advance")
+	}
+
+	// Run 2: resume from implement on a fresh workspace where origin/HEAD is now advancedMainSHA,
+	// commit additional work, and pause at the second gate.
+	req2 := stepsRequest(steps(true, false)...)
+	req2.ResumeFromStep = "implement"
+	req2.Checkpoint = res1.Checkpoint
+
+	res2, _ := run(t, req2)
+	if res2.State != StateWaiting || res2.GateStep != "approve-prod" || res2.Checkpoint == nil {
+		t.Fatalf("res2 = %+v", res2)
+	}
+	if res2.Checkpoint.BaseSHA != initialBaseSHA {
+		t.Fatalf("res2.Checkpoint.BaseSHA = %q, want merge-base %q (not advanced origin/HEAD %q)", res2.Checkpoint.BaseSHA, initialBaseSHA, advancedMainSHA)
+	}
+
+	// Run 3: resume from deploy on another fresh workspace; restoreCheckpoint must reset
+	// to initialBaseSHA and apply both commits without conflicting with advancedMainSHA.
+	req3 := stepsRequest(steps(true, true)...)
+	req3.ResumeFromStep = "deploy"
+	req3.Checkpoint = res2.Checkpoint
+
+	res3, _ := run(t, req3)
+	if res3.State != StateSucceeded {
+		t.Fatalf("res3 = %+v", res3)
+	}
+	if res3.Report == nil || res3.Report.Summary != "Deployed multi-gate cleanly." {
+		t.Fatalf("res3.Report = %+v", res3.Report)
+	}
+}
+
 func TestGateCheckpointEmptyPatchPinsHeadSHA(t *testing.T) {
 	bare := initBareRemote(t)
 
