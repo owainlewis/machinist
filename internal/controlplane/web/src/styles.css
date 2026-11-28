@@ -222,6 +222,7 @@ a.source:hover span { text-decoration: underline; }
 .board-card[data-state="running"], .board-card[data-state="waiting_for_ci"] { border-color: color-mix(in srgb, var(--info) 36%, var(--border)); background: linear-gradient(180deg, color-mix(in srgb, var(--info) 6%, var(--surface)), var(--surface) 60%); }
 .board-card[data-state="needs_you"], .board-card[data-state="waiting"] { border-color: color-mix(in srgb, var(--warning) 40%, var(--border)); }
 .gate-badge { display: inline-flex; flex-shrink: 0; align-items: center; gap: 5px; border-radius: 999px; background: var(--warning-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 28%, transparent); padding: 1px 8px 1px 6px; color: var(--warning); font-size: 11.5px; line-height: 17px; font-weight: 500; white-space: nowrap; }
+.preset-badge { display: inline-flex; flex-shrink: 0; align-items: center; border: 1px solid var(--border); border-radius: 6px; background: var(--muted); padding: 1px 7px; color: var(--muted-foreground); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; line-height: 17px; white-space: nowrap; }
 .board-card[data-state="running"]::before, .board-card[data-state="waiting_for_ci"]::before { position: absolute; top: 0; left: 0; width: 100%; height: 2px; background: linear-gradient(90deg, transparent, var(--info), transparent); background-size: 50% 100%; background-repeat: no-repeat; animation: run-sweep 1.8s ease-in-out infinite; content: ""; }
 .board-card-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 18px; color: var(--faint); font-size: 11.5px; line-height: 18px; }
 .board-card-repo { display: inline-flex; min-width: 0; align-items: center; gap: 6px; color: var(--muted-foreground); }
@@ -294,6 +295,13 @@ a.source:hover span { text-decoration: underline; }
 .merge-gate-decision-approved svg { color: var(--success); }
 .merge-gate-decision-review svg { color: var(--warning); }
 .merge-gate-reason { margin: 0; }
+.triggered-jobs { display: flex; flex-direction: column; gap: 10px; }
+.triggered-jobs .label { display: inline-flex; align-items: center; gap: 6px; }
+.triggered-jobs-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.triggered-job { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--background); padding: 8px 12px; }
+.triggered-job-link { min-width: 0; flex: 1 1 200px; color: var(--foreground); font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+.triggered-job-link:hover { color: var(--info); text-decoration: underline; }
+.triggered-job-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .job-page .prose a { color: var(--info); overflow-wrap: anywhere; }
 .job-page .prose a:hover { text-decoration: underline; }
 .run-again, .cancel-job, .delete-job { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }

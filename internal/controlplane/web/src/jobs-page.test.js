@@ -266,7 +266,8 @@ test("Board cards and List rows show Low, Medium, and High merge-gate risk badge
   assert.equal(highBadge.textContent, "High");
 
   const plainCard = cardByTitle("Plain queued job");
-  assert.equal(plainCard.querySelector(".board-card-foot"), null, "queued card without PR or risk keeps no footer");
+  assert.equal(plainCard.querySelector(".preset-badge")?.textContent, "default", "queued card shows its preset badge");
+  assert.equal(plainCard.querySelector(".pr-chip"), null);
   assert.equal(plainCard.querySelector(".risk-badge"), null);
 
   const legacyCard = cardByTitle("Legacy PR without merge gate");
@@ -390,4 +391,40 @@ test("Board places waiting gate jobs in Review with a Gate badge and includes th
   await act(async () => listButton.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   const rowByTitle = title => [...document.querySelectorAll("table.jobs tbody tr")].find(row => row.querySelector(".job-title")?.textContent === title);
   assert.match(rowByTitle("Approve production deploy").querySelector(".pill.pill-warning")?.textContent || "", /Waiting/);
+});
+
+test("Board cards show preset badges and Trigger source icon so parent and child jobs are distinct", { timeout: 30000 }, async context => {
+  const { dom, cleanup } = setupDOM("board");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    cleanup();
+  });
+
+  const tickets = [
+    {
+      ...makeTicket(1, { state: "done", source: "linear", minutesAgo: 2 }),
+      title: "Ship billing v2",
+      agent: "feature",
+    },
+    {
+      ...makeTicket(2, { state: "working", source: "trigger", minutesAgo: 1 }),
+      title: "Ship billing v2",
+      agent: "deploy",
+      parent_ticket_id: "t_0001",
+    },
+  ];
+
+  const { JobsPage } = await server.ssrLoadModule("/src/jobs-page.jsx");
+  await act(async () => root.render(React.createElement(JobsPage, { tickets, runners: [], loaded: true })));
+
+  const doneCard = document.querySelector('[aria-labelledby="board-done"] .board-card');
+  const queuedCard = document.querySelector('[aria-labelledby="board-queued"] .board-card');
+  assert.equal(doneCard.querySelector(".preset-badge")?.textContent, "feature");
+  assert.equal(queuedCard.querySelector(".preset-badge")?.textContent, "deploy");
+  assert.ok(queuedCard.querySelector('.source[data-source="trigger"] svg'), "trigger source renders its icon");
+  assert.equal(queuedCard.querySelector('.source[data-source="trigger"]')?.getAttribute("title"), "Trigger");
 });
