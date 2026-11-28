@@ -65,11 +65,54 @@ func (i *Intake) Run(ctx context.Context, request RunRequest, by string) (ticket
 	})
 }
 
+// TriggerRequest starts a linked child job from a parent job's trigger step or
+// on_merge rule. Key makes it idempotent across retries.
+type TriggerRequest struct {
+	Key            string
+	Preset         string
+	Repo           string
+	Prompt         string
+	Vars           map[string]string
+	ParentTicketID string
+	MergeSHA       string
+	SourceURL      string
+	By             string
+}
+
+// Trigger creates a linked child job idempotently with Source "trigger" and
+// Origin tickets.OriginTrigger. The bool reports whether this call created it.
+func (i *Intake) Trigger(ctx context.Context, request TriggerRequest) (tickets.Ticket, bool, error) {
+	if request.Key == "" {
+		return tickets.Ticket{}, false, invalid("key is required")
+	}
+	if request.Preset == "" {
+		return tickets.Ticket{}, false, invalid("preset is required")
+	}
+	by := strings.TrimSpace(request.By)
+	if by == "" {
+		by = tickets.OriginTrigger
+	}
+	return i.start(ctx, start{
+		source:         tickets.OriginTrigger,
+		origin:         tickets.OriginTrigger,
+		link:           request.SourceURL,
+		key:            request.Key,
+		preset:         request.Preset,
+		repo:           request.Repo,
+		prompt:         request.Prompt,
+		vars:           request.Vars,
+		parentTicketID: request.ParentTicketID,
+		mergeSHA:       request.MergeSHA,
+		by:             by,
+	})
+}
+
 // start is a job from any source that names its preset, repository and prompt.
 // origin is where it came from, such as web or linear, and link is the URL
 // of the original issue or message, if there is one.
 type start struct {
 	source, origin, link, key, preset, repo, prompt, harness, model, by string
+	parentTicketID, mergeSHA                                            string
 	vars                                                                map[string]string
 	runsOn                                                              []string
 }
@@ -118,19 +161,21 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 		return tickets.Ticket{}, false, invalid("prompt is required")
 	}
 	return i.Store.CreateTicket(ctx, tickets.NewTicket{
-		Source:    job.source,
-		Origin:    job.origin,
-		SourceURL: job.link,
-		Repo:      repository,
-		Title:     title(prompt),
-		Body:      prompt,
-		Agent:     job.preset,
-		Harness:   job.harness,
-		Model:     job.model,
-		RunsOn:    job.runsOn,
-		Vars:      resolvedVars,
-		CreatedBy: job.by,
-		SourceKey: job.key,
+		Source:         job.source,
+		Origin:         job.origin,
+		SourceURL:      job.link,
+		Repo:           repository,
+		Title:          title(prompt),
+		Body:           prompt,
+		Agent:          job.preset,
+		Harness:        job.harness,
+		Model:          job.model,
+		RunsOn:         job.runsOn,
+		Vars:           resolvedVars,
+		ParentTicketID: job.parentTicketID,
+		MergeSHA:       job.mergeSHA,
+		CreatedBy:      job.by,
+		SourceKey:      job.key,
 	})
 }
 

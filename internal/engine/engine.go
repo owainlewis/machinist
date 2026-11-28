@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,6 +61,23 @@ type TokenMinter func(ctx context.Context, repository string) (string, error)
 // IdentityFinder returns the name and email that runs commit as.
 type IdentityFinder func(ctx context.Context) (name, email string, err error)
 
+// TriggerRequest describes a linked child job created from a parent run's
+// trigger step (or on_merge rule).
+type TriggerRequest struct {
+	Key            string
+	Preset         string
+	Repo           string
+	Prompt         string
+	Vars           map[string]string
+	ParentTicketID string
+	MergeSHA       string
+	SourceURL      string
+	By             string
+}
+
+// TriggerStarter creates a linked child job idempotently via Intake.
+type TriggerStarter func(ctx context.Context, request TriggerRequest) (tickets.Ticket, bool, error)
+
 type Options struct {
 	Store      *tickets.Store
 	Factory    *factory.Factory
@@ -83,6 +101,10 @@ type Options struct {
 	// Notify, when set, tells someone when a job pauses at an approval gate,
 	// opens a pull request that waits for a person, or fails.
 	Notify Notifier
+	// Trigger, when set, starts linked child jobs requested by trigger steps.
+	Trigger TriggerStarter
+	// PublicURL, when set, links triggered child jobs back to their parent job.
+	PublicURL string
 	// GitHubToken, when set, gives each run its own token for its repository.
 	// Without it, a runner uses its own GH_TOKEN.
 	GitHubToken TokenMinter
@@ -443,6 +465,8 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 	return &runner.RunRequest{
 		RunID:          claim.Run.ID,
 		TicketID:       claim.Ticket.ID,
+		ParentTicketID: claim.Ticket.ParentTicketID,
+		MergeSHA:       claim.Ticket.MergeSHA,
 		Preset:         preset.Name,
 		Repository:     claim.Ticket.Repo,
 		Branch:         claim.Ticket.Branch(),
@@ -504,6 +528,11 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	}
 	if len(completion.GateDetails) > protocol.MaxControlFileBytes {
 		return fmt.Errorf("%w: gate details is larger than %d bytes", ErrInvalidCompletion, protocol.MaxControlFileBytes)
+	}
+	for _, trig := range completion.Triggers {
+		if strings.TrimSpace(trig.Step) == "" || strings.TrimSpace(trig.Preset) == "" {
+			return fmt.Errorf("%w: trigger step and preset are required", ErrInvalidCompletion)
+		}
 	}
 	reason := completion.Error
 	report := completion.Report
@@ -586,7 +615,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			}
 		}
 	}
-	return e.completeRun(ctx, tickets.RunCompletion{RunID: runID, Status: runStatus, Report: runReport, Tokens: completion.Tokens, Cost: completion.Cost, Stages: completion.Stages, Patch: completion.Patch, FailedStep: failedStep, Checkpoint: checkpoint}, func(ticket tickets.Ticket, status string) tickets.Transition {
+	ticket, transitioned, err := e.completeRunWithResult(ctx, tickets.RunCompletion{RunID: runID, Status: runStatus, Report: runReport, Tokens: completion.Tokens, Cost: completion.Cost, Stages: completion.Stages, Patch: completion.Patch, FailedStep: failedStep, Checkpoint: checkpoint}, func(ticket tickets.Ticket, status string) tickets.Transition {
 		if automationNoTimeout {
 			return tickets.Transition{
 				State:   tickets.StateFailed,
@@ -631,6 +660,63 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		}
 		return transition
 	})
+	if err != nil {
+		return err
+	}
+	if transitioned && len(completion.Triggers) > 0 && (runStatus == tickets.RunSucceeded || runStatus == tickets.RunWaiting) {
+		e.fireTriggers(ctx, ticket, runID, completion.Triggers)
+	}
+	return nil
+}
+
+func (e *Engine) fireTriggers(ctx context.Context, parent tickets.Ticket, runID string, triggers []protocol.TriggerRequest) {
+	if e.Trigger == nil {
+		return
+	}
+	prompt := parent.Title
+	if entries, err := e.Store.Entries(ctx, parent.ID); err == nil {
+		for _, entry := range entries {
+			if entry.Kind == tickets.EntryRequest && strings.TrimSpace(entry.Body) != "" {
+				prompt = entry.Body
+				break
+			}
+		}
+	}
+	parentURL := ""
+	if base := strings.TrimRight(strings.TrimSpace(e.PublicURL), "/"); base != "" {
+		parentURL = base + "/#/jobs/" + url.PathEscape(parent.ID)
+	}
+	e.mu.RLock()
+	fac := e.Factory
+	e.mu.RUnlock()
+	for _, trig := range triggers {
+		childVars := make(map[string]string)
+		if fac != nil {
+			if targetPreset, ok := fac.Preset(trig.Preset); ok {
+				for name, value := range parent.Vars {
+					if _, declared := targetPreset.Inputs[name]; declared {
+						childVars[name] = value
+					}
+				}
+			}
+		}
+		maps.Copy(childVars, trig.Vars)
+		if len(childVars) == 0 {
+			childVars = nil
+		}
+		if _, _, err := e.Trigger(ctx, TriggerRequest{
+			Key:            "trigger:" + runID + ":" + trig.Step,
+			Preset:         trig.Preset,
+			Repo:           parent.Repo,
+			Prompt:         prompt,
+			Vars:           childVars,
+			ParentTicketID: parent.ID,
+			SourceURL:      parentURL,
+			By:             tickets.OriginTrigger,
+		}); err != nil {
+			fmt.Fprintf(e.Log, "machinist: trigger step %s -> preset %s for job %s: %v\n", trig.Step, trig.Preset, parent.ID, err)
+		}
+	}
 }
 
 func (e *Engine) lookupGate(presetName, stepName string) *runner.Gate {
@@ -706,11 +792,16 @@ func (e *Engine) apply(ctx context.Context, ticketID, from string, transition ti
 }
 
 func (e *Engine) completeRun(ctx context.Context, completion tickets.RunCompletion, decide func(tickets.Ticket, string) tickets.Transition) error {
+	_, _, err := e.completeRunWithResult(ctx, completion, decide)
+	return err
+}
+
+func (e *Engine) completeRunWithResult(ctx context.Context, completion tickets.RunCompletion, decide func(tickets.Ticket, string) tickets.Transition) (tickets.Ticket, bool, error) {
 	ticket, transitioned, err := e.Store.CompleteRun(ctx, completion, decide)
 	if err == nil && transitioned {
 		e.notifyIfNeeded(ticket)
 	}
-	return err
+	return ticket, transitioned, err
 }
 
 func (e *Engine) setShipping(ctx context.Context, listed tickets.Ticket, shipped tickets.Shipped) error {
