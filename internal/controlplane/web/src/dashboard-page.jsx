@@ -7,8 +7,8 @@ import { Source } from "./source-mark.jsx";
 import {
   autoMergeRate, availableRepos, dailyTouchTrend, dayLabel, doneRate, formatCostPerPR, formatCount,
   formatMedianCost, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
-  handsFreeMerges, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, monthSpendOf,
-  niceMax, outcomes, plural, ranges, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays,
+  handsFreeMerges, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, monthSpendOf,
+  niceMax, outcomes, plural, ranges, runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays,
   stepSeries, stewardDetail, tabs, touchParts, unreportedNote,
 } from "./dashboard.js";
 
@@ -175,7 +175,7 @@ function ExecutionSection({ current }) {
   return <section className="dashboard-section" aria-labelledby="execution-heading">
     <h2 id="execution-heading" className="label">Execution, in the last {current.days} days</h2>
     <div className="stat-tiles stat-tiles-4">
-      <StatTile label="Runs" value={formatCount(runs.total)} detail={`${formatCount(current.jobs?.active)} jobs active`} trend={current.daily.map(runsOn)} />
+      <StatTile label="Runs" value={formatCount(runs.total)} detail={runsActiveDetail(current.jobs)} trend={current.daily.map(runsOn)} />
       <StatTile label="Run success" value={formatPercent(current.success_rate)} detail={finished ? `${formatCount(runs.succeeded)} of ${formatCount(finished)} runs` : "No finished runs"} />
       <StatTile label="Median run" value={formatMillis(current.run_millis?.median)} detail={current.run_millis?.p90 != null ? `90% under ${formatMillis(current.run_millis.p90)}` : "No finished runs"} />
       <StatTile label="Median wait" value={formatMillis(current.wait_millis?.median)} detail={current.wait_millis?.p90 != null ? `90% under ${formatMillis(current.wait_millis.p90)}` : "No runs started"} />
@@ -259,7 +259,7 @@ function OverviewTab({ current }) {
       <StatTile label="Merge rate" value={formatPercent(current.prs?.merge_rate)}
         detail={current.prs?.opened ? `${formatCount(current.prs?.merged)} of ${formatCount(current.prs?.opened)} opened PRs` : "No opened PRs"} />
       <StatTile label="Jobs" value={formatCount(current.jobs.total)}
-        detail={`${formatCount(current.jobs.done)} done · ${formatCount(current.jobs.active)} active · ${formatCount(current.jobs.failed)} failed`}
+        detail={jobsDetail(current.jobs)}
         trend={current.daily.map(day => day.jobs)} />
     </div>
     <MergeSection cycle={current.cycle} touches={current.touches} days={current.days} daily={current.daily} />

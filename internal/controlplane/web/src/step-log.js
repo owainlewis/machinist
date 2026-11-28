@@ -89,6 +89,7 @@ export function pipeline(presetSteps = [], ran = [], runStatus = "") {
 
 // stepTime is how long a step took, or, while it runs, how long it has run.
 export function stepTime(step, now = Date.now()) {
+  if (step.state === "waiting") return "";
   if (step.state === "running" && step.started_at) return formatDuration(now - Date.parse(step.started_at));
   return step.duration_millis != null ? formatDuration(step.duration_millis) : "";
 }

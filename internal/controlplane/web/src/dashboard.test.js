@@ -6,8 +6,8 @@ import { createServer } from "vite";
 import {
   autoMergeRate, availableRepos, dailyTouchTrend, dayLabel, doneRate, formatCostPerPR,
   formatMedianCost, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
-  handsFreeMerges, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, niceMax,
-  runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays, stepSeries, stewardDetail,
+  handsFreeMerges, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, niceMax,
+  runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays, stepSeries, stewardDetail,
   touchParts, unreportedNote,
 } from "./dashboard.js";
 
@@ -107,9 +107,18 @@ test("a day's runs add up its outcomes", () => {
   assert.equal(dayLabel("2026-11-18"), "Nov 18");
 });
 
-test("done rate leaves out jobs still running", () => {
-  assert.equal(doneRate({ jobs: { total: 5, active: 2, done: 2, failed: 1 } }), 2 / 3);
-  assert.ok(Number.isNaN(doneRate({ jobs: { total: 1, active: 1 } })));
+test("done rate leaves out jobs still running or waiting at a gate", () => {
+  assert.equal(doneRate({ jobs: { total: 6, active: 2, waiting: 1, done: 2, failed: 1 } }), 2 / 3);
+  assert.ok(Number.isNaN(doneRate({ jobs: { total: 2, active: 1, waiting: 1 } })));
+});
+
+test("jobsDetail and runsActiveDetail surface waiting counts only when waiting jobs exist", () => {
+  assert.equal(jobsDetail({ done: 5, active: 1, waiting: 0, failed: 2 }), "5 done · 1 active · 2 failed");
+  assert.equal(jobsDetail({ done: 5, active: 1, failed: 2 }), "5 done · 1 active · 2 failed");
+  assert.equal(jobsDetail({ done: 5, active: 1, waiting: 3, failed: 2 }), "5 done · 1 active · 3 waiting · 2 failed");
+  assert.equal(runsActiveDetail({ active: 2, waiting: 0 }), "2 jobs active");
+  assert.equal(runsActiveDetail({ active: 2 }), "2 jobs active");
+  assert.equal(runsActiveDetail({ active: 2, waiting: 3 }), "2 jobs active · 3 waiting");
 });
 
 test("a sparkline spans its box, with the largest day at the top", () => {
@@ -367,6 +376,60 @@ test("Dashboard tabs show Overview, Models (with By step & cost_unknown), Spendi
   await act(async () => document.querySelector("#tab-overview").click());
   await eventually(() => assert.ok(document.querySelector('[role="tabpanel"]#panel-overview')));
   assert.equal(document.querySelector('[aria-labelledby="merge-gate-heading"]'), null);
+});
+
+test("Dashboard Overview surfaces waiting gate counts in Jobs and Runs tiles when waiting jobs exist", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/dashboard" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "Event", "MouseEvent", "HTMLElement", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  const stats = {
+    days: 14,
+    repositories: ["owner/app"],
+    jobs: { total: 9, active: 1, waiting: 2, done: 5, failed: 1, cancelled: 0 },
+    runs: { total: 10, succeeded: 8, failed: 1, cancelled: 0 },
+    success_rate: 8 / 9,
+    run_millis: { median: 60_000, p90: 120_000 },
+    wait_millis: { median: 2_000, p90: 5_000 },
+    daily: [{ day: "2026-11-28", jobs: 3, succeeded: 2, failed: 0, cancelled: 0, opened: 1, merged: 1, cost: 1.0, has_cost: true, tokens: 10_000, cost_unknown: 0, touches: 0, steps: {} }],
+    presets: [],
+    repos: [],
+    sources: [],
+    models: [],
+    model_steps: [],
+    prs: { opened: 1, merged: 1, merge_rate: 1 },
+    cycle: { merged: 1, reviewed: 0 },
+    touches: { replies: 0, reruns: 0, reviews: 0, per_pr: 0 },
+    steward: { retries: 0, rescued: 0 },
+    steps: [],
+  };
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => stats });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+
+  const { DashboardPage } = await server.ssrLoadModule("/src/dashboard-page.jsx");
+  await act(async () => root.render(React.createElement(DashboardPage, { onSignedOut: () => {} })));
+  await eventually(() => assert.ok(document.querySelector('[role="tabpanel"]#panel-overview')));
+
+  const heroTiles = [...document.querySelectorAll("#panel-overview > .stat-tiles .stat-tile")];
+  assert.match(heroTiles[5].textContent, /Jobs.*9.*5 done · 1 active · 2 waiting · 1 failed/);
+
+  const execTiles = [...document.querySelectorAll('[aria-labelledby="execution-heading"] .stat-tile')];
+  assert.match(execTiles[0].textContent, /Runs.*10.*1 jobs active · 2 waiting/);
 });
 
 async function eventually(check, attempts = 60) {

@@ -1,5 +1,5 @@
 import React, { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, Download, LoaderCircle, Minus, Play, RotateCcw, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Download, LoaderCircle, Minus, Play, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X } from "lucide-react";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
 import { harnessList, labelList, waitingForRunner } from "./agents.js";
@@ -60,6 +60,7 @@ export function useRunEvents(run) {
 const stepIcons = {
   succeeded: [Check, "text-success"],
   held: [CircleAlert, "text-warning"],
+  waiting: [CirclePause, "text-warning"],
   running: [LoaderCircle, "text-info state-working"],
   failed: [CircleAlert, "text-danger"],
   timed_out: [CircleAlert, "text-danger"],
@@ -69,7 +70,7 @@ const stepIcons = {
   unknown: [Minus, "text-faint"],
 };
 
-const stateWords = { succeeded: "Passed", held: "Held", running: "Running", failed: "Failed", timed_out: "Timed out", cancelled: "Cancelled", skipped: "Skipped", pending: "Waiting", unknown: "" };
+const stateWords = { succeeded: "Passed", held: "Held", waiting: "Waiting", running: "Running", failed: "Failed", timed_out: "Timed out", cancelled: "Cancelled", skipped: "Skipped", pending: "Pending", unknown: "" };
 
 // Pipeline draws the preset's steps left to right, joined in the order they
 // run. Each node shows how far the latest attempt got. Choosing one opens its
@@ -79,7 +80,13 @@ function Pipeline({ nodes, onChoose, now = Date.now() }) {
     <ol>{nodes.map((step, index) => {
       const [Icon, tone] = stepIcons[step.state] || stepIcons.unknown;
       const empty = !step.output && !step.error;
-      const meta = step.state === "held" ? stateWords.held : step.state === "skipped" && step.outcome === "resumed" ? "Resumed" : step.state !== "skipped" && stepTime(step, now) || stateWords[step.state];
+      const meta = step.state === "held"
+        ? stateWords.held
+        : step.state === "waiting"
+          ? stateWords.waiting
+          : step.state === "skipped" && step.outcome === "resumed"
+            ? "Resumed"
+            : step.state !== "skipped" && stepTime(step, now) || stateWords[step.state];
       return <li key={step.name} data-state={step.state}>
         {index > 0 && <span className="pipeline-edge" aria-hidden="true" />}
         <button type="button" className="pipeline-node" disabled={empty} onClick={() => onChoose(step.name)} aria-label={`${step.name}: ${stateWords[step.state] || step.state}`}>
@@ -124,7 +131,7 @@ function Step({ step, chosen, now }) {
       <span className="step-name">{step.name}</span>
       <span className="step-error">{step.error}</span>
       <span className="step-spend" title={spendTitle(step.cost_unknown)}>{spend(step)}</span>
-      <span className="step-time">{step.state === "skipped" ? (step.outcome === "resumed" ? "Resumed" : "Skipped") : step.state === "held" ? "Held" : stepTime(step, now)}</span>
+      <span className="step-time">{step.state === "skipped" ? (step.outcome === "resumed" ? "Resumed" : "Skipped") : step.state === "held" ? "Held" : step.state === "waiting" ? "Waiting" : stepTime(step, now)}</span>
       <ChevronRight className="step-chevron size-4" aria-hidden="true" />
     </button>
     {open && !empty && <StepOutput text={step.output || step.error} />}
@@ -290,6 +297,91 @@ function DeleteJob({ ticketID, onSignedOut }) {
   </div>;
 }
 
+// formatCountdown formats the remaining time until a gate timeout expires.
+export function formatCountdown(value, now = Date.now()) {
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return "";
+  const remaining = time - now;
+  if (remaining <= 0) return "Timed out";
+  const seconds = Math.ceil(remaining / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ${minutes % 60}m`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours ? `${days}d ${remHours}h` : `${days}d`;
+}
+
+// GatePanel shows a waiting job's approval gate, its details in a safe
+// scrollable <pre> block, wait/timeout timing, and Approve/Deny controls.
+function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
+  const gate = ticket.gate || {};
+  const now = useNow(Boolean(gate.waiting_since || gate.timeout_at));
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+
+  async function decide(action) {
+    setBusy(action);
+    setError("");
+    try {
+      const trimmed = reason.trim();
+      const options = trimmed ? { method: "POST", body: { reason: trimmed } } : { method: "POST" };
+      await api(`/api/v1/tickets/${encodeURIComponent(ticket.id)}/${action}`, options);
+      setReason("");
+      await onDone?.();
+    } catch (failure) {
+      if (failure instanceof SignedOutError) {
+        onSignedOut?.();
+        return;
+      }
+      setError(failure.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const countdown = gate.timeout_at ? formatCountdown(gate.timeout_at, now) : "";
+  return <section className="panel gate-panel" aria-labelledby="job-gate">
+    <div className="gate-panel-head">
+      <div className="gate-panel-title">
+        <h2 id="job-gate" className="label"><CirclePause className="size-3.5" aria-hidden="true" />Gate</h2>
+        {gate.step && <code className="gate-panel-step">{gate.step}</code>}
+      </div>
+      {(gate.waiting_since || countdown) && <div className="gate-panel-timing">
+        {gate.waiting_since && <span>Paused <time dateTime={gate.waiting_since}>{relativeTime(gate.waiting_since, now)}</time></span>}
+        {countdown && <span className="gate-panel-timeout">{countdown === "Timed out" ? "Timed out" : <>Times out in <time dateTime={gate.timeout_at}>{countdown}</time></>}</span>}
+      </div>}
+    </div>
+    {gate.message && <p className="prose gate-panel-message">{gate.message}</p>}
+    {gate.details && <pre className="gate-details">{gate.details}</pre>}
+    {canRun && <div className="gate-panel-controls">
+      <input
+        type="text"
+        className="field-control gate-reason-input"
+        value={reason}
+        onChange={event => setReason(event.target.value)}
+        placeholder="Optional reason"
+        aria-label="Reason"
+        disabled={Boolean(busy)}
+      />
+      <div className="gate-panel-buttons">
+        <Button type="button" variant="default" size="sm" onClick={() => decide("approve")} disabled={Boolean(busy)}>
+          <Check className="size-3.5" aria-hidden="true" />
+          {busy === "approve" ? "Approving" : "Approve"}
+        </Button>
+        <Button type="button" variant="destructive" size="sm" onClick={() => decide("deny")} disabled={Boolean(busy)}>
+          <X className="size-3.5" aria-hidden="true" />
+          {busy === "deny" ? "Denying" : "Deny"}
+        </Button>
+      </div>
+    </div>}
+    {error && <p className="form-error" role="alert">{error}</p>}
+  </section>;
+}
+
 // MergeGatePanel shows the merge gate's decision, risk badge, and explanation
 // when the ticket carries a persisted merge-gate verdict.
 function MergeGatePanel({ ticket }) {
@@ -315,7 +407,7 @@ function MergeGatePanel({ ticket }) {
 export function JobView({ detail, role = "admin", onChange, onSignedOut }) {
   const canRun = role !== "viewer";
   const isAdmin = role === "admin";
-  const { ticket, entries = [], runs = [], steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], runs_on: detailRunsOn = [] } = detail;
+  const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], runs_on: detailRunsOn = [] } = detail;
   const runsOn = detailRunsOn.length ? detailRunsOn : (ticket.runs_on || []);
   const jobInputs = Object.entries(ticket.vars || {})
     .filter(([name, value]) => name !== "repo" && value !== "" && value != null)
@@ -330,6 +422,10 @@ export function JobView({ detail, role = "admin", onChange, onSignedOut }) {
   const failure = state === "failed" ? failureReason(entries) : "";
   const attempts = runs.map((run, index) => ({ run, number: index + 1 })).reverse();
   const retryStep = resumableStep(state, runs[runs.length - 1], presetSteps);
+  const elapsedMillis = typeof figures?.elapsed === "number" && figures.elapsed > 0 ? figures.elapsed / 1e6 : 0;
+  const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
+  const totalCostUnknown = runs.some(run => (run.stages || []).some(stage => stage.cost_unknown));
+  const totalSpend = figures ? spend({ tokens: figures.tokens, cost: figures.cost, cost_unknown: totalCostUnknown }) : "";
   const waitingWarning = waitingFor.length > 0 && waitingForLabels.length > 0
     ? `No online runner has ${harnessList(waitingFor)} and ${labelList(waitingForLabels)}, which this job requires, so it cannot start. Configure a runner with them and restart the runner.`
     : waitingFor.length > 0
@@ -355,10 +451,13 @@ export function JobView({ detail, role = "admin", onChange, onSignedOut }) {
       {runsOn.length > 0 && <div><dt>Runs on</dt><dd><span className="runner-labels">{runsOn.map(label => <span key={label} className="runner-label">{label}</span>)}</span></dd></div>}
       {jobInputs.length > 0 && <div><dt>Inputs</dt><dd><span className="job-inputs">{jobInputs.map(([name, value]) => <span key={name} className="job-input"><code>{name}</code><span>{value}</span></span>)}</span></dd></div>}
       <div><dt>Pull request</dt><dd>{pr ? <PullRequest ticket={ticket} link={pr} /> : noPullRequest(state)}</dd></div>
+      {totalElapsed && <div><dt>Run time</dt><dd title="Combined run time across attempts, excluding wait time">{totalElapsed}</dd></div>}
+      {totalSpend && <div><dt>Spend</dt><dd title={spendTitle(totalCostUnknown)}>{totalSpend}</dd></div>}
       <div><dt>Started by</dt><dd>{ticket.created_by}</dd></div>
       <div><dt>Created</dt><dd><time dateTime={ticket.created_at}>{relativeTime(ticket.created_at)}</time></dd></div>
     </dl>
     {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
+    {state === "waiting" && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
     {failure && <section className="panel job-failure" aria-labelledby="job-failure">
       <h2 id="job-failure" className="label"><CircleAlert className="size-3.5" aria-hidden="true" />Why it failed</h2>
       <p className="prose"><Linked text={failure} /></p>

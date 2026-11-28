@@ -93,6 +93,24 @@ export function stewardDetail(steward = {}) {
   return retries > 0 ? plural(retries, "auto-retry", "auto-retries") : "No conflicts or CI fixes needed";
 }
 
+// jobsDetail summarises job counts for the Overview Jobs stat tile, surfacing
+// waiting gate jobs when any exist.
+export function jobsDetail(jobs = {}) {
+  const parts = [
+    `${formatCount(jobs?.done)} done`,
+    `${formatCount(jobs?.active)} active`,
+  ];
+  if ((jobs?.waiting || 0) > 0) parts.push(`${formatCount(jobs.waiting)} waiting`);
+  parts.push(`${formatCount(jobs?.failed)} failed`);
+  return parts.join(" · ");
+}
+
+// runsActiveDetail summarises active and waiting jobs for the Overview Runs stat tile.
+export function runsActiveDetail(jobs = {}) {
+  const base = `${formatCount(jobs?.active)} jobs active`;
+  return (jobs?.waiting || 0) > 0 ? `${base} · ${formatCount(jobs.waiting)} waiting` : base;
+}
+
 export function unreportedNote(count, unit = "run") {
   if (!(count > 0)) return "";
   return `${plural(count, unit)} unreported`;
