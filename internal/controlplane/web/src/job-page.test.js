@@ -329,6 +329,7 @@ test("pollJob stops only on terminal states with no active run and no open or sh
 
   assert.equal(pollJob(null), true);
   assert.equal(pollJob({ ticket: { ...ticket, state: "working" }, runs: [] }), true);
+  assert.equal(pollJob({ ticket: { ...ticket, state: "waiting", gate: { step: "approve-spec", message: "Build this spec?" } }, runs: [{ id: "run_1", status: "waiting", ended_at: now }] }), true);
   assert.equal(pollJob({ ticket: { ...ticket, state: "pr_ready", pr_number: 1, pr_state: "open" }, runs: [] }), true);
   assert.equal(pollJob({ ticket: { ...ticket, state: "pr_ready", pr_number: 1, pr_state: "open", shipping: '{"since":"2026-11-27T15:00:00Z","head":"abc"}' }, runs: [] }), true);
   assert.equal(pollJob({ ticket: { ...ticket, state: "done" }, runs: [{ id: "run_1", status: "succeeded", ended_at: now }] }), false);
@@ -593,4 +594,180 @@ test("admin two-step Delete calls DELETE /api/v1/tickets/{id} and navigates to #
   await act(async () => confirmButton().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   assert.equal(calls.filter(call => call.url === "/api/v1/tickets/t_1" && call.method === "DELETE").length, 2);
   assert.equal(window.location.hash, "#/jobs");
+});
+
+test("waiting job renders Gate panel with escaped <pre> details, timing, waiting pipeline step, totals, and viewer hiding", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView, formatCountdown } = await server.ssrLoadModule("/src/job-page.jsx");
+  const page = (detail, role = "admin") => renderToStaticMarkup(React.createElement(JobView, { detail, role }));
+
+  const baseNow = Date.parse("2026-11-28T12:00:00Z");
+  assert.equal(formatCountdown("2026-11-28T12:00:45Z", baseNow), "45s");
+  assert.equal(formatCountdown("2026-11-28T12:05:30Z", baseNow), "5m 30s");
+  assert.equal(formatCountdown("2026-11-28T14:15:00Z", baseNow), "2h 15m");
+  assert.equal(formatCountdown("2026-11-30T15:00:00Z", baseNow), "2d 3h");
+  assert.equal(formatCountdown("2026-11-28T11:59:59Z", baseNow), "Timed out");
+  assert.equal(formatCountdown("", baseNow), "");
+
+  const future = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  const detail = {
+    ticket: {
+      ...ticket,
+      state: "waiting",
+      gate: {
+        step: "approve-spec",
+        message: "Build this spec?",
+        details: "# Spec\n<script>alert('xss')</script><img src=x onerror=alert(1)>",
+        waiting_since: now,
+        timeout_at: future,
+      },
+    },
+    figures: {
+      ticket_id: "t_1",
+      elapsed: 125_000_000_000, // 2m 5s in nanoseconds (excluding wait time)
+      tokens: 42_000,
+      cost: 0.35,
+    },
+    steps: [
+      { name: "checkout", agents: [] },
+      { name: "spec", agents: [] },
+      { name: "approve-spec", agents: [] },
+      { name: "implement", agents: [] },
+    ],
+    runs: [{
+      id: "run_1",
+      status: "waiting",
+      runner: "runner-1",
+      started_at: now,
+      ended_at: now,
+      stages: [
+        { name: "checkout", kind: "script", state: "succeeded", duration_millis: 5000 },
+        { name: "spec", kind: "agent", state: "succeeded", duration_millis: 120000, tokens: 42000, cost: 0.35 },
+        { name: "approve-spec", kind: "gate", state: "waiting", duration_millis: 0 },
+        { name: "implement", kind: "agent", state: "skipped" },
+      ],
+    }],
+  };
+
+  const asAdmin = page(detail, "admin");
+  assert.match(asAdmin, /class="pill pill-warning"[^>]*>.*<span>Waiting<\/span><\/span>/);
+  assert.match(asAdmin, /<section class="panel gate-panel" aria-labelledby="job-gate">/);
+  assert.match(asAdmin, /<code class="gate-panel-step">approve-spec<\/code>/);
+  assert.match(asAdmin, /Build this spec\?/);
+  assert.match(asAdmin, /<pre class="gate-details"># Spec\n&lt;script&gt;alert\(&#x27;xss&#x27;\)&lt;\/script&gt;&lt;img src=x onerror=alert\(1\)&gt;<\/pre>/);
+  assert.doesNotMatch(asAdmin, /<script>/, "gate details must never render raw HTML");
+  assert.match(asAdmin, /Paused <time dateTime=/);
+  assert.match(asAdmin, /Times out in <time dateTime=/);
+  assert.match(asAdmin, />Approve<\/button>/);
+  assert.match(asAdmin, />Deny<\/button>/);
+  assert.match(asAdmin, /aria-label="Reason"/);
+  assert.match(asAdmin, />Cancel<\/button>/);
+  assert.doesNotMatch(asAdmin, />Run again<\/button>/);
+  assert.doesNotMatch(asAdmin, />Delete<\/button>/);
+  assert.ok(asAdmin.indexOf("gate-panel") < asAdmin.indexOf("Attempt 1"), "Gate panel appears before attempts");
+
+  // Waiting step shows cleanly in both Pipeline and Step list with "Waiting" (not "0s").
+  assert.match(asAdmin, /<li data-state="waiting">.*<span class="pipeline-name">approve-spec<\/span><span class="pipeline-meta">Waiting<\/span>/);
+  assert.match(asAdmin, /<li class="step" data-state="waiting">.*<span class="step-name">approve-spec<\/span>.*<span class="step-time">Waiting<\/span>/);
+
+  // Combined elapsed time and spend from detail.figures appear in job facts.
+  assert.match(asAdmin, /<dt>Run time<\/dt><dd[^>]*>2m 5s<\/dd>/);
+  assert.match(asAdmin, /<dt>Spend<\/dt><dd[^>]*>42k tokens · \$0\.35<\/dd>/);
+
+  // Member sees Approve/Deny controls; viewer hides Approve/Deny controls and reason input.
+  const asMember = page(detail, "member");
+  assert.match(asMember, />Approve<\/button>/);
+  assert.match(asMember, />Deny<\/button>/);
+
+  const asViewer = page(detail, "viewer");
+  assert.match(asViewer, /<section class="panel gate-panel"/, "viewer still sees gate message and details");
+  assert.match(asViewer, /Build this spec\?/);
+  assert.doesNotMatch(asViewer, />Approve<\/button>/, "viewer must not see Approve");
+  assert.doesNotMatch(asViewer, />Deny<\/button>/, "viewer must not see Deny");
+  assert.doesNotMatch(asViewer, /aria-label="Reason"/, "viewer must not see reason input");
+  assert.doesNotMatch(asViewer, />Cancel<\/button>/, "viewer must not see Cancel");
+});
+
+test("GatePanel submits Approve and Deny with optional reason and refreshes, or shows error", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/jobs/t_1" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "HTMLElement", "MouseEvent", "Event", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  const calls = [];
+  let failNext = false;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || "GET", body: init.body });
+    if (url.endsWith("/approve") || url.endsWith("/deny")) {
+      if (failNext) return { ok: false, status: 409, json: async () => ({ error: "ticket is not waiting at a gate" }) };
+      return { ok: true, status: 200, json: async () => ({ ...ticket, state: url.endsWith("/approve") ? "working" : "cancelled" }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ events: [], cursor: 0 }) };
+  };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  let refreshed = 0;
+  const detail = {
+    ticket: {
+      ...ticket,
+      state: "waiting",
+      gate: { step: "approve-prod", message: "Promote to production?", details: "All smoke tests passed.", waiting_since: now },
+    },
+    runs: [{ id: "run_1", status: "waiting", started_at: now, ended_at: now, stages: [{ name: "approve-prod", kind: "gate", state: "waiting" }] }],
+  };
+  await act(async () => root.render(React.createElement(JobView, { detail, role: "member", onChange: () => { refreshed++; } })));
+
+  const reasonInput = () => document.querySelector(".gate-reason-input");
+  const approveButton = () => [...document.querySelectorAll(".gate-panel button")].find(b => b.textContent.trim() === "Approve");
+  const denyButton = () => [...document.querySelectorAll(".gate-panel button")].find(b => b.textContent.trim() === "Deny");
+  const setReason = async value => {
+    const input = reasonInput();
+    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set;
+    await act(async () => {
+      setter.call(input, value);
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+  };
+
+  // Approve with a reason sends JSON body and refreshes.
+  await setReason("Looks good, ship it");
+  await act(async () => approveButton().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  const approveCall = calls.find(call => call.url === "/api/v1/tickets/t_1/approve" && call.method === "POST");
+  assert.ok(approveCall, `calls = ${JSON.stringify(calls)}`);
+  assert.deepEqual(JSON.parse(approveCall.body), { reason: "Looks good, ship it" });
+  assert.equal(refreshed, 1);
+  assert.equal(reasonInput().value, "", "reason clears after successful decision");
+
+  // Deny with a reason sends JSON body and refreshes.
+  await setReason("Hold until after freeze");
+  await act(async () => denyButton().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  const denyCall = calls.find(call => call.url === "/api/v1/tickets/t_1/deny" && call.method === "POST");
+  assert.ok(denyCall, `calls = ${JSON.stringify(calls)}`);
+  assert.deepEqual(JSON.parse(denyCall.body), { reason: "Hold until after freeze" });
+  assert.equal(refreshed, 2);
+
+  // Approve without a reason sends empty POST body.
+  await act(async () => approveButton().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  const bareApproveCall = calls.filter(call => call.url === "/api/v1/tickets/t_1/approve")[1];
+  assert.equal(bareApproveCall.body, undefined);
+  assert.equal(refreshed, 3);
+
+  // Conflict error renders alert inside Gate panel.
+  failNext = true;
+  await act(async () => denyButton().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.match(document.querySelector('.gate-panel [role="alert"]').textContent, /ticket is not waiting at a gate/);
 });
