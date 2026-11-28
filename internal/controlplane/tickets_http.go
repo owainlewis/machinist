@@ -884,6 +884,7 @@ type presetStepView struct {
 	Name              string               `json:"name"`
 	Run               string               `json:"run,omitempty"`
 	Gate              *runner.Gate         `json:"gate,omitempty"`
+	Trigger           *runner.Trigger      `json:"trigger,omitempty"`
 	Scripts           []factory.StepScript `json:"scripts,omitempty"`
 	TimeoutMillis     int64                `json:"timeout_millis,omitempty"`
 	IdleTimeoutMillis int64                `json:"idle_timeout_millis,omitempty"`
@@ -912,6 +913,7 @@ func presetStepViews(loaded *factory.Factory, preset factory.Preset) []presetSte
 			Name:              step.Name,
 			Run:               strings.TrimRight(step.Run, "\n"),
 			Gate:              effective.Gate,
+			Trigger:           effective.Trigger,
 			Scripts:           loaded.StepScripts(effective),
 			TimeoutMillis:     step.TimeoutMillis,
 			IdleTimeoutMillis: step.IdleTimeoutMillis,
