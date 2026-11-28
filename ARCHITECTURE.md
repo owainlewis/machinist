@@ -20,13 +20,15 @@ ensures only one control-plane revision runs periodic background loops during ro
 
 The UI has five top-level sections:
 
-- **Dashboard:** counts, rates, tokens, and cost from `GET /api/v1/stats`.
+- **Dashboard:** counts (including waiting approval gates), rates, tokens, and cost from
+  `GET /api/v1/stats`.
 - **Jobs:** a 4-column board (**Queued**, **Running**, **Review**, **Done**) and a paginated
-  list. Auto-merging pull requests waiting on CI stay in **Running** as `Waiting for CI`; pull
-  requests waiting for a person appear in **Review** as `Needs you`.
+  list. Auto-merging pull requests waiting on CI stay in **Running** as `Waiting for CI`; jobs
+  paused at an approval gate (`waiting`, with a `Gate` badge) and pull requests waiting for a
+  person (`Needs you`) appear in **Review**. Board cards display each job's preset badge.
 - **Automations:** saved and scheduled jobs from the database or `factory/automations/`, with
-  optional cron schedules and harness or model overrides.
-- **Runners:** online runners, their harnesses, busy slots, and queue wait times.
+  optional cron schedules, preset `vars`, `runs_on`, and harness or model overrides.
+- **Runners:** online runners, their labels and harnesses, busy slots, and queue wait times.
 - **Settings:** setup checks, projects, GitHub App, Linear, tokens, team and invites (3-role
   RBAC: `admin`, `member`, `viewer`, with optional GitHub OAuth), presets and agents, and
   account. A new install opens on Settings overview until every required check passes.
@@ -35,11 +37,15 @@ A project is a repository Machinist works on: listed in `github.repositories` or
 Settings (stored in the `projects` table, active with no restart). Edits to `config.yaml` or
 `factory/` apply live via `machinist reload` (`POST /api/v1/reload`).
 
-A job page shows each step's state (including `Held` on `merge` when waiting for a person), any
-merge-gate verdict, and live output for every run. **Run again** adds an entry to the job and
-queues a new run on the same branch. The **New job** form sends `POST /machinist/run`. Jobs
-start from the web app, [run API](docs/run-api.md), [MCP](docs/mcp.md) (`POST /mcp`),
-automations, or [Linear](docs/linear.md), and run headless from start to finish.
+A job page shows each step's state (including `waiting` on a gate and `Held` on `merge` when
+waiting for a person), a **Gate** panel with the gate's message, safe `<pre>` details, and
+**Approve** / **Deny** controls (for `admin`/`member` roles), parent and direct child job links,
+any merge-gate verdict, and live output for every run. **Run again** adds an entry to the job and
+queues a new run on the same branch (and failed runs with a saved checkpoint can resume from a
+specific step). The **New job** form renders fields for any declared preset inputs and sends
+`POST /machinist/run`. Jobs start from the web app, [run API](docs/run-api.md),
+[MCP](docs/mcp.md) (`POST /mcp`), automations, linked triggers (`trigger:` / `on_merge:`), or
+[Linear](docs/linear.md).
 
 ```mermaid
 flowchart LR
@@ -61,15 +67,45 @@ flowchart LR
 
 ## Jobs and runs
 
-A job has one preset and one fixed branch, `machinist/<job id>`. Every run starts at the first
-step in an empty workspace. The only state kept between runs is what a step pushed to Git and
-the job log. No run waits for a person. When an agent guesses, it writes each guess to
-`assumptions.md`, and the publish step puts them in the pull request.
+A job has one preset, resolved preset `vars` (exposed as `MACHINIST_INPUT_<NAME>`), and one fixed
+branch, `machinist/<job id>`. A fresh run starts at the first step in an empty workspace. Steps
+run headless without mid-step Q&A; when an agent guesses, it writes each guess to `assumptions.md`,
+and the publish step puts them in the pull request.
 
-The runner turns the steps' outcome into one report. If any step fails, the run fails.
-Otherwise the report is `no_change`, with `result.md` as its summary. After a run, the control
-plane checks the branch for a pull request: an open pull request puts the job in `pr_ready`,
-and a merged one puts it in `done`.
+Between runs, Machinist keeps what a step pushed to Git, the job log, and (when a run fails
+after `checkout` or pauses at a `gate:` step) a **workspace checkpoint** in `run_checkpoints`
+(`BaseSHA`, commits beyond `BaseSHA`, uncommitted worktree diff, and `$MACHINIST_DIR` control
+files).
+
+**Human approval gates (`gate:` steps):** When a runner reaches a `gate:` step, it reads any
+configured `details` file (up to `64 KiB`), captures a checkpoint (failing closed if over `4 MiB`
+or if git snapshotting fails), reports `RunWaiting` to the control plane, frees its runner slot,
+and deletes the workspace. The control plane stores the checkpoint and gate metadata, subtracts
+elapsed execution time from the job's running-time timeout budget (`remaining_timeout_ms`), and
+moves the ticket to `waiting` (or fails it immediately if the job came from an automation and the
+gate has no `timeout:`). Approving (via web UI, Run API, or MCP with `run` scope) atomically
+moves the ticket back to `working` with `resume_from_step` set to the step after the gate and
+queues a run on any online runner matching `runs_on` and harnesses; that runner checks out the
+repo, restores the checkpoint against the pinned `BaseSHA`, and continues. Denying, cancelling,
+or passing `gate_timeout_at` (swept in `Engine.Tick` under `leader_leases`) transitions `waiting`
+to `cancelled`.
+
+**Linked job triggers (`trigger:` steps and `on_merge:`):** A `trigger:` step runs inside the
+runner without calling back to the control plane (preserving sandbox isolation on Docker and
+Kubernetes runners). The runner attaches triggered presets to its run completion report (whether
+the run finishes or pauses at a gate), and the control plane creates each child job idempotently
+via `sources.Intake` (`source: trigger`, `parent_ticket_id`, and `MACHINIST_PARENT_JOB_ID`).
+Top-level `on_merge:` rules fire once idempotently in the control plane whenever a non-cancelled
+parent job's pull request merges (via auto-merge, human merge, or already-merged at run
+completion), passing the landed merge commit SHA as `MACHINIST_MERGE_SHA`. Load-time validation
+checks target presets, required inputs, and cycles across the combined `trigger` + `on_merge`
+graph after `extends` expansion.
+
+The runner turns the steps' outcome into one report. If any step fails, the run fails. If a gate
+is reached, the job enters `waiting`. Otherwise the report is `no_change`, with `result.md` as
+its summary. After a completed run, the control plane checks the branch for a pull request: an
+open pull request puts the job in `pr_ready`, and a merged one puts it in `done` (and fires any
+`on_merge` triggers).
 
 `github.auto_merge` reaches every step as `MACHINIST_AUTO_MERGE`. The default preset ends with
 `merge-gate` and `machinist merge --require-gate` (`internal/ship`). That step posts the merge
@@ -85,16 +121,18 @@ to `github.steward_retries` times (default `2`), without overwriting human commi
 human rerun counts. Once steward retries run out (or when set to `0`), a failed check fails the
 job and a conflict stays open for a person. A missing or invalid `review.json` or
 `merge-gate.json` leaves the pull request open. When `notify.webhook` is set, the engine sends
-a Slack-compatible JSON post (with a link from `server.public_url`, never prompt or agent
-output) when a job needs a person or fails. See [Factory files](docs/factory.md#presets).
+a Slack-compatible JSON post (with a link from `server.public_url` and, for gates, the static
+`gate.message` — never `gate.details`, prompts, or agent output) when a job pauses at a gate,
+needs a person, or fails. See [Factory files](docs/factory.md#presets).
 
 | Internal state | Meaning |
 | --- | --- |
 | `working` | A run is queued or running |
+| `waiting` | Paused at a human approval gate with a saved checkpoint; runner slot is free until approved, denied, cancelled, or timed out |
 | `pr_ready` | A pull request is open and no run is active |
 | `done` | Finished with no open pull request |
-| `failed` | A step failed, the preset is gone, or the runner was lost three times |
-| `cancelled` | Someone cancelled the job. Its pull request stays open |
+| `failed` | A step failed, a gate checkpoint could not be saved, an automation hit a gate without a timeout, the preset is gone, or the runner was lost three times |
+| `cancelled` | Someone cancelled or denied the job, or a gate timed out. Its pull request stays open |
 
 A run whose runner is lost is retried up to three times in all. Each run has a deadline from
 the preset's `timeout` or `server.run_timeout`. A step that prints nothing for its
@@ -109,22 +147,26 @@ The full state table is in the
 
 Work comes from the web app (**New job** and **Automations**), the [run API](docs/run-api.md)
 (`POST /machinist/run`), [MCP](docs/mcp.md) (`POST /mcp`, using bearer tokens with `read` or
-`run` scope), automation schedules, and [Linear](docs/linear.md). Each job records its source
-(`web`, `api`, `mcp`, `schedule`, or `linear`) and a link to the original issue when there is
-one; see [job sources](docs/designs/issue-sources.md).
+`run` scope), automation schedules, linked child triggers (`trigger:` steps and `on_merge:`),
+and [Linear](docs/linear.md). Each job records its source (`web`, `api`, `mcp`, `schedule`,
+`trigger`, or `linear`) and a link to the original issue or parent job when there is one; see
+[job sources](docs/designs/issue-sources.md).
 
 A tracker such as Linear implements `sources.Tracker`. `sources.Poller` polls every minute,
 starts jobs through the same intake, and reports each milestone back once (In Progress with a
-comment, the pull request link, Done on merge, a comment on close, the result when there is no
-pull request, or the failure). A reply on the issue from an allowed user after a job ends runs
-that job again with the reply in its log. Removing Machinist or moving the issue out of started
-states cancels the job. Sent updates live in `tracker_reports`, and the read position is stored
-as a cursor.
+comment, an approval-gate comment with the static gate message and job link, the pull request
+link, Done on merge, a comment on close, the result when there is no pull request, or the
+failure). A reply on the issue from an allowed user after a job ends runs that job again with
+the reply in its log; replies left while a job is `working` or `waiting` at a gate are deferred
+until it ends. Removing Machinist or moving the issue out of started states cancels a `working`
+or `waiting` job. Sent updates live in `tracker_reports`, and the read position is stored as a
+cursor.
 
 Each request has a unique source key, so sending it twice has no effect. Machinist does not
 read GitHub comments. Every minute `engine.CheckPRs` checks GitHub for the pull request on each
 `pr_ready` job's branch. A merge or close moves the job to `done` with `pr_state` and
-`pr_state_at` set, and the tracker reports it on the next poll.
+`pr_state_at` set, fires any `on_merge` triggers on merge (passing `MACHINIST_MERGE_SHA`), and
+the tracker reports it on the next poll.
 
 Dashboard time-to-merge stats come only from stored timestamps (`pr_opened_at`,
 `first_review_at`, `human_reviews`, and `human_touches`). Bot reviews are skipped. Each human
