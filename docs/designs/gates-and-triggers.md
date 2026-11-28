@@ -1,7 +1,7 @@
 # Engineering Spec: Gates, Preset Inputs, and Triggers
 
 * **Author:** Owain Lewis
-* **Status:** Proposed
+* **Status:** Implemented
 * **Date:** 2026-11-27
 * **Issues:** ENG-247 (Slices: ENG-248 through ENG-255)
 * **Baseline:** Machinist `main` (`92d88c84`, including runner labels/`runs_on` from ENG-242 and workspace checkpoints/`RerunFromStep` from ENG-243)

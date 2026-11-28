@@ -20,7 +20,7 @@ file.
 my-machinist/          a git repository
   config.yaml          the control plane
   runner.yaml          a runner
-  factory/presets/     presets (supports extends and harness/model overrides)
+  factory/presets/     presets (supports extends, inputs, gates, triggers, and harness/model overrides)
   factory/agents/      agents
   factory/prompts/     prompts
   factory/scripts/     scripts
@@ -74,7 +74,7 @@ github:
 | `trusted_proxy_hops` | Number of reverse proxies in front of the control plane (`0` to `10`, default `0`). Set `1` on Cloud Run, or `2` behind an HTTPS Load Balancer |
 | `database` | SQLite file path (default `.machinist/tickets.db`) or a PostgreSQL URL (`postgres://` or `postgresql://`). Overridden by the `DATABASE_URL` environment variable. Back this up |
 | `factory` | The factory directory |
-| `default_preset` | The preset a job uses when it names none |
+| `default_preset` | The preset a job uses when it names none. Cannot declare required [preset inputs](factory.md#preset-inputs) (inputs with no `default:`) |
 | `run_timeout` | The deadline for one run, when its preset sets none |
 | `tls_cert`, `tls_key` | Serve HTTPS, and mark the sign-in cookie Secure |
 | `auth.github.enabled` | Turn on GitHub OAuth sign-in for people. Needs `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` in the environment |
@@ -95,7 +95,7 @@ github:
 | `github_issues.poll_seconds` | How often Machinist polls GitHub Issues, in seconds. Minimum `10`, defaults to `60` |
 | `github_issues.max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start per hour. Defaults to `10` |
 | `linear.*` | Start jobs from Linear issues. Off unless `linear.projects` or `linear.teams` is set. See [Linear](linear.md) |
-| `notify.webhook` | Optional HTTP or HTTPS URL (overridden by `NOTIFY_WEBHOOK_URL`) that gets one JSON `POST` when a job needs a person or fails. Sends a Slack-compatible `text` field plus `ticket_id`, `title`, `repo`, `state`, `created_by`, and `url` (when `server.public_url` is set). Prompts and agent output are never sent |
+| `notify.webhook` | Optional HTTP or HTTPS URL (overridden by `NOTIFY_WEBHOOK_URL`) that gets one JSON `POST` when a job pauses at an approval gate (`waiting`), needs a person on a pull request, or fails. Sends a Slack-compatible `text` field plus `ticket_id`, `title`, `repo`, `state`, `created_by`, and `url` (when `server.public_url` is set). Gate alerts include the preset's static `gate.message` and job URL; `gate.details`, prompts, and agent output are never sent |
 
 ### Reloading without a restart
 
@@ -174,7 +174,7 @@ See [Runners](runners.md) for each type.
 
 ```sh
 machinist token create <name>                # full operator token: web app, API and MCP
-machinist token create <name> --scope run    # scoped bot token: list, inspect, run and cancel jobs
+machinist token create <name> --scope run    # scoped bot token: list, inspect, run, approve, deny and cancel jobs
 machinist token create <name> --scope read   # read-only bot token: list and inspect jobs
 machinist token create <name> --runner       # runner token: take runs and report on them
 ```

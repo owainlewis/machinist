@@ -132,6 +132,107 @@ func TestExampleConfigsAndFactoryLoad(t *testing.T) {
 	})
 }
 
+func TestWorkedExamplePresetsLoad(t *testing.T) {
+	root := repoRoot(t)
+
+	// Verify examples/factory still ships only the default preset.
+	shippedPresets, err := filepath.Glob(filepath.Join(root, "examples", "factory", "presets", "*.yaml"))
+	if err != nil {
+		t.Fatalf("glob shipped presets: %v", err)
+	}
+	if len(shippedPresets) != 1 || filepath.Base(shippedPresets[0]) != "default.yaml" {
+		t.Fatalf("shipped presets = %v, want only default.yaml", shippedPresets)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(root, "docs", "factory.md"))
+	if err != nil {
+		t.Fatalf("read docs/factory.md: %v", err)
+	}
+	doc := string(raw)
+
+	featureYAML := extractYAMLBlockAfterHeading(t, doc, "#### `factory/presets/feature.yaml`")
+	deployYAML := extractYAMLBlockAfterHeading(t, doc, "#### `factory/presets/deploy.yaml`")
+
+	tmpFactory := t.TempDir()
+	if err := os.CopyFS(tmpFactory, os.DirFS(filepath.Join(root, "examples", "factory"))); err != nil {
+		t.Fatalf("copy examples/factory: %v", err)
+	}
+	specAgent := "---\nharness: claude\n---\nWrite $MACHINIST_DIR/spec.md.\n"
+	if err := os.WriteFile(filepath.Join(tmpFactory, "agents", "spec.md"), []byte(specAgent), 0o644); err != nil {
+		t.Fatalf("write spec agent: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpFactory, "presets", "feature.yaml"), []byte(featureYAML), 0o644); err != nil {
+		t.Fatalf("write feature.yaml: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpFactory, "presets", "deploy.yaml"), []byte(deployYAML), 0o644); err != nil {
+		t.Fatalf("write deploy.yaml: %v", err)
+	}
+
+	loaded, err := factory.Load(tmpFactory)
+	if err != nil {
+		t.Fatalf("factory.Load(worked example): %v", err)
+	}
+
+	feature, ok := loaded.Preset("feature")
+	if !ok {
+		t.Fatal("feature preset missing")
+	}
+	wantFeatureSteps := []string{"checkout", "spec", "approve-spec", "implement", "review", "revise", "publish", "merge-gate", "merge"}
+	gotFeatureSteps := make([]string, 0, len(feature.Steps))
+	for _, s := range feature.Steps {
+		gotFeatureSteps = append(gotFeatureSteps, s.Name)
+	}
+	if !slices.Equal(gotFeatureSteps, wantFeatureSteps) {
+		t.Fatalf("feature steps = %v, want %v", gotFeatureSteps, wantFeatureSteps)
+	}
+	if len(feature.OnMerge) != 1 || feature.OnMerge[0].Preset != "deploy" {
+		t.Fatalf("feature.OnMerge = %+v, want [{Preset:deploy}]", feature.OnMerge)
+	}
+	if feature.Steps[2].Gate == nil || feature.Steps[2].Gate.Details != "spec.md" {
+		t.Fatalf("approve-spec gate = %+v, want details=spec.md", feature.Steps[2].Gate)
+	}
+
+	deploy, ok := loaded.Preset("deploy")
+	if !ok {
+		t.Fatal("deploy preset missing")
+	}
+	if !slices.Equal(deploy.RunsOn, []string{"deploy"}) {
+		t.Fatalf("deploy.RunsOn = %v, want [deploy]", deploy.RunsOn)
+	}
+	envInput, ok := deploy.Inputs["environment"]
+	if !ok || envInput.Default == nil || *envInput.Default != "staging" {
+		t.Fatalf("deploy.Inputs[environment] = %+v, want default=staging", envInput)
+	}
+	wantDeploySteps := []string{"checkout", "deploy-staging", "smoke-staging", "approve-production", "deploy-production", "smoke-production"}
+	gotDeploySteps := make([]string, 0, len(deploy.Steps))
+	for _, s := range deploy.Steps {
+		gotDeploySteps = append(gotDeploySteps, s.Name)
+	}
+	if !slices.Equal(gotDeploySteps, wantDeploySteps) {
+		t.Fatalf("deploy steps = %v, want %v", gotDeploySteps, wantDeploySteps)
+	}
+	if deploy.Steps[3].Gate == nil || deploy.Steps[3].Gate.Details != "smoke.md" {
+		t.Fatalf("approve-production gate = %+v, want details=smoke.md", deploy.Steps[3].Gate)
+	}
+}
+
+func extractYAMLBlockAfterHeading(t *testing.T, doc, heading string) string {
+	t.Helper()
+	_, after, ok := strings.Cut(doc, heading)
+	if !ok {
+		t.Fatalf("heading %q not found in docs/factory.md", heading)
+	}
+	_, block, ok := strings.Cut(after, "```yaml\n")
+	if !ok {
+		t.Fatalf("yaml code block not found after %q", heading)
+	}
+	body, _, ok := strings.Cut(block, "\n```")
+	if !ok {
+		t.Fatalf("unterminated yaml code block after %q", heading)
+	}
+	return body + "\n"
+}
+
 var (
 	markdownLinkPattern = regexp.MustCompile(`\[[^\]]*\]\(([^)]+)\)`)
 	htmlAttrPattern     = regexp.MustCompile(`(?:href|src|srcset)="([^"]+)"`)

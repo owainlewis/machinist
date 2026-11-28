@@ -122,7 +122,7 @@ linear:
 | --- | --- |
 | `app_user_id` | The Machinist app's Linear user. Delegating or assigning an issue to it starts a job |
 | `allowed_users` | The Linear user IDs who may start jobs. A delegation or assignment by anyone else is ignored |
-| `preset` | The preset Linear jobs use. Defaults to `server.default_preset` |
+| `preset` | The preset Linear jobs use. Defaults to `server.default_preset`. Cannot declare required [preset inputs](factory.md#preset-inputs) (inputs with no `default:`) |
 | `projects` | Linear project, by name or ID, to repository. Names match in any case. Each repository must be in `github.repositories` or **Settings → Projects** |
 | `teams` | Linear team key to repository, for issues whose project is not in `projects`. Each repository must be in `github.repositories` or **Settings → Projects** |
 | `poll_interval` | Time between polls. Defaults to `60s`, and must be at least `10s` |
@@ -130,8 +130,8 @@ linear:
 
 Set `projects`, `teams` or both. Startup stops if only one of `LINEAR_CLIENT_ID` and
 `LINEAR_CLIENT_SECRET` is set, if no credentials are set, if `app_user_id` or
-`allowed_users` is empty, if a project's or team's repository is not connected, or if the
-preset does not exist.
+`allowed_users` is empty, if a project's or team's repository is not connected, if the
+preset does not exist, or if the preset declares required inputs with no `default:`.
 
 ### 5. Check that it works
 
@@ -173,6 +173,10 @@ Machinist writes to Linear itself. The agent gets no Linear access.
 
 - **Pickup.** The issue moves to **In Progress**, or the team's first started state if it
   has none by that name, and Machinist comments that it is working on it.
+- **Approval gate.** When a job pauses at a [`gate:` step](factory.md#approval-gates), Machinist
+  posts one comment on the issue with the gate's static `message` and a link to the job in
+  Machinist (when `server.public_url` is set) so someone can approve or deny it there. Gate
+  `details` files are never posted to Linear.
 - **Pull request.** Machinist comments the pull request's link on the issue.
 - **Merge.** When the pull request merges, the issue moves to **Done**, or the team's first
   completed state.
@@ -186,12 +190,13 @@ Machinist writes to Linear itself. The agent gets no Linear access.
   comment that gives the reason.
 - **Replies.** A comment on the issue from someone in `allowed_users`, left after the job
   ended, runs the job again with the comment added to its log, on the same branch and pull
-  request. A reply left while the job runs waits until the run ends. Comments by anyone
-  else, and Machinist's own, are ignored.
+  request. A reply left while the job is running or waiting at a gate is deferred until the job
+  ends, so a comment never wipes out a pending gate. Comments by anyone else, and Machinist's
+  own, are ignored.
 - **Cancel.** If someone removes Machinist as the issue's delegate and it is not the
-  assignee either, or moves the issue out of every
-  started state, Machinist cancels the job on the next poll. Moving it to another started
-  state, such as **In Review**, does not.
+  assignee either, or moves the issue out of every started state, Machinist cancels the job
+  (whether running or waiting at a gate) on the next poll. Moving it to another started state,
+  such as **In Review**, does not.
 
 Each of these happens once per job. If a write to Linear fails, the next poll tries again.
 
