@@ -80,8 +80,8 @@ type Options struct {
 	// for the dashboard.
 	Reviews ReviewReader
 	Post    Poster
-	// Notify, when set, tells someone when a job opens a pull request that
-	// waits for a person, or fails.
+	// Notify, when set, tells someone when a job pauses at an approval gate,
+	// opens a pull request that waits for a person, or fails.
 	Notify Notifier
 	// GitHubToken, when set, gives each run its own token for its repository.
 	// Without it, a runner uses its own GH_TOKEN.
@@ -817,8 +817,8 @@ func (e *Engine) readReviews(ctx context.Context, runID string, number int, merg
 	return &reviews, nil
 }
 
-// decide is the state table for the end of a run. A job ends done, with a pull
-// request or without one, or failed. It never waits for a person.
+// decide is the state table for the end of a run. A job ends done (with a pull
+// request or without one), waiting at a gate, or failed.
 func decide(status string, report *protocol.Report, reason string, pr *PR) tickets.Transition {
 	transition := tickets.Transition{}
 	if pr != nil {

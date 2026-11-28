@@ -98,7 +98,7 @@ var mcpTools = []mcpTool{
 			"type": "object",
 			"properties": map[string]any{
 				"repo":   map[string]any{"type": "string", "description": "Filter by repository in owner/name format."},
-				"state":  map[string]any{"type": "string", "description": "Filter by job state: queued, running, waiting_for_ci, needs_you, done, failed, or cancelled."},
+				"state":  map[string]any{"type": "string", "description": "Filter by job state: queued, running, waiting, waiting_for_ci, needs_you, done, failed, or cancelled."},
 				"source": map[string]any{"type": "string", "description": "Filter by job source (e.g. web, api, mcp, schedule, linear)."},
 				"limit":  map[string]any{"type": "integer", "description": "Maximum number of jobs to return (1-200, default 50).", "minimum": 1, "maximum": tickets.MaxTicketLimit},
 			},
@@ -140,7 +140,7 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name:        "get_job",
-		Description: "Get a job's current state, pipeline steps, latest agent action, pull request link, merge gate verdict, and run summary.",
+		Description: "Get a job's current state, pipeline steps, gate status, latest agent action, pull request link, merge gate verdict, and run summary.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -172,11 +172,41 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name:        "cancel_job",
-		Description: "Cancel an active (queued or running) job. Its pull request stays open.",
+		Description: "Cancel an active (queued, running, or waiting) job. Its pull request stays open.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"id": map[string]any{"type": "string", "description": "Job ID to cancel (e.g. t_...)."},
+			},
+			"required":             []string{"id"},
+			"additionalProperties": false,
+		},
+		Annotations: &mcpToolAnnotation{DestructiveHint: true},
+		scope:       tickets.ScopeRun,
+	},
+	{
+		Name:        "approve_job",
+		Description: "Approve a job waiting at a human approval gate so it resumes from the next step.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id":     map[string]any{"type": "string", "description": "Job ID waiting at a gate (e.g. t_...)."},
+				"reason": map[string]any{"type": "string", "description": "Optional approval note (trimmed and capped to 1024 bytes)."},
+			},
+			"required":             []string{"id"},
+			"additionalProperties": false,
+		},
+		Annotations: &mcpToolAnnotation{},
+		scope:       tickets.ScopeRun,
+	},
+	{
+		Name:        "deny_job",
+		Description: "Deny a job waiting at a human approval gate, cancelling the job.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id":     map[string]any{"type": "string", "description": "Job ID waiting at a gate (e.g. t_...)."},
+				"reason": map[string]any{"type": "string", "description": "Optional denial reason (trimmed and capped to 1024 bytes)."},
 			},
 			"required":             []string{"id"},
 			"additionalProperties": false,
@@ -280,7 +310,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		responses := make([]jsonRPCResponse, 0, len(rawBatch))
 		for _, raw := range rawBatch {
-			if response, ok := s.dispatchMCPRaw(r.Context(), auth, raw); ok {
+			if response, ok := s.dispatchMCPRaw(r, auth, raw); ok {
 				responses = append(responses, response)
 			}
 		}
@@ -292,7 +322,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response, ok := s.dispatchMCPRaw(r.Context(), auth, trimmed)
+	response, ok := s.dispatchMCPRaw(r, auth, trimmed)
 	if !ok {
 		w.WriteHeader(http.StatusAccepted)
 		return
@@ -308,7 +338,7 @@ func jsonRPCErrorResponse(id *json.RawMessage, code int, message string) jsonRPC
 	}
 }
 
-func (s *Server) dispatchMCPRaw(ctx context.Context, auth tickets.TokenAuth, raw []byte) (jsonRPCResponse, bool) {
+func (s *Server) dispatchMCPRaw(r *http.Request, auth tickets.TokenAuth, raw []byte) (jsonRPCResponse, bool) {
 	var request jsonRPCRequest
 	if err := json.Unmarshal(raw, &request); err != nil {
 		return jsonRPCErrorResponse(nil, jsonRPCParseError, fmt.Sprintf("invalid JSON: %v", err)), true
@@ -320,10 +350,10 @@ func (s *Server) dispatchMCPRaw(ctx context.Context, auth tickets.TokenAuth, raw
 	if request.ID == nil {
 		return jsonRPCResponse{}, false
 	}
-	return s.dispatchMCPRequest(ctx, auth, request), true
+	return s.dispatchMCPRequest(r, auth, request), true
 }
 
-func (s *Server) dispatchMCPRequest(ctx context.Context, auth tickets.TokenAuth, request jsonRPCRequest) jsonRPCResponse {
+func (s *Server) dispatchMCPRequest(r *http.Request, auth tickets.TokenAuth, request jsonRPCRequest) jsonRPCResponse {
 	switch request.Method {
 	case "initialize":
 		var params struct {
@@ -355,13 +385,13 @@ func (s *Server) dispatchMCPRequest(ctx context.Context, auth tickets.TokenAuth,
 	case "tools/list":
 		return jsonRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: map[string]any{"tools": mcpTools}}
 	case "tools/call":
-		return s.handleMCPToolCall(ctx, auth, request)
+		return s.handleMCPToolCall(r, auth, request)
 	default:
 		return jsonRPCErrorResponse(request.ID, jsonRPCMethodNotFound, fmt.Sprintf("method %q not found", request.Method))
 	}
 }
 
-func (s *Server) handleMCPToolCall(ctx context.Context, auth tickets.TokenAuth, request jsonRPCRequest) jsonRPCResponse {
+func (s *Server) handleMCPToolCall(r *http.Request, auth tickets.TokenAuth, request jsonRPCRequest) jsonRPCResponse {
 	var params struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -386,6 +416,7 @@ func (s *Server) handleMCPToolCall(ctx context.Context, auth tickets.TokenAuth, 
 		args = []byte("{}")
 	}
 
+	ctx := r.Context()
 	var result any
 	var err error
 	switch tool.Name {
@@ -401,6 +432,10 @@ func (s *Server) handleMCPToolCall(ctx context.Context, auth tickets.TokenAuth, 
 		result, err = s.mcpGetJobOutput(ctx, args)
 	case "cancel_job":
 		result, err = s.mcpCancelJob(ctx, auth, args)
+	case "approve_job":
+		result, err = s.mcpApproveJob(r, auth, args)
+	case "deny_job":
+		result, err = s.mcpDenyJob(r, auth, args)
 	case "rerun_job":
 		result, err = s.mcpRerunJob(ctx, auth, args)
 	case "get_stats":
@@ -507,6 +542,7 @@ type mcpJobSummary struct {
 	Source      string        `json:"source"`
 	SourceURL   string        `json:"source_url,omitempty"`
 	State       string        `json:"state"`
+	Gate        *tickets.Gate `json:"gate,omitempty"`
 	CurrentStep string        `json:"current_step,omitempty"`
 	PRNumber    int           `json:"pr_number,omitempty"`
 	PRState     string        `json:"pr_state,omitempty"`
@@ -535,6 +571,7 @@ type mcpJobDetail struct {
 	Source        string            `json:"source"`
 	SourceURL     string            `json:"source_url,omitempty"`
 	State         string            `json:"state"`
+	Gate          *tickets.Gate     `json:"gate,omitempty"`
 	CurrentStep   string            `json:"current_step,omitempty"`
 	LatestAction  string            `json:"latest_action,omitempty"`
 	Steps         []mcpJobStep      `json:"steps"`
@@ -622,13 +659,13 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 	var prReadySubstate string
 	if state := strings.TrimSpace(args.State); state != "" {
 		switch state {
-		case JobQueued, JobRunning, JobDone, JobFailed, JobCancelled, tickets.StateWorking, tickets.StatePRReady:
+		case JobQueued, JobRunning, JobWaiting, JobDone, JobFailed, JobCancelled, tickets.StateWorking, tickets.StatePRReady:
 			filter.States = []string{state}
 		case mcpJobWaitingForCI, mcpJobNeedsYou:
 			filter.States = []string{tickets.StatePRReady}
 			prReadySubstate = state
 		default:
-			return nil, fmt.Errorf("unknown state %q; must be queued, running, waiting_for_ci, needs_you, done, failed, or cancelled", state)
+			return nil, fmt.Errorf("unknown state %q; must be queued, running, waiting, waiting_for_ci, needs_you, done, failed, or cancelled", state)
 		}
 	}
 
@@ -693,6 +730,7 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 			Source:      ticket.Origin,
 			SourceURL:   ticket.SourceURL,
 			State:       state,
+			Gate:        ticket.Gate,
 			CurrentStep: currentStep,
 			PRNumber:    ticket.PRNumber,
 			PRState:     ticket.PRState,
@@ -892,6 +930,62 @@ func (s *Server) mcpCancelJob(ctx context.Context, auth tickets.TokenAuth, raw [
 	return s.mcpJobDetail(ctx, ticket)
 }
 
+func (s *Server) mcpApproveJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
+	var args struct {
+		ID     string `json:"id"`
+		Reason string `json:"reason"`
+	}
+	if err := decodeMCPArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.ID)
+	if id == "" {
+		return nil, errors.New("id is required")
+	}
+	reason := normalizeGateReason(args.Reason)
+	ctx := r.Context()
+	ticket, err := s.approveGate(ctx, id, auth.Name, reason)
+	if errors.Is(err, tickets.ErrNotFound) {
+		return nil, fmt.Errorf("job %q not found", id)
+	}
+	if errors.Is(err, tickets.ErrNotWaiting) {
+		return nil, fmt.Errorf("job %q is not waiting at a gate", id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.audit(r, "gate.approved", auth.ID, auth.Name, ticket.ID, "succeeded")
+	return s.mcpJobDetail(ctx, ticket)
+}
+
+func (s *Server) mcpDenyJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
+	var args struct {
+		ID     string `json:"id"`
+		Reason string `json:"reason"`
+	}
+	if err := decodeMCPArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.ID)
+	if id == "" {
+		return nil, errors.New("id is required")
+	}
+	reason := normalizeGateReason(args.Reason)
+	ctx := r.Context()
+	ticket, err := s.denyGate(ctx, id, auth.Name, reason)
+	if errors.Is(err, tickets.ErrNotFound) {
+		return nil, fmt.Errorf("job %q not found", id)
+	}
+	if errors.Is(err, tickets.ErrNotWaiting) {
+		return nil, fmt.Errorf("job %q is not waiting at a gate", id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.audit(r, "gate.denied", auth.ID, auth.Name, ticket.ID, "succeeded")
+	return s.mcpJobDetail(ctx, ticket)
+}
+
 func (s *Server) mcpRerunJob(ctx context.Context, auth tickets.TokenAuth, raw []byte) (any, error) {
 	var args struct {
 		JobID string `json:"job_id"`
@@ -958,6 +1052,7 @@ func (s *Server) mcpJobDetail(ctx context.Context, ticket tickets.Ticket) (mcpJo
 		Source:        ticket.Origin,
 		SourceURL:     ticket.SourceURL,
 		State:         state,
+		Gate:          ticket.Gate,
 		PRNumber:      ticket.PRNumber,
 		PRState:       ticket.PRState,
 		PRURL:         githubPRURL(ticket.Repo, ticket.PRNumber),

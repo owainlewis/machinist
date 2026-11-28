@@ -140,7 +140,7 @@ func TestMCPHandshakeAndProtocol(t *testing.T) {
 		t.Fatalf("ping = %d: %s", resp.StatusCode, body)
 	}
 
-	// tools/list returns all eight tools.
+	// tools/list returns all ten tools.
 	resp, body = f.mcpCall(t, runToken, map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
 	var listResp struct {
 		Result struct {
@@ -154,7 +154,7 @@ func TestMCPHandshakeAndProtocol(t *testing.T) {
 	for _, tool := range listResp.Result.Tools {
 		gotNames[tool.Name] = true
 	}
-	for _, want := range []string{"list_jobs", "list_automations", "run_job", "get_job", "get_job_output", "cancel_job", "rerun_job", "get_stats"} {
+	for _, want := range []string{"list_jobs", "list_automations", "run_job", "get_job", "get_job_output", "cancel_job", "approve_job", "deny_job", "rerun_job", "get_stats"} {
 		if !gotNames[want] {
 			t.Fatalf("tools/list missing %q: %+v", want, listResp.Result.Tools)
 		}
@@ -851,5 +851,106 @@ func TestMCPRunJobAcceptsHarnessAndModel(t *testing.T) {
 	})
 	if !badAuto.IsError || !strings.Contains(badAuto.Content[0].Text, "harness must be one of") {
 		t.Fatalf("bad automation harness = %+v", badAuto)
+	}
+}
+
+func TestMCPGateListGetApproveDenyAndScope(t *testing.T) {
+	f := newFixture(t)
+	var auditBuf bytes.Buffer
+	f.server.auditLog = newAuditLogger(&auditBuf)
+	loaded := gatedFactory()
+	f.server.factory = loaded
+	f.server.engine.Factory = loaded
+
+	readToken := f.newScopedToken(t, "mcp-reader", tickets.ScopeRead)
+	runToken := f.newScopedToken(t, "mcp-operator", tickets.ScopeRun)
+
+	plain := f.run(t, "mcp-plain")
+	waiting1 := pauseJobAtGate(t, f, "mcp-gate-1", "# Spec 1\nDetails for gate 1")
+	waiting2 := pauseJobAtGate(t, f, "mcp-gate-2", "# Spec 2\nDetails for gate 2")
+
+	// list_jobs(state="waiting") returns only waiting jobs with gate metadata.
+	type listResult struct {
+		Jobs    []mcpJobSummary `json:"jobs"`
+		Total   int             `json:"total"`
+		HasMore bool            `json:"has_more"`
+	}
+	listed := decodeMCPToolJSON[listResult](t, f.mcpTool(t, readToken, "list_jobs", map[string]any{"state": "waiting"}))
+	if listed.Total != 2 || len(listed.Jobs) != 2 || listed.HasMore {
+		t.Fatalf("list_jobs(waiting) = %+v", listed)
+	}
+	for _, item := range listed.Jobs {
+		if item.State != JobWaiting || item.Gate == nil || item.Gate.Step != "approve-spec" || item.Gate.Message != "Build this spec?" || item.Gate.Details == "" || item.Gate.WaitingSince == nil || item.Gate.TimeoutAt == nil {
+			t.Fatalf("list_jobs waiting item = %+v", item)
+		}
+	}
+
+	// get_job returns gate metadata and waiting step state.
+	detail := decodeMCPToolJSON[mcpJobDetail](t, f.mcpTool(t, readToken, "get_job", map[string]any{"id": waiting1.ID}))
+	if detail.State != JobWaiting || detail.Gate == nil {
+		t.Fatalf("get_job waiting = %+v", detail)
+	}
+	if detail.Gate.Step != "approve-spec" || detail.Gate.Message != "Build this spec?" || detail.Gate.Details != "# Spec 1\nDetails for gate 1" || detail.Gate.WaitingSince == nil || detail.Gate.TimeoutAt == nil {
+		t.Fatalf("get_job gate = %+v", detail.Gate)
+	}
+	foundWaitingStep := false
+	for _, step := range detail.Steps {
+		if step.Name == "approve-spec" && step.State == protocol.StageWaiting {
+			foundWaitingStep = true
+		}
+	}
+	if !foundWaitingStep {
+		t.Fatalf("expected approve-spec step in waiting state, got %+v", detail.Steps)
+	}
+
+	// Scope enforcement: read token cannot call approve_job or deny_job.
+	for _, tool := range []string{"approve_job", "deny_job"} {
+		res := f.mcpTool(t, readToken, tool, map[string]any{"id": waiting1.ID})
+		if !res.IsError || !strings.Contains(res.Content[0].Text, `scope "run" is required`) {
+			t.Fatalf("read token calling %s = %+v, want scope error", tool, res)
+		}
+	}
+
+	// Calling approve_job / deny_job on non-waiting or missing job returns a tool error.
+	if res := f.mcpTool(t, runToken, "approve_job", map[string]any{"id": plain.ID}); !res.IsError || !strings.Contains(res.Content[0].Text, "not waiting") {
+		t.Fatalf("approve_job on non-waiting = %+v", res)
+	}
+	if res := f.mcpTool(t, runToken, "deny_job", map[string]any{"id": plain.ID}); !res.IsError || !strings.Contains(res.Content[0].Text, "not waiting") {
+		t.Fatalf("deny_job on non-waiting = %+v", res)
+	}
+	if res := f.mcpTool(t, runToken, "approve_job", map[string]any{"id": "t_missing"}); !res.IsError || !strings.Contains(res.Content[0].Text, "not found") {
+		t.Fatalf("approve_job on missing = %+v", res)
+	}
+	if res := f.mcpTool(t, runToken, "deny_job", map[string]any{"id": "t_missing"}); !res.IsError || !strings.Contains(res.Content[0].Text, "not found") {
+		t.Fatalf("deny_job on missing = %+v", res)
+	}
+
+	// run token approves waiting1 with reason -> transitions to queued with decision metadata + audit log.
+	approved := decodeMCPToolJSON[mcpJobDetail](t, f.mcpTool(t, runToken, "approve_job", map[string]any{
+		"id":     waiting1.ID,
+		"reason": "  looks solid  ",
+	}))
+	if approved.State != JobQueued || approved.Gate == nil || approved.Gate.Decision != tickets.GateDecisionApproved || approved.Gate.DecidedBy != "mcp-operator" || approved.Gate.DecidedAt == nil || approved.Gate.Reason != "looks solid" {
+		t.Fatalf("approve_job result = %+v", approved)
+	}
+	if !hasAudit(parseAuditRecords(t, auditBuf.String()), "gate.approved", waiting1.ID, "mcp-operator") {
+		t.Fatalf("missing gate.approved audit record for MCP approve_job: %s", auditBuf.String())
+	}
+
+	// run token denies waiting2 without reason -> transitions to cancelled with decision metadata + audit log.
+	denied := decodeMCPToolJSON[mcpJobDetail](t, f.mcpTool(t, runToken, "deny_job", map[string]any{
+		"id": waiting2.ID,
+	}))
+	if denied.State != JobCancelled || denied.Gate == nil || denied.Gate.Decision != tickets.GateDecisionDenied || denied.Gate.DecidedBy != "mcp-operator" || denied.Gate.DecidedAt == nil || denied.Gate.Reason != "" {
+		t.Fatalf("deny_job result = %+v", denied)
+	}
+	if !hasAudit(parseAuditRecords(t, auditBuf.String()), "gate.denied", waiting2.ID, "mcp-operator") {
+		t.Fatalf("missing gate.denied audit record for MCP deny_job: %s", auditBuf.String())
+	}
+
+	// After both decisions, list_jobs(state="waiting") is empty.
+	after := decodeMCPToolJSON[listResult](t, f.mcpTool(t, readToken, "list_jobs", map[string]any{"state": "waiting"}))
+	if after.Total != 0 || len(after.Jobs) != 0 {
+		t.Fatalf("list_jobs(waiting) after decisions = %+v", after)
 	}
 }

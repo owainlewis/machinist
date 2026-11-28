@@ -99,6 +99,7 @@ func TestJobStateFollowsTheTicket(t *testing.T) {
 		{tickets.StateWorking, nil, JobQueued},
 		{tickets.StateWorking, ended, JobQueued},
 		{tickets.StateWorking, running, JobRunning},
+		{tickets.StateWaiting, ended, JobWaiting},
 		{tickets.StatePRReady, ended, JobDone},
 		{tickets.StateDone, ended, JobDone},
 		{tickets.StateFailed, ended, JobFailed},
