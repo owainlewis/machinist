@@ -16,14 +16,18 @@ import (
 
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/harness"
+	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/triggers"
+	"go.yaml.in/yaml/v3"
 )
 
 const (
 	maxFileBytes = 1 << 20
 	// MaxInputBytes caps the UTF-8 byte length of a preset input default or value.
 	MaxInputBytes = 1024
+	// MaxGateMessageBytes caps the UTF-8 byte length of a gate's message.
+	MaxGateMessageBytes = 1024
 	// ReservedInputRepo is the built-in repo variable, which presets cannot redeclare.
 	ReservedInputRepo = "repo"
 )
@@ -167,9 +171,21 @@ func (p Preset) ResolveVars(provided map[string]string) (map[string]string, erro
 	return resolved, nil
 }
 
+func cloneGate(gate *runner.Gate) *runner.Gate {
+	if gate == nil {
+		return nil
+	}
+	copied := *gate
+	return &copied
+}
+
 // EffectiveStep returns step with preset-level harness and model overrides
 // applied when the step does not override them itself.
 func (p Preset) EffectiveStep(step runner.Step) runner.Step {
+	step.Gate = cloneGate(step.Gate)
+	if step.Gate != nil {
+		return step
+	}
 	step.Harness, step.Model = harness.MergeOverride(p.Harness, p.Model, step.Harness, step.Model)
 	return step
 }
@@ -188,7 +204,9 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 	overridden.Steps = make([]runner.Step, len(p.Steps))
 	for index, step := range p.Steps {
 		effective := p.EffectiveStep(step)
-		effective.Harness, effective.Model = harness.MergeOverride(effective.Harness, effective.Model, harnessName, model)
+		if effective.Gate == nil {
+			effective.Harness, effective.Model = harness.MergeOverride(effective.Harness, effective.Model, harnessName, model)
+		}
 		overridden.Steps[index] = effective
 	}
 	return overridden
@@ -338,10 +356,91 @@ type rawPreset struct {
 	steps       []rawStep
 }
 
+type rawGate struct {
+	message       string
+	hasMessage    bool
+	timeoutMillis int64
+	hasTimeout    bool
+	details       string
+	hasDetails    bool
+}
+
+type rawGateYAML struct {
+	set        bool
+	message    string
+	hasMessage bool
+	timeout    string
+	hasTimeout bool
+	details    string
+	hasDetails bool
+}
+
+func (g *rawGateYAML) UnmarshalYAML(value *yaml.Node) error {
+	g.set = true
+	switch value.Kind {
+	case yaml.ScalarNode:
+		if value.Tag != "!!str" {
+			return fmt.Errorf("line %d: gate must be a message string or mapping", value.Line)
+		}
+		g.message = value.Value
+		g.hasMessage = true
+		return nil
+	case yaml.MappingNode:
+		for i := 0; i < len(value.Content); i += 2 {
+			keyNode := value.Content[i]
+			valNode := value.Content[i+1]
+			if keyNode.Kind != yaml.ScalarNode {
+				return fmt.Errorf("line %d: gate key must be a string", keyNode.Line)
+			}
+			switch keyNode.Value {
+			case "message":
+				if g.hasMessage {
+					return fmt.Errorf("line %d: duplicate gate key %q", keyNode.Line, keyNode.Value)
+				}
+				if valNode.Kind != yaml.ScalarNode || valNode.Tag != "!!str" {
+					return fmt.Errorf("line %d: gate message must be a string", valNode.Line)
+				}
+				g.message = valNode.Value
+				g.hasMessage = true
+			case "timeout":
+				if g.hasTimeout {
+					return fmt.Errorf("line %d: duplicate gate key %q", keyNode.Line, keyNode.Value)
+				}
+				if valNode.Kind != yaml.ScalarNode || (valNode.Tag != "!!str" && valNode.Tag != "!!null") {
+					return fmt.Errorf("line %d: gate timeout must be a duration string", valNode.Line)
+				}
+				if valNode.Tag != "!!null" {
+					g.timeout = valNode.Value
+				}
+				g.hasTimeout = true
+			case "details":
+				if g.hasDetails {
+					return fmt.Errorf("line %d: duplicate gate key %q", keyNode.Line, keyNode.Value)
+				}
+				if valNode.Kind != yaml.ScalarNode || (valNode.Tag != "!!str" && valNode.Tag != "!!null") {
+					return fmt.Errorf("line %d: gate details must be a filename string", valNode.Line)
+				}
+				if valNode.Tag != "!!null" {
+					g.details = valNode.Value
+				}
+				g.hasDetails = true
+			default:
+				return fmt.Errorf("unknown key gate.%s on line %d", keyNode.Value, keyNode.Line)
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("line %d: gate must be a message string or mapping", value.Line)
+	}
+}
+
 type rawStep struct {
 	name              string
+	before            string
+	after             string
 	run               string
 	hasCommand        bool
+	gate              *rawGate
 	timeoutMillis     int64
 	idleTimeoutMillis int64
 	harness           string
@@ -374,13 +473,16 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 			Default     *string `yaml:"default"`
 		} `yaml:"inputs"`
 		Steps []struct {
-			Name        string `yaml:"name"`
-			Run         string `yaml:"run"`
-			Agent       string `yaml:"agent"`
-			Timeout     string `yaml:"timeout"`
-			IdleTimeout string `yaml:"idle_timeout"`
-			Harness     string `yaml:"harness"`
-			Model       string `yaml:"model"`
+			Name        string      `yaml:"name"`
+			Before      string      `yaml:"before"`
+			After       string      `yaml:"after"`
+			Run         string      `yaml:"run"`
+			Agent       string      `yaml:"agent"`
+			Gate        rawGateYAML `yaml:"gate"`
+			Timeout     string      `yaml:"timeout"`
+			IdleTimeout string      `yaml:"idle_timeout"`
+			Harness     string      `yaml:"harness"`
+			Model       string      `yaml:"model"`
 		} `yaml:"steps"`
 	}
 	if err := config.DecodeStrict(name, []byte(body), &settings); err != nil {
@@ -451,21 +553,55 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		if err := validateHarnessOverride(step.Harness); err != nil {
 			return rawPreset{}, fmt.Errorf("step %s: %w", step.Name, err)
 		}
+		if step.Before != "" && step.After != "" {
+			return rawPreset{}, fmt.Errorf("step %s: give it before or after, not both", step.Name)
+		}
+		if (step.Before != "" || step.After != "") && preset.extends == "" {
+			return rawPreset{}, fmt.Errorf("step %s: before and after are only allowed in presets using extends", step.Name)
+		}
 		run := step.Run
 		hasCommand := false
-		switch {
-		case step.Agent != "" && strings.TrimSpace(step.Run) != "":
-			return rawPreset{}, fmt.Errorf("step %s: give it agent or run, not both", step.Name)
-		case step.Agent != "":
-			if _, ok := agents[step.Agent]; !ok {
-				return rawPreset{}, fmt.Errorf("step %s: agent %q is not in agents/", step.Name, step.Agent)
+		var gate *rawGate
+		if step.Gate.set {
+			if step.Agent != "" || step.Run != "" {
+				return rawPreset{}, fmt.Errorf("step %s: gate cannot be combined with agent or run", step.Name)
 			}
-			run = "machinist agent " + step.Agent
-			hasCommand = true
-		case strings.TrimSpace(step.Run) != "":
-			hasCommand = true
-		case preset.extends == "" || step.Run != "":
-			return rawPreset{}, fmt.Errorf("step %s: give it agent or run", step.Name)
+			if step.Timeout != "" {
+				return rawPreset{}, fmt.Errorf("step %s: put timeout inside gate:, not at step level", step.Name)
+			}
+			if step.IdleTimeout != "" {
+				return rawPreset{}, fmt.Errorf("step %s: gate steps cannot set idle_timeout", step.Name)
+			}
+			if step.Harness != "" || strings.TrimSpace(step.Model) != "" {
+				return rawPreset{}, fmt.Errorf("step %s: gate steps cannot set harness or model", step.Name)
+			}
+			gateTimeout, err := parseDuration("step "+step.Name+": gate.timeout", step.Gate.timeout)
+			if err != nil {
+				return rawPreset{}, err
+			}
+			gate = &rawGate{
+				message:       step.Gate.message,
+				hasMessage:    step.Gate.hasMessage,
+				timeoutMillis: gateTimeout.Milliseconds(),
+				hasTimeout:    step.Gate.hasTimeout,
+				details:       step.Gate.details,
+				hasDetails:    step.Gate.hasDetails,
+			}
+		} else {
+			switch {
+			case step.Agent != "" && strings.TrimSpace(step.Run) != "":
+				return rawPreset{}, fmt.Errorf("step %s: give it agent or run, not both", step.Name)
+			case step.Agent != "":
+				if _, ok := agents[step.Agent]; !ok {
+					return rawPreset{}, fmt.Errorf("step %s: agent %q is not in agents/", step.Name, step.Agent)
+				}
+				run = "machinist agent " + step.Agent
+				hasCommand = true
+			case strings.TrimSpace(step.Run) != "":
+				hasCommand = true
+			case preset.extends == "" || step.Run != "":
+				return rawPreset{}, fmt.Errorf("step %s: give it agent or run", step.Name)
+			}
 		}
 		stepTimeout, err := parseDuration("step "+step.Name+": timeout", step.Timeout)
 		if err != nil {
@@ -477,8 +613,11 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		}
 		preset.steps = append(preset.steps, rawStep{
 			name:              step.Name,
+			before:            step.Before,
+			after:             step.After,
 			run:               run,
 			hasCommand:        hasCommand,
+			gate:              gate,
 			timeoutMillis:     stepTimeout.Milliseconds(),
 			idleTimeoutMillis: idleTimeout.Milliseconds(),
 			harness:           step.Harness,
@@ -560,35 +699,116 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		// overrides so a model from the previous harness is not passed to the
 		// new one.
 		harnessChanged := current.harness != "" && current.harness != base.harness
-		stepIndex := make(map[string]int, len(merged.steps))
+		baseStepNames := make(map[string]bool, len(merged.steps))
 		for i, step := range merged.steps {
-			if harnessChanged && step.harness == "" {
+			if harnessChanged && step.harness == "" && step.gate == nil {
 				merged.steps[i].model = ""
 			}
-			stepIndex[step.name] = i
+			baseStepNames[step.name] = true
+		}
+		afterOffsets := make(map[string]int)
+		findStep := func(target string) int {
+			for i, step := range merged.steps {
+				if step.name == target {
+					return i
+				}
+			}
+			return -1
 		}
 		for _, override := range current.steps {
-			if idx, ok := stepIndex[override.name]; ok {
+			if idx := findStep(override.name); idx >= 0 {
+				if override.before != "" || override.after != "" {
+					return rawPreset{}, fmt.Errorf("%s: step %s: before and after cannot be used when overriding an existing step", name, override.name)
+				}
 				existing := merged.steps[idx]
-				if override.hasCommand {
+				switch {
+				case override.gate != nil:
+					if existing.gate != nil {
+						mergedGate := *existing.gate
+						if override.gate.hasMessage {
+							mergedGate.message = override.gate.message
+							mergedGate.hasMessage = true
+						}
+						if override.gate.hasTimeout {
+							mergedGate.timeoutMillis = override.gate.timeoutMillis
+							mergedGate.hasTimeout = true
+						}
+						if override.gate.hasDetails {
+							mergedGate.details = override.gate.details
+							mergedGate.hasDetails = true
+						}
+						existing.gate = &mergedGate
+					} else {
+						copiedGate := *override.gate
+						existing.gate = &copiedGate
+						existing.run = ""
+						existing.hasCommand = false
+						existing.timeoutMillis = 0
+						existing.idleTimeoutMillis = 0
+						existing.harness = ""
+						existing.model = ""
+					}
+				case override.hasCommand:
+					existing.gate = nil
 					existing.run = override.run
 					existing.hasCommand = true
+					if override.timeoutMillis > 0 {
+						existing.timeoutMillis = override.timeoutMillis
+					}
+					if override.idleTimeoutMillis > 0 {
+						existing.idleTimeoutMillis = override.idleTimeoutMillis
+					}
+					existing.harness, existing.model = harness.MergeOverride(existing.harness, existing.model, override.harness, override.model)
+				default:
+					if existing.gate != nil {
+						if override.timeoutMillis > 0 {
+							return rawPreset{}, fmt.Errorf("%s: step %s: put timeout inside gate:, not at step level", name, override.name)
+						}
+						if override.idleTimeoutMillis > 0 {
+							return rawPreset{}, fmt.Errorf("%s: step %s: gate steps cannot set idle_timeout", name, override.name)
+						}
+						if override.harness != "" || override.model != "" {
+							return rawPreset{}, fmt.Errorf("%s: step %s: gate steps cannot set harness or model", name, override.name)
+						}
+					} else {
+						if override.timeoutMillis > 0 {
+							existing.timeoutMillis = override.timeoutMillis
+						}
+						if override.idleTimeoutMillis > 0 {
+							existing.idleTimeoutMillis = override.idleTimeoutMillis
+						}
+						existing.harness, existing.model = harness.MergeOverride(existing.harness, existing.model, override.harness, override.model)
+					}
 				}
-				if override.timeoutMillis > 0 {
-					existing.timeoutMillis = override.timeoutMillis
-				}
-				if override.idleTimeoutMillis > 0 {
-					existing.idleTimeoutMillis = override.idleTimeoutMillis
-				}
-				existing.harness, existing.model = harness.MergeOverride(existing.harness, existing.model, override.harness, override.model)
 				merged.steps[idx] = existing
 				continue
 			}
-			if !override.hasCommand {
-				return rawPreset{}, fmt.Errorf("%s: step %s: not in base preset %q; give it agent or run to add a new step", name, override.name, current.extends)
+			if !override.hasCommand && override.gate == nil {
+				return rawPreset{}, fmt.Errorf("%s: step %s: not in base preset %q; give it agent, run, or gate to add a new step", name, override.name, current.extends)
 			}
-			stepIndex[override.name] = len(merged.steps)
-			merged.steps = append(merged.steps, override)
+			inserted := override
+			if inserted.gate != nil {
+				copiedGate := *inserted.gate
+				inserted.gate = &copiedGate
+			}
+			inserted.before, inserted.after = "", ""
+			switch {
+			case override.before != "":
+				if !baseStepNames[override.before] {
+					return rawPreset{}, fmt.Errorf("%s: step %s: before references unknown step %q in base preset %q", name, override.name, override.before, current.extends)
+				}
+				insertAt := findStep(override.before)
+				merged.steps = slices.Insert(merged.steps, insertAt, inserted)
+			case override.after != "":
+				if !baseStepNames[override.after] {
+					return rawPreset{}, fmt.Errorf("%s: step %s: after references unknown step %q in base preset %q", name, override.name, override.after, current.extends)
+				}
+				insertAt := findStep(override.after) + 1 + afterOffsets[override.after]
+				merged.steps = slices.Insert(merged.steps, insertAt, inserted)
+				afterOffsets[override.after]++
+			default:
+				merged.steps = append(merged.steps, inserted)
+			}
 		}
 		resolvedRaw[name] = merged
 		return merged, nil
@@ -605,8 +825,48 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		if err != nil {
 			return nil, err
 		}
+		checkoutIdx := -1
+		for i, step := range done.steps {
+			if step.name == "checkout" {
+				checkoutIdx = i
+				break
+			}
+		}
 		steps := make([]runner.Step, len(done.steps))
 		for i, step := range done.steps {
+			if step.gate != nil {
+				msg := strings.TrimSpace(step.gate.message)
+				if msg == "" {
+					return nil, fmt.Errorf("%s: step %s: gate message is required", name, step.name)
+				}
+				if strings.ContainsRune(msg, '\x00') || !utf8.ValidString(msg) {
+					return nil, fmt.Errorf("%s: step %s: gate message must be valid UTF-8 without NUL bytes", name, step.name)
+				}
+				if len(msg) > MaxGateMessageBytes {
+					return nil, fmt.Errorf("%s: step %s: gate message must be at most %d bytes", name, step.name, MaxGateMessageBytes)
+				}
+				if step.gate.details != "" && !protocol.ValidControlFileName(step.gate.details) {
+					return nil, fmt.Errorf("%s: step %s: invalid gate details filename %q (must match ^[A-Za-z0-9][A-Za-z0-9_.-]*$)", name, step.name, step.gate.details)
+				}
+				if i == 0 {
+					return nil, fmt.Errorf("%s: step %s: gate cannot be the first step", name, step.name)
+				}
+				if i == len(done.steps)-1 {
+					return nil, fmt.Errorf("%s: step %s: gate cannot be the last step", name, step.name)
+				}
+				if checkoutIdx >= 0 && i <= checkoutIdx {
+					return nil, fmt.Errorf("%s: step %s: gate must appear after checkout", name, step.name)
+				}
+				steps[i] = runner.Step{
+					Name: step.name,
+					Gate: &runner.Gate{
+						Message:       msg,
+						TimeoutMillis: step.gate.timeoutMillis,
+						Details:       step.gate.details,
+					},
+				}
+				continue
+			}
 			effHarness, effModel := harness.MergeOverride(done.harness, done.model, step.harness, step.model)
 			steps[i] = runner.Step{
 				Name:              step.name,

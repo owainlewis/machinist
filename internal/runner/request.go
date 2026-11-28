@@ -10,12 +10,20 @@ import (
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
-// Step is one shell command of a preset. It runs with sh -c in the job's
-// workspace. TimeoutMillis of zero means the rest of the run's time.
-// IdleTimeoutMillis of zero means DefaultIdleTimeout.
+// Gate pauses a run between steps for human approval.
+type Gate struct {
+	Message       string `json:"message"`
+	TimeoutMillis int64  `json:"timeout_millis,omitempty"`
+	Details       string `json:"details,omitempty"`
+}
+
+// Step is one shell command or approval gate of a preset. A command step runs
+// with sh -c in the job's workspace. TimeoutMillis of zero means the rest of
+// the run's time. IdleTimeoutMillis of zero means DefaultIdleTimeout.
 type Step struct {
 	Name              string `json:"name"`
-	Run               string `json:"run"`
+	Run               string `json:"run,omitempty"`
+	Gate              *Gate  `json:"gate,omitempty"`
 	TimeoutMillis     int64  `json:"timeout_millis,omitempty"`
 	IdleTimeoutMillis int64  `json:"idle_timeout_millis,omitempty"`
 	Harness           string `json:"harness,omitempty"`
@@ -72,8 +80,12 @@ type RunResult struct {
 	Ship *protocol.Ship `json:",omitempty"`
 	// FailedStep names the step that failed or timed out, when any.
 	FailedStep string `json:"failed_step,omitempty"`
+	// GateStep names the gate step that paused the run, when State is StateWaiting.
+	GateStep string `json:"gate_step,omitempty"`
+	// GateDetails holds the optional details file body read at a gate step.
+	GateDetails string `json:"gate_details,omitempty"`
 	// Checkpoint holds workspace commits, uncommitted changes and control files
-	// captured when a step after checkout fails.
+	// captured when a step after checkout fails or pauses at a gate.
 	Checkpoint *protocol.Checkpoint `json:"checkpoint,omitempty"`
 }
 

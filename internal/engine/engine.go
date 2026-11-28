@@ -502,6 +502,9 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	if completion.Checkpoint != nil && completion.Checkpoint.SizeBytes() > protocol.MaxPatchBytes {
 		return fmt.Errorf("%w: the checkpoint is larger than %d bytes", ErrInvalidCompletion, protocol.MaxPatchBytes)
 	}
+	if len(completion.GateDetails) > protocol.MaxControlFileBytes {
+		return fmt.Errorf("%w: gate details is larger than %d bytes", ErrInvalidCompletion, protocol.MaxControlFileBytes)
+	}
 	reason := completion.Error
 	report := completion.Report
 	if report != nil {
@@ -517,9 +520,41 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			return err
 		}
 	}
+	runStatus := completion.State
+	checkpoint := completion.Checkpoint
 	var remainingTimeoutMillis *int64
+	var gateStepName string
+	var gate *runner.Gate
+	var automationNoTimeout bool
 	if completion.State == tickets.RunWaiting {
-		remainingTimeoutMillis = e.remainingBudgetMillis(ctx, runID)
+		gateStepName = completion.GateStep
+		if gateStepName == "" && completion.Checkpoint != nil {
+			gateStepName = completion.Checkpoint.FailedStep
+		}
+		if gateStepName == "" {
+			for _, stage := range completion.Stages {
+				if stage.State == protocol.StageWaiting {
+					gateStepName = stage.Name
+					break
+				}
+			}
+		}
+		run, err := e.Store.Run(ctx, runID)
+		if err != nil {
+			return err
+		}
+		ticket, err := e.Store.Ticket(ctx, run.TicketID)
+		if err != nil {
+			return err
+		}
+		gate = e.lookupGate(ticket.Agent, gateStepName)
+		if ticket.Automation() && (gate == nil || gate.TimeoutMillis <= 0) {
+			automationNoTimeout = true
+			runStatus = tickets.RunFailed
+			checkpoint = nil
+		} else {
+			remainingTimeoutMillis = e.remainingBudgetMillisFor(run, ticket)
+		}
 	}
 	var reviews *tickets.Reviews
 	if pr != nil && pr.Merged {
@@ -532,25 +567,52 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		}
 	}
 	runReport := report
-	if completion.State == tickets.RunSucceeded {
+	if runStatus == tickets.RunSucceeded {
 		runReport = reached(report, pr)
 	}
 	failedStep := completion.FailedStep
-	if failedStep == "" && completion.Checkpoint != nil {
-		failedStep = completion.Checkpoint.FailedStep
-	}
-	if failedStep == "" && (completion.State == tickets.RunFailed || completion.State == tickets.RunTimedOut) {
-		for _, stage := range completion.Stages {
-			if stage.State == tickets.RunFailed || stage.State == tickets.RunTimedOut {
-				failedStep = stage.Name
-				break
+	if automationNoTimeout {
+		failedStep = gateStepName
+	} else if runStatus == tickets.RunFailed || runStatus == tickets.RunTimedOut {
+		if failedStep == "" && completion.Checkpoint != nil {
+			failedStep = completion.Checkpoint.FailedStep
+		}
+		if failedStep == "" {
+			for _, stage := range completion.Stages {
+				if stage.State == tickets.RunFailed || stage.State == tickets.RunTimedOut {
+					failedStep = stage.Name
+					break
+				}
 			}
 		}
 	}
-	return e.completeRun(ctx, tickets.RunCompletion{RunID: runID, Status: completion.State, Report: runReport, Tokens: completion.Tokens, Cost: completion.Cost, Stages: completion.Stages, Patch: completion.Patch, FailedStep: failedStep, Checkpoint: completion.Checkpoint}, func(ticket tickets.Ticket, status string) tickets.Transition {
+	return e.completeRun(ctx, tickets.RunCompletion{RunID: runID, Status: runStatus, Report: runReport, Tokens: completion.Tokens, Cost: completion.Cost, Stages: completion.Stages, Patch: completion.Patch, FailedStep: failedStep, Checkpoint: checkpoint}, func(ticket tickets.Ticket, status string) tickets.Transition {
+		if automationNoTimeout {
+			return tickets.Transition{
+				State:   tickets.StateFailed,
+				Message: fmt.Sprintf("Gate %q has no timeout and cannot pause an automated job.", gateStepName),
+			}
+		}
 		transition := decide(status, report, reason, pr)
-		if transition.State == tickets.StateWaiting && remainingTimeoutMillis != nil {
-			transition.RemainingTimeoutMillis = remainingTimeoutMillis
+		if transition.State == tickets.StateWaiting {
+			if remainingTimeoutMillis != nil {
+				transition.RemainingTimeoutMillis = remainingTimeoutMillis
+			}
+			now := e.now()
+			waitingSince := now
+			gateInfo := &tickets.Gate{
+				Step:         gateStepName,
+				Details:      completion.GateDetails,
+				WaitingSince: &waitingSince,
+			}
+			if gate != nil {
+				gateInfo.Message = gate.Message
+				if gate.TimeoutMillis > 0 {
+					timeoutAt := now.Add(time.Duration(gate.TimeoutMillis) * time.Millisecond)
+					gateInfo.TimeoutAt = &timeoutAt
+				}
+			}
+			transition.Gate = gateInfo
 		}
 		if transition.State == tickets.StateFailed && len(completion.Patch) > 0 {
 			transition.Message = sentence(transition.Message) + " " + PatchSaved
@@ -571,13 +633,31 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	})
 }
 
-func (e *Engine) remainingBudgetMillis(ctx context.Context, runID string) *int64 {
-	run, err := e.Store.Run(ctx, runID)
-	if err != nil || run.StartedAt == nil {
+func (e *Engine) lookupGate(presetName, stepName string) *runner.Gate {
+	if stepName == "" {
 		return nil
 	}
-	ticket, err := e.Store.Ticket(ctx, run.TicketID)
-	if err != nil {
+	e.mu.RLock()
+	fac := e.Factory
+	e.mu.RUnlock()
+	if fac == nil {
+		return nil
+	}
+	preset, ok := fac.Preset(presetName)
+	if !ok {
+		return nil
+	}
+	for _, step := range preset.Steps {
+		if step.Name == stepName && step.Gate != nil {
+			copied := *step.Gate
+			return &copied
+		}
+	}
+	return nil
+}
+
+func (e *Engine) remainingBudgetMillisFor(run tickets.Run, ticket tickets.Ticket) *int64 {
+	if run.StartedAt == nil {
 		return nil
 	}
 	var budget int64

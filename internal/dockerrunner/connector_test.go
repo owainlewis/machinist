@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 )
 
@@ -949,4 +950,80 @@ func (k *killNotifyProc) Kill() error {
 		}
 	})
 	return err
+}
+
+func TestExecutePassesGateStepAndReturnsWaitingResultUnchanged(t *testing.T) {
+	dataDir := t.TempDir()
+	wantGate := &runner.Gate{
+		Message:       "Promote to production?",
+		TimeoutMillis: (24 * time.Hour).Milliseconds(),
+		Details:       "smoke.md",
+	}
+	wantCP := &protocol.Checkpoint{
+		FailedStep:   "approve-prod",
+		HeadSHA:      "1111111111111111111111111111111111111111",
+		BaseRef:      "origin/HEAD",
+		BaseSHA:      "0000000000000000000000000000000000000000",
+		Patch:        []byte("patch-bytes"),
+		Worktree:     []byte("worktree-bytes"),
+		ControlFiles: map[string]string{"smoke.md": "all smoke tests passed\n"},
+	}
+	var gotRequest runner.RunRequest
+
+	c := Connector{
+		Config: fixtureConfig(),
+		getenv: func(k string) string { return map[string]string{"GH_TOKEN": "tok"}[k] },
+		startContainer: func(_ []string, args ...string) (containerProcess, error) {
+			var exchangeDir string
+			for i := 0; i < len(args)-1; i++ {
+				if args[i] == "-v" && strings.HasSuffix(args[i+1], ":/exchange:rw") {
+					exchangeDir = strings.TrimSuffix(args[i+1], ":/exchange:rw")
+				}
+			}
+			return &fakeProc{
+				waitFn: func() error {
+					body, err := os.ReadFile(filepath.Join(exchangeDir, "request.json"))
+					if err != nil {
+						return err
+					}
+					if err := json.Unmarshal(body, &gotRequest); err != nil {
+						return err
+					}
+					res, err := json.Marshal(runner.RunResult{
+						State:       runner.StateWaiting,
+						GateStep:    "approve-prod",
+						GateDetails: "all smoke tests passed",
+						Checkpoint:  wantCP,
+						Stages: []protocol.StageResult{
+							{Name: "staging", Kind: "step", State: string(runner.StateSucceeded)},
+							{Name: "approve-prod", Kind: "gate", State: protocol.StageWaiting},
+							{Name: "prod", Kind: "step", State: protocol.StageSkipped},
+						},
+					})
+					if err != nil {
+						return err
+					}
+					return os.WriteFile(filepath.Join(exchangeDir, "result.json"), res, 0o600)
+				},
+			}, nil
+		},
+	}
+
+	req := fixtureRequest()
+	req.Steps = []runner.Step{
+		{Name: "staging", Run: "deploy.sh staging"},
+		{Name: "approve-prod", Gate: wantGate},
+		{Name: "prod", Run: "deploy.sh prod"},
+	}
+
+	result := c.Execute(t.Context(), req, dataDir)
+	if len(gotRequest.Steps) != 3 || gotRequest.Steps[1].Gate == nil || *gotRequest.Steps[1].Gate != *wantGate {
+		t.Fatalf("sandbox received steps = %+v, want gate %+v", gotRequest.Steps, wantGate)
+	}
+	if result.State != runner.StateWaiting || result.GateStep != "approve-prod" || result.GateDetails != "all smoke tests passed" {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Checkpoint == nil || result.Checkpoint.BaseSHA != wantCP.BaseSHA || result.Checkpoint.ControlFiles["smoke.md"] != "all smoke tests passed\n" {
+		t.Fatalf("result.Checkpoint = %+v", result.Checkpoint)
+	}
 }

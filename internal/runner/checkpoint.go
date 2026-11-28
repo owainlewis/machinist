@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +22,7 @@ const checkpointCommandTimeout = 30 * time.Second
 var (
 	errCheckpointTooLarge  = errors.New("checkpoint exceeds maximum size")
 	defaultCheckpointBases = []string{"origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"}
+	validGitSHA            = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 )
 
 // canCheckpointStep reports whether a failure at failedIndex can save a
@@ -47,36 +50,47 @@ func stepIndex(steps []Step, name string) int {
 }
 
 // captureCheckpoint snapshots git commits beyond the remote base, uncommitted
-// working tree changes, and $MACHINIST_DIR control files after a step failure.
-// Returns nil if the total checkpoint exceeds protocol.MaxPatchBytes or if any
-// git snapshot command fails in a git work tree.
-func captureCheckpoint(workspace Workspace, branch, failedStep string) *protocol.Checkpoint {
+// working tree changes, and $MACHINIST_DIR control files (plus any extra
+// filenames such as a gate's details file). Returns an error if any required
+// file or git snapshot fails, or if the total checkpoint exceeds
+// protocol.MaxPatchBytes.
+func captureCheckpoint(workspace Workspace, branch, failedStep string, extraControlFiles ...string) (*protocol.Checkpoint, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), checkpointCommandTimeout)
 	defer cancel()
 
 	cp := &protocol.Checkpoint{FailedStep: failedStep}
-	if files := readCheckpointControlFiles(workspace.Control); len(files) > 0 {
+	files, err := readCheckpointControlFiles(workspace.Control, extraControlFiles...)
+	if err != nil {
+		return nil, err
+	}
+	if len(files) > 0 {
 		cp.ControlFiles = files
 	}
 
 	env := checkpointGitEnv(workspace.Environment)
 	if isGitWorkTree(ctx, workspace.Directory, env) {
 		headSHA, err := gitStdout(ctx, workspace.Directory, env, "rev-parse", "--verify", "HEAD")
-		if err != nil || headSHA == "" {
-			return nil
+		if err != nil {
+			return nil, fmt.Errorf("read git HEAD: %w", err)
+		}
+		if headSHA == "" {
+			return nil, errors.New("read git HEAD: empty commit SHA")
 		}
 		cp.HeadSHA = headSHA
-		baseRef, patch, err := captureCommitPatch(ctx, workspace, env, branch)
+		baseRef, baseSHA, patch, err := captureCommitPatch(ctx, workspace, env, branch)
 		if err != nil {
-			return nil
+			return nil, err
 		}
 		cp.BaseRef = baseRef
 		if len(patch) > 0 {
 			cp.Patch = patch
+			cp.BaseSHA = baseSHA
+		} else {
+			cp.BaseSHA = headSHA
 		}
 		worktree, err := captureWorktreePatch(ctx, workspace.Directory, env)
 		if err != nil {
-			return nil
+			return nil, err
 		}
 		if len(worktree) > 0 {
 			cp.Worktree = worktree
@@ -84,9 +98,9 @@ func captureCheckpoint(workspace Workspace, branch, failedStep string) *protocol
 	}
 
 	if cp.SizeBytes() > protocol.MaxPatchBytes {
-		return nil
+		return nil, fmt.Errorf("%w (%d bytes; limit is %d bytes)", errCheckpointTooLarge, cp.SizeBytes(), protocol.MaxPatchBytes)
 	}
-	return cp
+	return cp, nil
 }
 
 // restoreCheckpoint restores control files and applies any saved git commit
@@ -96,18 +110,18 @@ func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *pro
 		return nil
 	}
 	restoredFiles := 0
-	for name, body := range checkpoint.ControlFiles {
-		if !slices.Contains(protocol.CheckpointControlFiles, name) {
+	for _, name := range slices.Sorted(maps.Keys(checkpoint.ControlFiles)) {
+		if !slices.Contains(protocol.CheckpointControlFiles, name) && !protocol.ValidControlFileName(name) {
 			continue
 		}
 		target := filepath.Join(workspace.Control, name)
-		if err := os.WriteFile(target, []byte(body), 0o600); err != nil {
+		if err := os.WriteFile(target, []byte(checkpoint.ControlFiles[name]), 0o600); err != nil {
 			return fmt.Errorf("restore control file %s: %w", name, err)
 		}
 		restoredFiles++
 	}
 
-	needsGit := len(checkpoint.Patch) > 0 || len(checkpoint.Worktree) > 0 || checkpoint.BaseRef != ""
+	needsGit := len(checkpoint.Patch) > 0 || len(checkpoint.Worktree) > 0 || checkpoint.BaseSHA != "" || checkpoint.BaseRef != ""
 	if !needsGit {
 		if log != nil && restoredFiles > 0 {
 			_ = log.append("checkpoint.restored", "", fmt.Sprintf("files=%d", restoredFiles))
@@ -129,7 +143,18 @@ func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *pro
 		return fmt.Errorf("read workspace HEAD: %w", err)
 	}
 	if checkpoint.HeadSHA == "" || currentHead != checkpoint.HeadSHA {
-		if checkpoint.BaseRef != "" {
+		switch {
+		case checkpoint.BaseSHA != "":
+			baseSHA, err := resolveRestoreBaseSHA(cmdCtx, workspace.Directory, env, checkpoint.BaseSHA)
+			if err != nil {
+				return fmt.Errorf("resolve checkpoint base commit %s: %w", checkpoint.BaseSHA, err)
+			}
+			if baseSHA != "" && currentHead != baseSHA {
+				if err := runGitWithInput(cmdCtx, workspace.Directory, env, nil, "reset", "--hard", baseSHA); err != nil {
+					return fmt.Errorf("reset branch to %s: %w", checkpoint.BaseSHA, err)
+				}
+			}
+		case checkpoint.BaseRef != "":
 			baseSHA, err := resolveRestoreBase(cmdCtx, workspace.Directory, env, checkpoint.BaseRef)
 			if err != nil {
 				return fmt.Errorf("resolve checkpoint base %s: %w", checkpoint.BaseRef, err)
@@ -163,7 +188,7 @@ func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *pro
 	return nil
 }
 
-func readCheckpointControlFiles(control string) map[string]string {
+func readCheckpointControlFiles(control string, extraFiles ...string) (map[string]string, error) {
 	files := map[string]string{}
 	for _, name := range protocol.CheckpointControlFiles {
 		path := filepath.Join(control, name)
@@ -177,7 +202,42 @@ func readCheckpointControlFiles(control string) map[string]string {
 		}
 		files[name] = string(body)
 	}
-	return files
+	for _, name := range extraFiles {
+		if name == "" {
+			continue
+		}
+		if !protocol.ValidControlFileName(name) {
+			return nil, fmt.Errorf("invalid control file name %q", name)
+		}
+		if _, exists := files[name]; exists {
+			continue
+		}
+		path := filepath.Join(control, name)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("stat %s: %w", name, err)
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is not a regular file", name)
+		}
+		if info.Size() > maxControlFile {
+			return nil, fmt.Errorf("%s is larger than %d bytes", name, maxControlFile)
+		}
+		if info.Size() == 0 {
+			continue
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", name, err)
+		}
+		if len(body) > 0 {
+			files[name] = string(body)
+		}
+	}
+	return files, nil
 }
 
 func checkpointGitEnv(base []string) []string {
@@ -261,6 +321,32 @@ func resolveCheckpointBase(ctx context.Context, dir string, env []string, branch
 	return "", nil
 }
 
+func resolveRestoreBaseSHA(ctx context.Context, dir string, env []string, baseSHA string) (string, error) {
+	if !validGitSHA.MatchString(baseSHA) {
+		return "", fmt.Errorf("invalid base commit %q", baseSHA)
+	}
+	if sha, err := gitStdout(ctx, dir, env, "rev-parse", "--verify", baseSHA+"^{commit}"); err == nil && sha != "" {
+		return sha, nil
+	}
+	// When restoring into a shallow checkout after origin/HEAD advanced, the
+	// pinned base commit may not be present locally yet. Fetch it from origin.
+	fetchErr := runGitWithInput(ctx, dir, env, nil, "fetch", "--no-tags", "--depth=1", "origin", baseSHA)
+	if fetchErr != nil {
+		if shallow, err := gitStdout(ctx, dir, env, "rev-parse", "--is-shallow-repository"); err == nil && shallow == "true" {
+			_ = runGitWithInput(ctx, dir, env, nil, "fetch", "--no-tags", "--unshallow", "origin")
+		} else {
+			_ = runGitWithInput(ctx, dir, env, nil, "fetch", "--no-tags", "origin")
+		}
+	}
+	if sha, err := gitStdout(ctx, dir, env, "rev-parse", "--verify", baseSHA+"^{commit}"); err == nil && sha != "" {
+		return sha, nil
+	}
+	if fetchErr != nil {
+		return "", fmt.Errorf("fetch base commit %s from origin: %w", baseSHA, fetchErr)
+	}
+	return "", fmt.Errorf("cannot resolve base commit %q", baseSHA)
+}
+
 func resolveRestoreBase(ctx context.Context, dir string, env []string, baseRef string) (string, error) {
 	if baseRef == "" || strings.HasPrefix(baseRef, "-") || strings.ContainsAny(baseRef, " \t\r\n\x00") {
 		return "", fmt.Errorf("invalid base ref %q", baseRef)
@@ -278,45 +364,74 @@ func resolveRestoreBase(ctx context.Context, dir string, env []string, baseRef s
 	return "", fmt.Errorf("cannot resolve base ref %q", baseRef)
 }
 
-func captureCommitPatch(ctx context.Context, workspace Workspace, env []string, branch string) (string, []byte, error) {
+func resolveCheckpointBaseSHA(ctx context.Context, dir string, env []string, base string) (string, error) {
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "git", "merge-base", base, "HEAD")
+	cmd.Dir = dir
+	cmd.Env = env
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err == nil {
+		if sha := strings.TrimSpace(stdout.String()); sha != "" {
+			return sha, nil
+		}
+	} else {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+			msg := strings.TrimSpace(stderr.String())
+			if msg == "" {
+				msg = err.Error()
+			}
+			return "", errors.New(msg)
+		}
+	}
+	return gitStdout(ctx, dir, env, "rev-parse", "--verify", base+"^{commit}")
+}
+
+func captureCommitPatch(ctx context.Context, workspace Workspace, env []string, branch string) (string, string, []byte, error) {
 	base, err := resolveCheckpointBase(ctx, workspace.Directory, env, branch)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 	if base == "" {
 		if saved := savedPatch(workspace.Control); len(saved) > 0 {
-			return "", saved, nil
+			return "", "", saved, nil
 		}
-		return "", nil, nil
+		return "", "", nil, nil
+	}
+	baseSHA, err := resolveCheckpointBaseSHA(ctx, workspace.Directory, env, base)
+	if err != nil {
+		return "", "", nil, err
 	}
 	ahead, err := gitStdout(ctx, workspace.Directory, env, "rev-list", "--count", base+"..HEAD")
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 	if ahead == "" || ahead == "0" {
-		return base, nil, nil
+		return base, baseSHA, nil, nil
 	}
 	if base == "origin/HEAD" {
 		if saved := savedPatch(workspace.Control); len(saved) > 0 {
-			return base, saved, nil
+			return base, baseSHA, saved, nil
 		}
 	}
 	commitRange := base + "..HEAD"
 	merges, err := gitStdout(ctx, workspace.Directory, env, "rev-list", "--merges", "--count", commitRange)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 	if merges != "0" {
 		commitRange, err = squashCheckpointRange(ctx, workspace.Directory, env, base)
 		if err != nil {
-			return "", nil, err
+			return "", "", nil, err
 		}
 	}
 	patch, err := gitStdoutLimited(ctx, workspace.Directory, env, protocol.MaxPatchBytes, "format-patch", "--stdout", "--binary", commitRange)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
-	return base, patch, nil
+	return base, baseSHA, patch, nil
 }
 
 func squashCheckpointRange(ctx context.Context, dir string, env []string, base string) (string, error) {

@@ -17,6 +17,7 @@ import (
 	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/githubapp"
+	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/sources"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -573,6 +574,23 @@ func inputsEqual(a, b factory.Input) bool {
 	return a.Default == nil || *a.Default == *b.Default
 }
 
+func gatesEqual(a, b *runner.Gate) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	return a == nil || *a == *b
+}
+
+func stepsEqual(a, b runner.Step) bool {
+	return a.Name == b.Name &&
+		a.Run == b.Run &&
+		gatesEqual(a.Gate, b.Gate) &&
+		a.TimeoutMillis == b.TimeoutMillis &&
+		a.IdleTimeoutMillis == b.IdleTimeoutMillis &&
+		a.Harness == b.Harness &&
+		a.Model == b.Model
+}
+
 func presetsEqual(a, b factory.Preset) bool {
 	return a.Name == b.Name &&
 		a.Description == b.Description &&
@@ -582,7 +600,7 @@ func presetsEqual(a, b factory.Preset) bool {
 		a.Model == b.Model &&
 		slices.Equal(a.RunsOn, b.RunsOn) &&
 		maps.EqualFunc(a.Inputs, b.Inputs, inputsEqual) &&
-		slices.Equal(a.Steps, b.Steps)
+		slices.EqualFunc(a.Steps, b.Steps, stepsEqual)
 }
 
 func automationsEqual(a, b factory.Automation) bool {

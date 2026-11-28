@@ -433,11 +433,17 @@ func TestPostgresMigrationV6AddsPreviousPRNumberColumn(t *testing.T) {
 }
 
 func TestPostgresMigrationV7AddsGateColumnsAndIndexes(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 7 {
-		t.Fatalf("latest postgres migration = v%d, want v7", last.version)
+	var v7 *postgresMigration
+	for i := range postgresMigrations {
+		if postgresMigrations[i].version == 7 {
+			v7 = &postgresMigrations[i]
+			break
+		}
 	}
-	joined := strings.Join(last.statements, "\n")
+	if v7 == nil {
+		t.Fatal("v7 migration not found")
+	}
+	joined := strings.Join(v7.statements, "\n")
 	for _, want := range []string{
 		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS gate_step TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS gate_message TEXT NOT NULL DEFAULT ''`,
@@ -457,6 +463,18 @@ func TestPostgresMigrationV7AddsGateColumnsAndIndexes(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v7 migration missing %q:\n%s", want, joined)
 		}
+	}
+}
+
+func TestPostgresMigrationV8AddsCheckpointBaseSHAColumn(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 8 {
+		t.Fatalf("latest postgres migration = v%d, want v8", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	want := `ALTER TABLE run_checkpoints ADD COLUMN IF NOT EXISTS base_sha TEXT NOT NULL DEFAULT ''`
+	if !strings.Contains(joined, want) {
+		t.Fatalf("v8 migration missing %q:\n%s", want, joined)
 	}
 }
 
