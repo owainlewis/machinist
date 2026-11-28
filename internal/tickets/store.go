@@ -364,15 +364,15 @@ type NewTicket struct {
 	Origin string
 	// SourceURL links to the original issue or message. Anything but an http
 	// or https URL is dropped.
-	SourceURL   string
-	Repo        string
-	IssueNumber int
-	Title       string
-	Body        string
-	Agent       string
-	Harness     string
-	Model       string
-	RunsOn      []string
+	SourceURL      string
+	Repo           string
+	IssueNumber    int
+	Title          string
+	Body           string
+	Agent          string
+	Harness        string
+	Model          string
+	RunsOn         []string
 	Vars           map[string]string
 	ParentTicketID string
 	MergeSHA       string

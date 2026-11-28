@@ -206,9 +206,9 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		PullRequests: func(repository string, number int) ship.GitHub {
 			return pullRequest{client: client, repository: repository, number: number}
 		},
-		Reviews:     humanReviews(client),
-		Post:        client.PostComment,
-		Notify:      notifier,
+		Reviews: humanReviews(client),
+		Post:    client.PostComment,
+		Notify:  notifier,
 		Trigger: func(ctx context.Context, req engine.TriggerRequest) (tickets.Ticket, bool, error) {
 			return intake.Trigger(ctx, sources.TriggerRequest{
 				Key:            req.Key,

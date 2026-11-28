@@ -51,11 +51,11 @@ type RunRequest struct {
 	ParentTicketID string            `json:"parent_ticket_id,omitempty"`
 	MergeSHA       string            `json:"merge_sha,omitempty"`
 	Preset         string            `json:"preset"`
-	Repository string            `json:"repository"`
-	Branch     string            `json:"branch"`
-	Vars       map[string]string `json:"vars,omitempty"`
-	Inputs     map[string]string `json:"inputs,omitempty"`
-	Prompt     string            `json:"prompt"`
+	Repository     string            `json:"repository"`
+	Branch         string            `json:"branch"`
+	Vars           map[string]string `json:"vars,omitempty"`
+	Inputs         map[string]string `json:"inputs,omitempty"`
+	Prompt         string            `json:"prompt"`
 	// Files are the factory's prompts and scripts, by path such as
 	// prompts/plan.md. They are written to the control directory.
 	Files         map[string]string `json:"files,omitempty"`
