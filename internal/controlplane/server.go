@@ -488,6 +488,7 @@ func findPR(client *ghclient.Client) engine.PRFinder {
 		pr := &engine.PR{Number: found.Number, Closed: found.State == ghclient.StateClosed, Merged: found.State == ghclient.StateMerged, OpenedAt: found.CreatedAt}
 		if pr.Merged {
 			pr.ChangedAt = found.MergedAt
+			pr.MergeSHA = found.MergeSHA
 		} else if pr.Closed {
 			pr.ChangedAt = found.ClosedAt
 		}
@@ -516,8 +517,9 @@ func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
 	return checks, err
 }
 
-func (p pullRequest) Merge(ctx context.Context, head string) error {
-	return githubAnswer(p.client.MergePR(ctx, p.repository, p.number, head))
+func (p pullRequest) Merge(ctx context.Context, head string) (string, error) {
+	sha, err := p.client.MergePR(ctx, p.repository, p.number, head)
+	return sha, githubAnswer(err)
 }
 
 func (p pullRequest) UpdateBranch(ctx context.Context) error {

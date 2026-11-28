@@ -45,8 +45,9 @@ type Check struct {
 type GitHub interface {
 	PullRequest(ctx context.Context) (PullRequest, error)
 	Checks(ctx context.Context) ([]Check, error)
-	// Merge merges the pull request only if its head is still head.
-	Merge(ctx context.Context, head string) error
+	// Merge merges the pull request only if its head is still head and returns
+	// the merge commit SHA landed on the base branch when GitHub reports it.
+	Merge(ctx context.Context, head string) (string, error)
 	UpdateBranch(ctx context.Context) error
 }
 
@@ -139,6 +140,8 @@ type Look struct {
 	Outcome string
 	// Watch is what to keep for the next look, when Outcome is Waiting.
 	Watch Watch
+	// MergeSHA is the commit SHA landed on the base branch when Outcome is Merged.
+	MergeSHA string
 	// Message tells the person what happened, or is empty when the run's own
 	// result already said it.
 	Message string
@@ -243,9 +246,9 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		watch.Head = pr.HeadRefOid
 	}
 	if pr.MergeStateStatus != "BEHIND" {
-		err := github.Merge(ctx, watch.Head)
+		mergeSHA, err := github.Merge(ctx, watch.Head)
 		if err == nil {
-			return Look{Outcome: Merged, Message: "Merged: " + pr.URL, Log: "merged"}, nil
+			return Look{Outcome: Merged, MergeSHA: mergeSHA, Message: "Merged: " + pr.URL, Log: "merged"}, nil
 		}
 		if isTransient(ctx, err) {
 			return waiting(watch), err

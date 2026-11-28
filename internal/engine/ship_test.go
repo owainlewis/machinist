@@ -20,6 +20,7 @@ type fakePull struct {
 	pr        ship.PullRequest
 	checks    []ship.Check
 	merged    []string
+	mergeSHA  string
 	mergeErr  error
 	updateErr error
 	updated   int
@@ -37,9 +38,12 @@ func (f *fakePull) Checks(context.Context) ([]ship.Check, error) {
 	}
 	return f.checks, nil
 }
-func (f *fakePull) Merge(_ context.Context, head string) error {
+func (f *fakePull) Merge(_ context.Context, head string) (string, error) {
 	f.merged = append(f.merged, head)
-	return f.mergeErr
+	if f.mergeErr != nil {
+		return "", f.mergeErr
+	}
+	return f.mergeSHA, nil
 }
 func (f *fakePull) UpdateBranch(context.Context) error {
 	f.updated++

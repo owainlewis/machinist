@@ -13,6 +13,7 @@ import (
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
+	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -62,6 +63,41 @@ func TestPresetsEqualComparesTriggerValues(t *testing.T) {
 	if presetsEqual(a, e) {
 		t.Fatal("presetsEqual failed to detect trigger vs nil difference")
 	}
+
+	omA := factory.Preset{
+		Name:        "feature",
+		Description: "Feature.",
+		OnMerge: []factory.TriggerSpec{
+			{Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+		},
+		Steps: []runner.Step{{Name: "build", Run: "build.sh"}},
+	}
+	omB := factory.Preset{
+		Name:        "feature",
+		Description: "Feature.",
+		OnMerge: []factory.TriggerSpec{
+			{Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+		},
+		Steps: []runner.Step{{Name: "build", Run: "build.sh"}},
+	}
+	if !presetsEqual(omA, omB) {
+		t.Fatal("equal OnMerge slices should compare equal")
+	}
+	omDiffPreset := omB
+	omDiffPreset.OnMerge = []factory.TriggerSpec{{Preset: "deploy-v2", Vars: map[string]string{"environment": "staging"}}}
+	if presetsEqual(omA, omDiffPreset) {
+		t.Fatal("presetsEqual failed to detect OnMerge preset change")
+	}
+	omDiffVars := omB
+	omDiffVars.OnMerge = []factory.TriggerSpec{{Preset: "deploy", Vars: map[string]string{"environment": "production"}}}
+	if presetsEqual(omA, omDiffVars) {
+		t.Fatal("presetsEqual failed to detect OnMerge vars change")
+	}
+	omEmpty := omB
+	omEmpty.OnMerge = nil
+	if presetsEqual(omA, omEmpty) {
+		t.Fatal("presetsEqual failed to detect OnMerge removal")
+	}
 }
 
 func TestListPresetsIncludesTriggerOnStepView(t *testing.T) {
@@ -70,6 +106,9 @@ func TestListPresetsIncludesTriggerOnStepView(t *testing.T) {
 			"release": {
 				Name:        "release",
 				Description: "Release.",
+				OnMerge: []factory.TriggerSpec{
+					{Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+				},
 				Steps: []runner.Step{
 					{Name: "build", Run: "build.sh"},
 					{Name: "start-deploy", Trigger: &runner.Trigger{Preset: "deploy", Vars: map[string]string{"environment": "staging"}}},
@@ -96,6 +135,9 @@ func TestListPresetsIncludesTriggerOnStepView(t *testing.T) {
 	triggerStep := resp.Presets[0].Steps[1]
 	if triggerStep.Name != "start-deploy" || triggerStep.Trigger == nil || triggerStep.Trigger.Preset != "deploy" || triggerStep.Trigger.Vars["environment"] != "staging" {
 		t.Fatalf("triggerStep = %+v", triggerStep)
+	}
+	if len(resp.Presets[0].OnMerge) != 1 || resp.Presets[0].OnMerge[0].Preset != "deploy" || resp.Presets[0].OnMerge[0].Vars["environment"] != "staging" {
+		t.Fatalf("onMerge = %+v", resp.Presets[0].OnMerge)
 	}
 }
 
@@ -259,5 +301,102 @@ func TestReloadRejectsTriggerCycle(t *testing.T) {
 	_, err := f.server.Reload(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "trigger cycle") {
 		t.Fatalf("Reload() err = %v, want trigger cycle error", err)
+	}
+}
+
+func TestReloadRejectsCombinedTriggerAndOnMergeCycle(t *testing.T) {
+	f := newReloadFixture(t)
+	presetsDir := filepath.Join(f.factoryDir, "presets")
+	if err := os.WriteFile(filepath.Join(presetsDir, "a.yaml"), []byte("description: A.\non_merge:\n  preset: b\nsteps:\n  - name: work\n    run: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(presetsDir, "b.yaml"), []byte("description: B.\nsteps:\n  - name: to-a\n    trigger: a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.server.Reload(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "trigger cycle") {
+		t.Fatalf("Reload() err = %v, want trigger cycle error", err)
+	}
+}
+
+func TestOnMergeControlPlaneFakeGHCapturesMergeSHA(t *testing.T) {
+	fac := &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"default": {
+				Name:        "default",
+				Description: "Feature with on_merge.",
+				OnMerge: []factory.TriggerSpec{
+					{Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+				},
+				Steps: []runner.Step{
+					{Name: "build", Run: "true"},
+				},
+			},
+			"deploy": {
+				Name:        "deploy",
+				Description: "Deploy preset.",
+				Inputs: map[string]factory.Input{
+					"environment": {Description: "Target env"},
+				},
+				Steps: []runner.Step{
+					{Name: "deploy", Run: "true"},
+				},
+			},
+		},
+		Files: map[string]string{},
+	}
+
+	f := newFixture(t)
+	f.server.factory = fac
+	f.server.engine.Factory = fac
+	f.server.engine.AutoMerge = true
+	f.server.intake.Update("default", []string{"owner/repo"}, fac.Preset)
+
+	// Start parent job and hand over PR #7 to control-plane auto-merge via fakegh.
+	resp, body := f.call(t, http.MethodPost, "/machinist/run", f.token, map[string]any{
+		"key":    "on-merge-e2e-auto",
+		"preset": "default",
+		"vars":   map[string]string{"repo": "owner/repo"},
+		"prompt": "Auto-merge deploy test",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("start parent status = %d: %s", resp.StatusCode, body)
+	}
+	var parentJob job
+	if err := json.Unmarshal(body, &parentJob); err != nil {
+		t.Fatal(err)
+	}
+	parentTicket, err := f.store.Ticket(t.Context(), parentJob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.github.SetBranchPR(parentTicket.Branch(), 7, "OPEN", false)
+	f.github.SetMergeSHA(7, "e2eautomerge1234567890")
+
+	if _, err := f.store.QueueRun(t.Context(), parentJob.ID, protocol.StepsHarness); err != nil {
+		t.Fatal(err)
+	}
+	runReq, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || runReq == nil {
+		t.Fatalf("Assign = %+v, err = %v", runReq, err)
+	}
+	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+runReq.RunID+"/complete", f.token, protocol.Completion{
+		State:  tickets.RunSucceeded,
+		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Opened PR #7."},
+		Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "fakehead"},
+	}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete status = %d: %s", resp.StatusCode, body)
+	}
+
+	// CheckPRs auto-merges via ghclient.MergePR -> pr view --json mergeCommit -> fires on_merge with MergeSHA.
+	if err := f.server.engine.CheckPRs(t.Context()); err != nil {
+		t.Fatalf("CheckPRs: %v", err)
+	}
+	children, err := f.store.ChildTickets(t.Context(), parentJob.ID)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("children = %+v (err=%v), want 1", children, err)
+	}
+	if children[0].MergeSHA != "e2eautomerge1234567890" || children[0].Agent != "deploy" || children[0].Vars["environment"] != "staging" {
+		t.Fatalf("auto-merged child = %+v", children[0])
 	}
 }
