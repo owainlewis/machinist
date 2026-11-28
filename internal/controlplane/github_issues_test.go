@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/fakegh"
+	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/sources"
 )
 
@@ -275,5 +278,282 @@ github:
 	}
 	if rf.server.state().githubIssues != nil {
 		t.Fatal("expected githubIssues poller to be nil after disable")
+	}
+}
+
+func TestGitHubIssuesRejectsPresetWithRequiredInputs(t *testing.T) {
+	intake := linearIntake(t, "owner/alpha")
+	emptyDefault := ""
+	regionDefault := "us-east-1"
+	loaded := &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"default": {
+				Name:   "default",
+				Inputs: map[string]factory.Input{"notes": {Default: &emptyDefault}},
+				Steps:  []runner.Step{{Name: "work", Run: "true"}},
+			},
+			"optional": {
+				Name: "optional",
+				Inputs: map[string]factory.Input{
+					"notes":  {Default: &emptyDefault},
+					"region": {Default: &regionDefault},
+				},
+				Steps: []runner.Step{{Name: "work", Run: "true"}},
+			},
+			"deploy": {
+				Name:   "deploy",
+				Inputs: map[string]factory.Input{"environment": {Description: "Target env"}},
+				Steps:  []runner.Step{{Name: "deploy", Run: "true"}},
+			},
+			"multi": {
+				Name: "multi",
+				Inputs: map[string]factory.Input{
+					"target":      {Description: "Target"},
+					"environment": {Description: "Target env"},
+					"notes":       {Default: &emptyDefault},
+				},
+				Steps: []runner.Step{{Name: "deploy", Run: "true"}},
+			},
+		},
+	}
+
+	base := config.Config{
+		Server: config.Server{DefaultPreset: "default"},
+		GitHub: config.GitHub{Handle: "machinist-bot", Repositories: []string{"owner/alpha"}},
+		GitHubIssues: config.GitHubIssues{
+			AllowedUsers: []string{"alice"},
+			Token:        "ghp_test",
+		},
+	}
+
+	// Preset with only optional inputs (including empty-string default) is accepted via fallback.
+	if poller, err := githubIssuesPoller(base, loaded, nil, intake, intake.Store, io.Discard); err != nil || poller == nil {
+		t.Fatalf("optional-input fallback preset rejected: poller = %v, err = %v", poller, err)
+	}
+
+	// Explicit github_issues.preset with only optional inputs is accepted by New.
+	optCfg := base
+	optCfg.GitHubIssues.Preset = "optional"
+	srv, err := New(optCfg, intake.Store, loaded, "v1", io.Discard)
+	if err != nil {
+		t.Fatalf("New with optional-input github_issues.preset failed: %v", err)
+	}
+	if srv.githubIssues == nil || srv.githubIssues.Rules.Preset != "optional" {
+		t.Fatalf("srv.githubIssues = %+v, want preset optional", srv.githubIssues)
+	}
+
+	// Explicit github_issues.preset with required inputs is rejected by githubIssuesPoller and New.
+	explicitCfg := base
+	explicitCfg.GitHubIssues.Preset = "deploy"
+	if _, err := githubIssuesPoller(explicitCfg, loaded, nil, intake, intake.Store, io.Discard); err == nil ||
+		!strings.Contains(err.Error(), "github_issues.preset") ||
+		!strings.Contains(err.Error(), `"deploy"`) ||
+		!strings.Contains(err.Error(), "required inputs (environment)") {
+		t.Fatalf("githubIssuesPoller explicit required input err = %v", err)
+	}
+	if srv, err := New(explicitCfg, intake.Store, loaded, "v1", io.Discard); err == nil ||
+		!strings.Contains(err.Error(), "github_issues.preset") ||
+		!strings.Contains(err.Error(), `"deploy"`) ||
+		!strings.Contains(err.Error(), "required inputs (environment)") {
+		t.Fatalf("New explicit required input: srv=%v err=%v", srv != nil, err)
+	}
+
+	// Multiple required inputs are listed in sorted order.
+	multiCfg := base
+	multiCfg.GitHubIssues.Preset = "multi"
+	if _, err := New(multiCfg, intake.Store, loaded, "v1", io.Discard); err == nil ||
+		!strings.Contains(err.Error(), "github_issues.preset") ||
+		!strings.Contains(err.Error(), `"multi"`) ||
+		!strings.Contains(err.Error(), "required inputs (environment, target)") {
+		t.Fatalf("New multiple required inputs err = %v", err)
+	}
+
+	// Fallback server.default_preset with required inputs is rejected by githubIssuesPoller and New.
+	fallbackCfg := base
+	fallbackCfg.Server.DefaultPreset = "deploy"
+	if _, err := githubIssuesPoller(fallbackCfg, loaded, nil, intake, intake.Store, io.Discard); err == nil ||
+		!strings.Contains(err.Error(), "github_issues.preset") ||
+		!strings.Contains(err.Error(), `"deploy"`) ||
+		!strings.Contains(err.Error(), "required inputs (environment)") {
+		t.Fatalf("githubIssuesPoller fallback required input err = %v", err)
+	}
+	if srv, err := New(fallbackCfg, intake.Store, loaded, "v1", io.Discard); err == nil ||
+		!strings.Contains(err.Error(), "required inputs (environment)") {
+		t.Fatalf("New fallback required input: srv=%v err=%v", srv != nil, err)
+	}
+}
+
+func TestReloadGitHubIssuesRejectsPresetWithRequiredInputs(t *testing.T) {
+	t.Setenv(config.GitHubTokenEnv, "ghp_reload_token")
+	rf := newReloadFixture(t)
+
+	writeFile(t, filepath.Join(rf.factoryDir, "presets", "optional.yaml"), `description: Optional inputs preset.
+inputs:
+  notes:
+    description: Optional notes
+    default: ""
+  region:
+    description: Target region
+    default: us-east-1
+steps:
+  - name: work
+    run: echo optional
+`)
+	writeFile(t, filepath.Join(rf.factoryDir, "presets", "deploy.yaml"), `description: Deploy preset.
+inputs:
+  environment:
+    description: Target environment
+steps:
+  - name: deploy
+    run: echo deploy
+`)
+
+	// 1. Enable github_issues with a preset that only declares optional inputs (including empty-string default).
+	writeFile(t, rf.configPath, `server:
+  listen: 127.0.0.1:0
+  database: .machinist/tickets.db
+  factory: factory
+  default_preset: default
+  run_timeout: 30m
+
+github:
+  handle: machinist-bot
+  repositories:
+    - owner/alpha
+
+github_issues:
+  allowed_users: [alice]
+  preset: optional
+`)
+	status, _, errMsg := rf.postReload(t, rf.token)
+	if status != http.StatusOK {
+		t.Fatalf("enable optional preset reload failed: %d %q", status, errMsg)
+	}
+	prevPoller := rf.server.state().githubIssues
+	prevFactory := rf.server.state().factory
+	if prevPoller == nil || prevPoller.Rules.Preset != "optional" {
+		t.Fatalf("active poller = %+v, want preset optional", prevPoller)
+	}
+
+	// 2. Pointing github_issues.preset to a preset with required inputs is rejected and preserves previous state.
+	writeFile(t, rf.configPath, `server:
+  listen: 127.0.0.1:0
+  database: .machinist/tickets.db
+  factory: factory
+  default_preset: default
+  run_timeout: 30m
+
+github:
+  handle: machinist-bot
+  repositories:
+    - owner/alpha
+
+github_issues:
+  allowed_users: [alice]
+  preset: deploy
+`)
+	status, _, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusBadRequest ||
+		!strings.Contains(errMsg, "github_issues.preset") ||
+		!strings.Contains(errMsg, `"deploy"`) ||
+		!strings.Contains(errMsg, "required inputs (environment)") {
+		t.Fatalf("reload pointing to required-input preset = %d %q", status, errMsg)
+	}
+	if st := rf.server.state(); st.githubIssues != prevPoller || st.config.GitHubIssues.Preset != "optional" || st.factory != prevFactory {
+		t.Fatalf("failed reload altered active state: pollerSame=%v preset=%q factorySame=%v",
+			st.githubIssues == prevPoller, st.config.GitHubIssues.Preset, st.factory == prevFactory)
+	}
+
+	// 3. Adding a required input to the currently configured github_issues.preset is rejected and preserves previous state.
+	writeFile(t, rf.configPath, `server:
+  listen: 127.0.0.1:0
+  database: .machinist/tickets.db
+  factory: factory
+  default_preset: default
+  run_timeout: 30m
+
+github:
+  handle: machinist-bot
+  repositories:
+    - owner/alpha
+
+github_issues:
+  allowed_users: [alice]
+  preset: optional
+`)
+	writeFile(t, filepath.Join(rf.factoryDir, "presets", "optional.yaml"), `description: Optional inputs preset turned required.
+inputs:
+  notes:
+    description: Optional notes
+    default: ""
+  target:
+    description: Required target
+steps:
+  - name: work
+    run: echo optional
+`)
+	status, _, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusBadRequest ||
+		!strings.Contains(errMsg, "github_issues.preset") ||
+		!strings.Contains(errMsg, `"optional"`) ||
+		!strings.Contains(errMsg, "required inputs (target)") {
+		t.Fatalf("reload adding required input to active preset = %d %q", status, errMsg)
+	}
+	if st := rf.server.state(); st.githubIssues != prevPoller || st.config.GitHubIssues.Preset != "optional" || st.factory != prevFactory {
+		t.Fatalf("failed reload altered active state: pollerSame=%v preset=%q factorySame=%v",
+			st.githubIssues == prevPoller, st.config.GitHubIssues.Preset, st.factory == prevFactory)
+	}
+	if gotPreset, ok := rf.server.state().factory.Preset("optional"); !ok || len(gotPreset.RequiredInputs()) != 0 {
+		t.Fatalf("active factory optional preset mutated: ok=%v required=%v", ok, gotPreset.RequiredInputs())
+	}
+
+	// 4. Adding a required input to fallback server.default_preset is rejected and preserves previous state.
+	writeFile(t, filepath.Join(rf.factoryDir, "presets", "optional.yaml"), `description: Optional inputs preset.
+inputs:
+  notes:
+    default: ""
+steps:
+  - name: work
+    run: echo optional
+`)
+	writeFile(t, rf.configPath, `server:
+  listen: 127.0.0.1:0
+  database: .machinist/tickets.db
+  factory: factory
+  default_preset: default
+  run_timeout: 30m
+
+github:
+  handle: machinist-bot
+  repositories:
+    - owner/alpha
+
+github_issues:
+  allowed_users: [alice]
+`)
+	status, _, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusOK {
+		t.Fatalf("switch to fallback default_preset failed: %d %q", status, errMsg)
+	}
+	fallbackPoller := rf.server.state().githubIssues
+	fallbackFactory := rf.server.state().factory
+	if fallbackPoller == nil || fallbackPoller.Rules.Preset != "default" {
+		t.Fatalf("fallback poller = %+v, want preset default", fallbackPoller)
+	}
+
+	writeFile(t, filepath.Join(rf.factoryDir, "presets", "default.yaml"), `description: Default preset with required input.
+inputs:
+  env:
+    description: Required env
+steps:
+  - name: work
+    run: echo default
+`)
+	status, _, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusBadRequest || !strings.Contains(errMsg, "required inputs (env)") {
+		t.Fatalf("reload adding required input to fallback default_preset = %d %q", status, errMsg)
+	}
+	if st := rf.server.state(); st.githubIssues != fallbackPoller || st.factory != fallbackFactory {
+		t.Fatalf("failed fallback reload altered active state")
 	}
 }
