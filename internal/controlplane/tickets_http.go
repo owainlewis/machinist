@@ -160,8 +160,19 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		writeTicketError(w, err)
 		return
 	}
+	children, err := s.childJobViews(r.Context(), id, mcpJobState)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
 	loaded := s.factoryForTicket(ticket)
 	detail := map[string]any{"ticket": ticket, "entries": entries, "runs": runs, "figures": figures, "steps": presetStepsFrom(loaded, ticket.Agent, ticket.Harness, ticket.Model)}
+	if ticket.ParentTicketID != "" {
+		detail["parent_id"] = ticket.ParentTicketID
+	}
+	if len(children) > 0 {
+		detail["children"] = children
+	}
 	if runsOn := effectiveRunsOnFrom(loaded, ticket); len(runsOn) > 0 {
 		detail["runs_on"] = runsOn
 	}
@@ -183,6 +194,38 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 	}
 	writeJSON(w, http.StatusOK, detail)
+}
+
+// childJobView is one direct child job triggered by a parent job.
+type childJobView struct {
+	ID     string `json:"id"`
+	Preset string `json:"preset"`
+	State  string `json:"state"`
+	Title  string `json:"title"`
+}
+
+func (s *Server) childJobViews(ctx context.Context, parentID string, stateOf func(tickets.Ticket, []tickets.Run) string) ([]childJobView, error) {
+	children, err := s.store.ChildTickets(ctx, parentID)
+	if err != nil {
+		return nil, err
+	}
+	if len(children) == 0 {
+		return nil, nil
+	}
+	views := make([]childJobView, 0, len(children))
+	for _, child := range children {
+		runs, err := s.store.Runs(ctx, child.ID)
+		if err != nil {
+			return nil, err
+		}
+		views = append(views, childJobView{
+			ID:     child.ID,
+			Preset: child.Agent,
+			State:  stateOf(child, runs),
+			Title:  child.Title,
+		})
+	}
+	return views, nil
 }
 
 func effectiveRunsOnFrom(loaded *factory.Factory, ticket tickets.Ticket) []string {
@@ -884,6 +927,7 @@ type presetStepView struct {
 	Name              string               `json:"name"`
 	Run               string               `json:"run,omitempty"`
 	Gate              *runner.Gate         `json:"gate,omitempty"`
+	Trigger           *runner.Trigger      `json:"trigger,omitempty"`
 	Scripts           []factory.StepScript `json:"scripts,omitempty"`
 	TimeoutMillis     int64                `json:"timeout_millis,omitempty"`
 	IdleTimeoutMillis int64                `json:"idle_timeout_millis,omitempty"`
@@ -912,6 +956,7 @@ func presetStepViews(loaded *factory.Factory, preset factory.Preset) []presetSte
 			Name:              step.Name,
 			Run:               strings.TrimRight(step.Run, "\n"),
 			Gate:              effective.Gate,
+			Trigger:           effective.Trigger,
 			Scripts:           loaded.StepScripts(effective),
 			TimeoutMillis:     step.TimeoutMillis,
 			IdleTimeoutMillis: step.IdleTimeoutMillis,

@@ -39,8 +39,10 @@ type job struct {
 	State     string            `json:"state"`
 	// Gate holds the active approval gate while waiting, or the most recent
 	// gate decision metadata once decided.
-	Gate     *tickets.Gate `json:"gate,omitempty"`
-	PRNumber int           `json:"pr_number,omitempty"`
+	Gate     *tickets.Gate  `json:"gate,omitempty"`
+	ParentID string         `json:"parent_id,omitempty"`
+	Children []childJobView `json:"children,omitempty"`
+	PRNumber int            `json:"pr_number,omitempty"`
 	// PRState is open, merged or closed, once the job has a pull request.
 	PRState string `json:"pr_state,omitempty"`
 	// MergeGateDecision, MergeGateRisk and MergeGateReason are the merge
@@ -109,6 +111,7 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 		Title:             ticket.Title,
 		State:             jobState(ticket, runs),
 		Gate:              ticket.Gate,
+		ParentID:          ticket.ParentTicketID,
 		PRNumber:          ticket.PRNumber,
 		PRState:           ticket.PRState,
 		MergeGateDecision: ticket.MergeGateDecision,
@@ -201,7 +204,16 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request, _ string) {
 		writeTicketError(w, err)
 		return
 	}
-	s.writeJob(w, r, http.StatusOK, ticket)
+	view, err := s.job(r, ticket)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if view.Children, err = s.childJobViews(r.Context(), ticket.ID, jobState); err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) rerunJob(w http.ResponseWriter, r *http.Request, tokenName string) {

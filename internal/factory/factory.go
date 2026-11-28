@@ -179,11 +179,23 @@ func cloneGate(gate *runner.Gate) *runner.Gate {
 	return &copied
 }
 
+func cloneTrigger(trigger *runner.Trigger) *runner.Trigger {
+	if trigger == nil {
+		return nil
+	}
+	copied := runner.Trigger{Preset: trigger.Preset}
+	if len(trigger.Vars) > 0 {
+		copied.Vars = maps.Clone(trigger.Vars)
+	}
+	return &copied
+}
+
 // EffectiveStep returns step with preset-level harness and model overrides
 // applied when the step does not override them itself.
 func (p Preset) EffectiveStep(step runner.Step) runner.Step {
 	step.Gate = cloneGate(step.Gate)
-	if step.Gate != nil {
+	step.Trigger = cloneTrigger(step.Trigger)
+	if step.Gate != nil || step.Trigger != nil {
 		return step
 	}
 	step.Harness, step.Model = harness.MergeOverride(p.Harness, p.Model, step.Harness, step.Model)
@@ -204,7 +216,7 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 	overridden.Steps = make([]runner.Step, len(p.Steps))
 	for index, step := range p.Steps {
 		effective := p.EffectiveStep(step)
-		if effective.Gate == nil {
+		if effective.Gate == nil && effective.Trigger == nil {
 			effective.Harness, effective.Model = harness.MergeOverride(effective.Harness, effective.Model, harnessName, model)
 		}
 		overridden.Steps[index] = effective
@@ -434,6 +446,98 @@ func (g *rawGateYAML) UnmarshalYAML(value *yaml.Node) error {
 	}
 }
 
+type rawTrigger struct {
+	preset    string
+	hasPreset bool
+	vars      map[string]string
+	hasVars   bool
+}
+
+func cloneRawTrigger(trigger *rawTrigger) *rawTrigger {
+	if trigger == nil {
+		return nil
+	}
+	copied := *trigger
+	if len(trigger.vars) > 0 {
+		copied.vars = maps.Clone(trigger.vars)
+	}
+	return &copied
+}
+
+type rawTriggerYAML struct {
+	set       bool
+	preset    string
+	hasPreset bool
+	vars      map[string]string
+	hasVars   bool
+}
+
+func (t *rawTriggerYAML) UnmarshalYAML(value *yaml.Node) error {
+	t.set = true
+	switch value.Kind {
+	case yaml.ScalarNode:
+		if value.Tag != "!!str" {
+			return fmt.Errorf("line %d: trigger must be a preset name or mapping", value.Line)
+		}
+		t.preset = value.Value
+		t.hasPreset = true
+		return nil
+	case yaml.MappingNode:
+		for i := 0; i < len(value.Content); i += 2 {
+			keyNode := value.Content[i]
+			valNode := value.Content[i+1]
+			if keyNode.Kind != yaml.ScalarNode {
+				return fmt.Errorf("line %d: trigger key must be a string", keyNode.Line)
+			}
+			switch keyNode.Value {
+			case "preset":
+				if t.hasPreset {
+					return fmt.Errorf("line %d: duplicate trigger key %q", keyNode.Line, keyNode.Value)
+				}
+				if valNode.Kind != yaml.ScalarNode || valNode.Tag != "!!str" {
+					return fmt.Errorf("line %d: trigger preset must be a string", valNode.Line)
+				}
+				t.preset = valNode.Value
+				t.hasPreset = true
+			case "vars":
+				if t.hasVars {
+					return fmt.Errorf("line %d: duplicate trigger key %q", keyNode.Line, keyNode.Value)
+				}
+				if valNode.Kind == yaml.ScalarNode && valNode.Tag == "!!null" {
+					t.hasVars = true
+					t.vars = nil
+					continue
+				}
+				if valNode.Kind != yaml.MappingNode {
+					return fmt.Errorf("line %d: trigger vars must be a mapping of string values", valNode.Line)
+				}
+				vars := make(map[string]string, len(valNode.Content)/2)
+				for j := 0; j < len(valNode.Content); j += 2 {
+					varKey := valNode.Content[j]
+					varVal := valNode.Content[j+1]
+					if varKey.Kind != yaml.ScalarNode || varKey.Tag != "!!str" {
+						return fmt.Errorf("line %d: trigger var name must be a string", varKey.Line)
+					}
+					if _, dup := vars[varKey.Value]; dup {
+						return fmt.Errorf("line %d: duplicate trigger var %q", varKey.Line, varKey.Value)
+					}
+					if varVal.Kind != yaml.ScalarNode || varVal.Tag != "!!str" {
+						return fmt.Errorf("line %d: trigger var %q must be a string", varVal.Line, varKey.Value)
+					}
+					vars[varKey.Value] = varVal.Value
+				}
+				t.vars = vars
+				t.hasVars = true
+			default:
+				return fmt.Errorf("unknown key trigger.%s on line %d", keyNode.Value, keyNode.Line)
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("line %d: trigger must be a preset name or mapping", value.Line)
+	}
+}
+
 type rawStep struct {
 	name              string
 	before            string
@@ -441,6 +545,7 @@ type rawStep struct {
 	run               string
 	hasCommand        bool
 	gate              *rawGate
+	trigger           *rawTrigger
 	timeoutMillis     int64
 	idleTimeoutMillis int64
 	harness           string
@@ -473,16 +578,17 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 			Default     *string `yaml:"default"`
 		} `yaml:"inputs"`
 		Steps []struct {
-			Name        string      `yaml:"name"`
-			Before      string      `yaml:"before"`
-			After       string      `yaml:"after"`
-			Run         string      `yaml:"run"`
-			Agent       string      `yaml:"agent"`
-			Gate        rawGateYAML `yaml:"gate"`
-			Timeout     string      `yaml:"timeout"`
-			IdleTimeout string      `yaml:"idle_timeout"`
-			Harness     string      `yaml:"harness"`
-			Model       string      `yaml:"model"`
+			Name        string         `yaml:"name"`
+			Before      string         `yaml:"before"`
+			After       string         `yaml:"after"`
+			Run         string         `yaml:"run"`
+			Agent       string         `yaml:"agent"`
+			Gate        rawGateYAML    `yaml:"gate"`
+			Trigger     rawTriggerYAML `yaml:"trigger"`
+			Timeout     string         `yaml:"timeout"`
+			IdleTimeout string         `yaml:"idle_timeout"`
+			Harness     string         `yaml:"harness"`
+			Model       string         `yaml:"model"`
 		} `yaml:"steps"`
 	}
 	if err := config.DecodeStrict(name, []byte(body), &settings); err != nil {
@@ -562,6 +668,10 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		run := step.Run
 		hasCommand := false
 		var gate *rawGate
+		var trigger *rawTrigger
+		if step.Gate.set && step.Trigger.set {
+			return rawPreset{}, fmt.Errorf("step %s: gate cannot be combined with trigger", step.Name)
+		}
 		if step.Gate.set {
 			if step.Agent != "" || step.Run != "" {
 				return rawPreset{}, fmt.Errorf("step %s: gate cannot be combined with agent or run", step.Name)
@@ -586,6 +696,22 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 				hasTimeout:    step.Gate.hasTimeout,
 				details:       step.Gate.details,
 				hasDetails:    step.Gate.hasDetails,
+			}
+		} else if step.Trigger.set {
+			if step.Agent != "" || step.Run != "" {
+				return rawPreset{}, fmt.Errorf("step %s: trigger cannot be combined with agent, run, or gate", step.Name)
+			}
+			if step.Timeout != "" || step.IdleTimeout != "" {
+				return rawPreset{}, fmt.Errorf("step %s: trigger steps cannot set timeout or idle_timeout", step.Name)
+			}
+			if step.Harness != "" || strings.TrimSpace(step.Model) != "" {
+				return rawPreset{}, fmt.Errorf("step %s: trigger steps cannot set harness or model", step.Name)
+			}
+			trigger = &rawTrigger{
+				preset:    strings.TrimSpace(step.Trigger.preset),
+				hasPreset: step.Trigger.hasPreset,
+				vars:      maps.Clone(step.Trigger.vars),
+				hasVars:   step.Trigger.hasVars,
 			}
 		} else {
 			switch {
@@ -618,6 +744,7 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 			run:               run,
 			hasCommand:        hasCommand,
 			gate:              gate,
+			trigger:           trigger,
 			timeoutMillis:     stepTimeout.Milliseconds(),
 			idleTimeoutMillis: idleTimeout.Milliseconds(),
 			harness:           step.Harness,
@@ -701,7 +828,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		harnessChanged := current.harness != "" && current.harness != base.harness
 		baseStepNames := make(map[string]bool, len(merged.steps))
 		for i, step := range merged.steps {
-			if harnessChanged && step.harness == "" && step.gate == nil {
+			if harnessChanged && step.harness == "" && step.gate == nil && step.trigger == nil {
 				merged.steps[i].model = ""
 			}
 			baseStepNames[step.name] = true
@@ -741,6 +868,40 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 					} else {
 						copiedGate := *override.gate
 						existing.gate = &copiedGate
+						existing.trigger = nil
+						existing.run = ""
+						existing.hasCommand = false
+						existing.timeoutMillis = 0
+						existing.idleTimeoutMillis = 0
+						existing.harness = ""
+						existing.model = ""
+					}
+				case override.trigger != nil:
+					if existing.trigger != nil {
+						mergedTrigger := cloneRawTrigger(existing.trigger)
+						if override.trigger.hasPreset {
+							if override.trigger.preset != existing.trigger.preset {
+								mergedTrigger.vars = maps.Clone(override.trigger.vars)
+								mergedTrigger.hasVars = override.trigger.hasVars
+							}
+							mergedTrigger.preset = override.trigger.preset
+							mergedTrigger.hasPreset = true
+						}
+						if override.trigger.hasVars && (!override.trigger.hasPreset || override.trigger.preset == existing.trigger.preset) {
+							if override.trigger.vars == nil {
+								mergedTrigger.vars = nil
+							} else {
+								if mergedTrigger.vars == nil {
+									mergedTrigger.vars = make(map[string]string, len(override.trigger.vars))
+								}
+								maps.Copy(mergedTrigger.vars, override.trigger.vars)
+							}
+							mergedTrigger.hasVars = true
+						}
+						existing.trigger = mergedTrigger
+					} else {
+						existing.trigger = cloneRawTrigger(override.trigger)
+						existing.gate = nil
 						existing.run = ""
 						existing.hasCommand = false
 						existing.timeoutMillis = 0
@@ -750,6 +911,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 					}
 				case override.hasCommand:
 					existing.gate = nil
+					existing.trigger = nil
 					existing.run = override.run
 					existing.hasCommand = true
 					if override.timeoutMillis > 0 {
@@ -770,6 +932,13 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 						if override.harness != "" || override.model != "" {
 							return rawPreset{}, fmt.Errorf("%s: step %s: gate steps cannot set harness or model", name, override.name)
 						}
+					} else if existing.trigger != nil {
+						if override.timeoutMillis > 0 || override.idleTimeoutMillis > 0 {
+							return rawPreset{}, fmt.Errorf("%s: step %s: trigger steps cannot set timeout or idle_timeout", name, override.name)
+						}
+						if override.harness != "" || override.model != "" {
+							return rawPreset{}, fmt.Errorf("%s: step %s: trigger steps cannot set harness or model", name, override.name)
+						}
 					} else {
 						if override.timeoutMillis > 0 {
 							existing.timeoutMillis = override.timeoutMillis
@@ -783,14 +952,15 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				merged.steps[idx] = existing
 				continue
 			}
-			if !override.hasCommand && override.gate == nil {
-				return rawPreset{}, fmt.Errorf("%s: step %s: not in base preset %q; give it agent, run, or gate to add a new step", name, override.name, current.extends)
+			if !override.hasCommand && override.gate == nil && override.trigger == nil {
+				return rawPreset{}, fmt.Errorf("%s: step %s: not in base preset %q; give it agent, run, gate, or trigger to add a new step", name, override.name, current.extends)
 			}
 			inserted := override
 			if inserted.gate != nil {
 				copiedGate := *inserted.gate
 				inserted.gate = &copiedGate
 			}
+			inserted.trigger = cloneRawTrigger(inserted.trigger)
 			inserted.before, inserted.after = "", ""
 			switch {
 			case override.before != "":
@@ -867,6 +1037,24 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				}
 				continue
 			}
+			if step.trigger != nil {
+				targetPreset := strings.TrimSpace(step.trigger.preset)
+				if targetPreset == "" {
+					return nil, fmt.Errorf("%s: step %s: trigger preset is required", name, step.name)
+				}
+				var triggerVars map[string]string
+				if len(step.trigger.vars) > 0 {
+					triggerVars = maps.Clone(step.trigger.vars)
+				}
+				steps[i] = runner.Step{
+					Name: step.name,
+					Trigger: &runner.Trigger{
+						Preset: targetPreset,
+						Vars:   triggerVars,
+					},
+				}
+				continue
+			}
 			effHarness, effModel := harness.MergeOverride(done.harness, done.model, step.harness, step.model)
 			steps[i] = runner.Step{
 				Name:              step.name,
@@ -889,7 +1077,89 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			Steps:       steps,
 		}
 	}
+	if err := validateTriggers(presets, names); err != nil {
+		return nil, err
+	}
 	return presets, nil
+}
+
+// validateTriggers checks every trigger step after extends resolution:
+// target presets exist, trigger vars match declared child inputs (without repo)
+// and satisfy value limits, every required child input is provided via trigger
+// vars or a same-named input on the parent preset, and the trigger graph is acyclic.
+func validateTriggers(presets map[string]Preset, names []string) error {
+	for _, name := range names {
+		preset := presets[name]
+		for _, step := range preset.Steps {
+			if step.Trigger == nil {
+				continue
+			}
+			target, ok := presets[step.Trigger.Preset]
+			if !ok {
+				return fmt.Errorf("%s: step %s: trigger references unknown preset %q", name, step.Name, step.Trigger.Preset)
+			}
+			for _, varName := range slices.Sorted(maps.Keys(step.Trigger.Vars)) {
+				if varName == ReservedInputRepo {
+					return fmt.Errorf("%s: step %s: trigger var %q is reserved", name, step.Name, varName)
+				}
+				if _, declared := target.Inputs[varName]; !declared {
+					return fmt.Errorf("%s: step %s: trigger var %q is not an input of preset %q", name, step.Name, varName, target.Name)
+				}
+				if err := ValidateInputValue(varName, step.Trigger.Vars[varName]); err != nil {
+					return fmt.Errorf("%s: step %s: trigger %w", name, step.Name, err)
+				}
+			}
+			for _, req := range target.RequiredInputs() {
+				if val, provided := step.Trigger.Vars[req]; provided {
+					if val == "" {
+						return fmt.Errorf("%s: step %s: trigger preset %q requires non-empty input %q", name, step.Name, target.Name, req)
+					}
+					continue
+				}
+				if _, inherited := preset.Inputs[req]; !inherited {
+					return fmt.Errorf("%s: step %s: trigger preset %q requires input %q, which is not provided in trigger.vars or declared on preset %q", name, step.Name, target.Name, req, name)
+				}
+			}
+		}
+	}
+
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	state := make(map[string]int, len(presets))
+	var visit func(name string, path []string) error
+	visit = func(name string, path []string) error {
+		state[name] = visiting
+		nextPath := append(path, name)
+		for _, step := range presets[name].Steps {
+			if step.Trigger == nil {
+				continue
+			}
+			target := step.Trigger.Preset
+			switch state[target] {
+			case visiting:
+				idx := slices.Index(nextPath, target)
+				cycle := strings.Join(append(append([]string(nil), nextPath[idx:]...), target), " -> ")
+				return fmt.Errorf("trigger cycle: %s", cycle)
+			case unvisited:
+				if err := visit(target, nextPath); err != nil {
+					return err
+				}
+			}
+		}
+		state[name] = visited
+		return nil
+	}
+	for _, name := range names {
+		if state[name] == unvisited {
+			if err := visit(name, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Validate checks what depends on the control plane's own configuration.

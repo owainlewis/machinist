@@ -217,6 +217,7 @@ func (d *Daemon) report(ctx context.Context, runID string, result runner.RunResu
 		GateStep:    result.GateStep,
 		GateDetails: result.GateDetails,
 		Checkpoint:  result.Checkpoint,
+		Triggers:    result.Triggers,
 	}
 	completion.Tokens, completion.Cost = protocol.Totals(result.Stages)
 	if err := d.retry(ctx, func(call context.Context) error {

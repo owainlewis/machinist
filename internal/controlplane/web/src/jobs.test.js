@@ -128,6 +128,7 @@ test("a job's source has a label, and a link only when it is a web link", () => 
   assert.equal(sourceLabel("api"), "API");
   assert.equal(sourceLabel("web"), "Web");
   assert.equal(sourceLabel("schedule"), "Schedule");
+  assert.equal(sourceLabel("trigger"), "Trigger");
   assert.equal(sourceLabel("asana"), "Asana", "a tracker added later shows its name");
   assert.equal(sourceLabel(""), "Unknown");
   assert.equal(sourceLink({ source: "linear", source_url: "https://linear.app/x/issue/ENG-1" }), "https://linear.app/x/issue/ENG-1");

@@ -17,17 +17,25 @@ type Gate struct {
 	Details       string `json:"details,omitempty"`
 }
 
-// Step is one shell command or approval gate of a preset. A command step runs
-// with sh -c in the job's workspace. TimeoutMillis of zero means the rest of
-// the run's time. IdleTimeoutMillis of zero means DefaultIdleTimeout.
+// Trigger starts a downstream preset as a linked child job when this step runs.
+type Trigger struct {
+	Preset string            `json:"preset"`
+	Vars   map[string]string `json:"vars,omitempty"`
+}
+
+// Step is one shell command, approval gate, or downstream trigger of a preset.
+// A command step runs with sh -c in the job's workspace. TimeoutMillis of zero
+// means the rest of the run's time. IdleTimeoutMillis of zero means
+// DefaultIdleTimeout.
 type Step struct {
-	Name              string `json:"name"`
-	Run               string `json:"run,omitempty"`
-	Gate              *Gate  `json:"gate,omitempty"`
-	TimeoutMillis     int64  `json:"timeout_millis,omitempty"`
-	IdleTimeoutMillis int64  `json:"idle_timeout_millis,omitempty"`
-	Harness           string `json:"harness,omitempty"`
-	Model             string `json:"model,omitempty"`
+	Name              string   `json:"name"`
+	Run               string   `json:"run,omitempty"`
+	Gate              *Gate    `json:"gate,omitempty"`
+	Trigger           *Trigger `json:"trigger,omitempty"`
+	TimeoutMillis     int64    `json:"timeout_millis,omitempty"`
+	IdleTimeoutMillis int64    `json:"idle_timeout_millis,omitempty"`
+	Harness           string   `json:"harness,omitempty"`
+	Model             string   `json:"model,omitempty"`
 }
 
 // DefaultIdleTimeout stops a step that has printed nothing for this long. An
@@ -38,14 +46,16 @@ const DefaultIdleTimeout = 15 * time.Minute
 // RunRequest is everything a runner needs to start one run. It carries no
 // secrets. The steps run in order in one empty workspace.
 type RunRequest struct {
-	RunID      string            `json:"run_id"`
-	TicketID   string            `json:"ticket_id"`
-	Preset     string            `json:"preset"`
-	Repository string            `json:"repository"`
-	Branch     string            `json:"branch"`
-	Vars       map[string]string `json:"vars,omitempty"`
-	Inputs     map[string]string `json:"inputs,omitempty"`
-	Prompt     string            `json:"prompt"`
+	RunID          string            `json:"run_id"`
+	TicketID       string            `json:"ticket_id"`
+	ParentTicketID string            `json:"parent_ticket_id,omitempty"`
+	MergeSHA       string            `json:"merge_sha,omitempty"`
+	Preset         string            `json:"preset"`
+	Repository     string            `json:"repository"`
+	Branch         string            `json:"branch"`
+	Vars           map[string]string `json:"vars,omitempty"`
+	Inputs         map[string]string `json:"inputs,omitempty"`
+	Prompt         string            `json:"prompt"`
 	// Files are the factory's prompts and scripts, by path such as
 	// prompts/plan.md. They are written to the control directory.
 	Files         map[string]string `json:"files,omitempty"`
@@ -87,6 +97,8 @@ type RunResult struct {
 	// Checkpoint holds workspace commits, uncommitted changes and control files
 	// captured when a step after checkout fails or pauses at a gate.
 	Checkpoint *protocol.Checkpoint `json:"checkpoint,omitempty"`
+	// Triggers lists downstream presets recorded by trigger steps during the run.
+	Triggers []protocol.TriggerRequest `json:"triggers,omitempty"`
 }
 
 // ValidRunID reports whether value has the form run_ and 24 hex characters.

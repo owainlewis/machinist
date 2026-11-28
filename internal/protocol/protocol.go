@@ -57,6 +57,17 @@ type Completion struct {
 	// files saved when a step after checkout fails or pauses at a gate, so the
 	// job can resume from a later step.
 	Checkpoint *Checkpoint `json:"checkpoint,omitempty"`
+	// Triggers lists downstream presets recorded by trigger steps during the run.
+	Triggers []TriggerRequest `json:"triggers,omitempty"`
+}
+
+// TriggerRequest records a downstream preset triggered by a trigger step during
+// a run. The control plane creates the linked child job when the run completes
+// or pauses at a gate, so sandboxed runners never call the API mid-run.
+type TriggerRequest struct {
+	Step   string            `json:"step"`
+	Preset string            `json:"preset"`
+	Vars   map[string]string `json:"vars,omitempty"`
 }
 
 // CheckpointControlFiles lists the $MACHINIST_DIR control files persisted in a

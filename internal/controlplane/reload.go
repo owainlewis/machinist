@@ -581,10 +581,18 @@ func gatesEqual(a, b *runner.Gate) bool {
 	return a == nil || *a == *b
 }
 
+func triggersEqual(a, b *runner.Trigger) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	return a == nil || (a.Preset == b.Preset && maps.Equal(a.Vars, b.Vars))
+}
+
 func stepsEqual(a, b runner.Step) bool {
 	return a.Name == b.Name &&
 		a.Run == b.Run &&
 		gatesEqual(a.Gate, b.Gate) &&
+		triggersEqual(a.Trigger, b.Trigger) &&
 		a.TimeoutMillis == b.TimeoutMillis &&
 		a.IdleTimeoutMillis == b.IdleTimeoutMillis &&
 		a.Harness == b.Harness &&

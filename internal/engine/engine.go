@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,6 +61,23 @@ type TokenMinter func(ctx context.Context, repository string) (string, error)
 // IdentityFinder returns the name and email that runs commit as.
 type IdentityFinder func(ctx context.Context) (name, email string, err error)
 
+// TriggerRequest describes a linked child job created from a parent run's
+// trigger step (or on_merge rule).
+type TriggerRequest struct {
+	Key            string
+	Preset         string
+	Repo           string
+	Prompt         string
+	Vars           map[string]string
+	ParentTicketID string
+	MergeSHA       string
+	SourceURL      string
+	By             string
+}
+
+// TriggerStarter creates a linked child job idempotently via Intake.
+type TriggerStarter func(ctx context.Context, request TriggerRequest) (tickets.Ticket, bool, error)
+
 type Options struct {
 	Store      *tickets.Store
 	Factory    *factory.Factory
@@ -83,6 +101,10 @@ type Options struct {
 	// Notify, when set, tells someone when a job pauses at an approval gate,
 	// opens a pull request that waits for a person, or fails.
 	Notify Notifier
+	// Trigger, when set, starts linked child jobs requested by trigger steps.
+	Trigger TriggerStarter
+	// PublicURL, when set, links triggered child jobs back to their parent job.
+	PublicURL string
 	// GitHubToken, when set, gives each run its own token for its repository.
 	// Without it, a runner uses its own GH_TOKEN.
 	GitHubToken TokenMinter
@@ -443,6 +465,8 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 	return &runner.RunRequest{
 		RunID:          claim.Run.ID,
 		TicketID:       claim.Ticket.ID,
+		ParentTicketID: claim.Ticket.ParentTicketID,
+		MergeSHA:       claim.Ticket.MergeSHA,
 		Preset:         preset.Name,
 		Repository:     claim.Ticket.Repo,
 		Branch:         claim.Ticket.Branch(),
@@ -504,6 +528,11 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	}
 	if len(completion.GateDetails) > protocol.MaxControlFileBytes {
 		return fmt.Errorf("%w: gate details is larger than %d bytes", ErrInvalidCompletion, protocol.MaxControlFileBytes)
+	}
+	for _, trig := range completion.Triggers {
+		if strings.TrimSpace(trig.Step) == "" || strings.TrimSpace(trig.Preset) == "" {
+			return fmt.Errorf("%w: trigger step and preset are required", ErrInvalidCompletion)
+		}
 	}
 	reason := completion.Error
 	report := completion.Report
@@ -586,7 +615,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			}
 		}
 	}
-	return e.completeRun(ctx, tickets.RunCompletion{RunID: runID, Status: runStatus, Report: runReport, Tokens: completion.Tokens, Cost: completion.Cost, Stages: completion.Stages, Patch: completion.Patch, FailedStep: failedStep, Checkpoint: checkpoint}, func(ticket tickets.Ticket, status string) tickets.Transition {
+	ticket, transitioned, err := e.completeRunWithResult(ctx, tickets.RunCompletion{RunID: runID, Status: runStatus, Report: runReport, Tokens: completion.Tokens, Cost: completion.Cost, Stages: completion.Stages, Patch: completion.Patch, FailedStep: failedStep, Checkpoint: checkpoint}, func(ticket tickets.Ticket, status string) tickets.Transition {
 		if automationNoTimeout {
 			return tickets.Transition{
 				State:   tickets.StateFailed,
@@ -631,6 +660,140 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		}
 		return transition
 	})
+	if err != nil {
+		return err
+	}
+	if transitioned && len(completion.Triggers) > 0 &&
+		(runStatus == tickets.RunSucceeded || runStatus == tickets.RunWaiting) &&
+		ticket.State != tickets.StateFailed && ticket.State != tickets.StateCancelled {
+		e.fireTriggers(ctx, ticket, runID, runStatus, gateStepName, completion.Triggers)
+	}
+	return nil
+}
+
+func presetStepIndex(steps []runner.Step, name string) int {
+	for i, step := range steps {
+		if step.Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func (e *Engine) fireTriggers(ctx context.Context, parent tickets.Ticket, runID, runStatus, gateStepName string, triggers []protocol.TriggerRequest) {
+	if e.Trigger == nil {
+		return
+	}
+	e.mu.RLock()
+	fac := e.Factory
+	e.mu.RUnlock()
+	if fac == nil {
+		fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: factory is not configured\n", parent.ID, runID)
+		return
+	}
+	parentPreset, ok := fac.Preset(parent.Agent)
+	if !ok {
+		fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: parent preset %q not found\n", parent.ID, runID, parent.Agent)
+		return
+	}
+	run, err := e.Store.Run(ctx, runID)
+	if err != nil {
+		fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: load run: %v\n", parent.ID, runID, err)
+		return
+	}
+	minStepIdx := 0
+	if run.ResumeFromStep != "" {
+		minStepIdx = presetStepIndex(parentPreset.Steps, run.ResumeFromStep)
+		if minStepIdx < 0 {
+			fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: resume step %q not in preset %q\n", parent.ID, runID, run.ResumeFromStep, parent.Agent)
+			return
+		}
+	}
+	maxStepIdx := len(parentPreset.Steps)
+	for i := minStepIdx; i < len(parentPreset.Steps); i++ {
+		if parentPreset.Steps[i].Gate != nil {
+			maxStepIdx = i
+			break
+		}
+	}
+	if runStatus == tickets.RunWaiting {
+		gateIdx := presetStepIndex(parentPreset.Steps, gateStepName)
+		if gateStepName == "" || gateIdx < minStepIdx || gateIdx >= len(parentPreset.Steps) || parentPreset.Steps[gateIdx].Gate == nil {
+			fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: waiting gate step %q not declared in preset %q\n", parent.ID, runID, gateStepName, parent.Agent)
+			return
+		}
+		if gateIdx != maxStepIdx {
+			fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: waiting gate step %q skipped earlier gate %q in preset %q\n", parent.ID, runID, gateStepName, parentPreset.Steps[maxStepIdx].Name, parent.Agent)
+			return
+		}
+	}
+	allowed := make(map[string]*runner.Trigger)
+	for _, step := range parentPreset.Steps[minStepIdx:maxStepIdx] {
+		if step.Trigger != nil {
+			allowed[step.Name] = step.Trigger
+		}
+	}
+
+	var promptLoaded bool
+	prompt := parent.Title
+	parentURL := ""
+	if base := strings.TrimRight(strings.TrimSpace(e.PublicURL), "/"); base != "" {
+		parentURL = base + "/#/jobs/" + url.PathEscape(parent.ID)
+	}
+	seen := make(map[string]struct{}, len(triggers))
+	for _, trig := range triggers {
+		if _, dup := seen[trig.Step]; dup {
+			continue
+		}
+		seen[trig.Step] = struct{}{}
+		declared, ok := allowed[trig.Step]
+		if !ok {
+			fmt.Fprintf(e.Log, "machinist: ignoring unauthorized trigger step %q for job %s run %s (preset %q)\n", trig.Step, parent.ID, runID, parent.Agent)
+			continue
+		}
+		if trig.Preset != declared.Preset || !maps.Equal(trig.Vars, declared.Vars) {
+			fmt.Fprintf(e.Log, "machinist: ignoring mismatched trigger step %q for job %s run %s (got preset %q, want %q)\n", trig.Step, parent.ID, runID, trig.Preset, declared.Preset)
+			continue
+		}
+		targetPreset, ok := fac.Preset(declared.Preset)
+		if !ok {
+			fmt.Fprintf(e.Log, "machinist: ignoring trigger step %q for job %s run %s: target preset %q not found\n", trig.Step, parent.ID, runID, declared.Preset)
+			continue
+		}
+		if !promptLoaded {
+			if entries, err := e.Store.Entries(ctx, parent.ID); err == nil {
+				for _, entry := range entries {
+					if entry.Kind == tickets.EntryRequest && strings.TrimSpace(entry.Body) != "" {
+						prompt = entry.Body
+						break
+					}
+				}
+			}
+			promptLoaded = true
+		}
+		childVars := make(map[string]string)
+		for name, value := range parent.Vars {
+			if _, hasInput := targetPreset.Inputs[name]; hasInput {
+				childVars[name] = value
+			}
+		}
+		maps.Copy(childVars, declared.Vars)
+		if len(childVars) == 0 {
+			childVars = nil
+		}
+		if _, _, err := e.Trigger(ctx, TriggerRequest{
+			Key:            "trigger:" + runID + ":" + trig.Step,
+			Preset:         declared.Preset,
+			Repo:           parent.Repo,
+			Prompt:         prompt,
+			Vars:           childVars,
+			ParentTicketID: parent.ID,
+			SourceURL:      parentURL,
+			By:             tickets.OriginTrigger,
+		}); err != nil {
+			fmt.Fprintf(e.Log, "machinist: trigger step %s -> preset %s for job %s: %v\n", trig.Step, declared.Preset, parent.ID, err)
+		}
+	}
 }
 
 func (e *Engine) lookupGate(presetName, stepName string) *runner.Gate {
@@ -706,11 +869,16 @@ func (e *Engine) apply(ctx context.Context, ticketID, from string, transition ti
 }
 
 func (e *Engine) completeRun(ctx context.Context, completion tickets.RunCompletion, decide func(tickets.Ticket, string) tickets.Transition) error {
+	_, _, err := e.completeRunWithResult(ctx, completion, decide)
+	return err
+}
+
+func (e *Engine) completeRunWithResult(ctx context.Context, completion tickets.RunCompletion, decide func(tickets.Ticket, string) tickets.Transition) (tickets.Ticket, bool, error) {
 	ticket, transitioned, err := e.Store.CompleteRun(ctx, completion, decide)
 	if err == nil && transitioned {
 		e.notifyIfNeeded(ticket)
 	}
-	return err
+	return ticket, transitioned, err
 }
 
 func (e *Engine) setShipping(ctx context.Context, listed tickets.Ticket, shipped tickets.Shipped) error {

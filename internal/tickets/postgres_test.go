@@ -467,14 +467,37 @@ func TestPostgresMigrationV7AddsGateColumnsAndIndexes(t *testing.T) {
 }
 
 func TestPostgresMigrationV8AddsCheckpointBaseSHAColumn(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 8 {
-		t.Fatalf("latest postgres migration = v%d, want v8", last.version)
+	var v8 *postgresMigration
+	for i := range postgresMigrations {
+		if postgresMigrations[i].version == 8 {
+			v8 = &postgresMigrations[i]
+			break
+		}
 	}
-	joined := strings.Join(last.statements, "\n")
+	if v8 == nil {
+		t.Fatal("missing postgres migration v8")
+	}
+	joined := strings.Join(v8.statements, "\n")
 	want := `ALTER TABLE run_checkpoints ADD COLUMN IF NOT EXISTS base_sha TEXT NOT NULL DEFAULT ''`
 	if !strings.Contains(joined, want) {
 		t.Fatalf("v8 migration missing %q:\n%s", want, joined)
+	}
+}
+
+func TestPostgresMigrationV9AddsParentAndMergeSHAColumns(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 9 {
+		t.Fatalf("latest postgres migration = v%d, want v9", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS parent_ticket_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS merge_sha TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_tickets_parent ON tickets(parent_ticket_id) WHERE parent_ticket_id <> ''`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v9 migration missing %q:\n%s", want, joined)
+		}
 	}
 }
 

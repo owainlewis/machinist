@@ -771,3 +771,68 @@ test("GatePanel submits Approve and Deny with optional reason and refreshes, or 
   await act(async () => denyButton().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   assert.match(document.querySelector('.gate-panel [role="alert"]').textContent, /ticket is not waiting at a gate/);
 });
+
+test("JobView renders parent job link and Triggered jobs list with preset, state pill, and link", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView, pollJob } = await server.ssrLoadModule("/src/job-page.jsx");
+  const now = new Date().toISOString();
+
+  // Parent job with triggered children omits Parent job fact and renders Triggered jobs panel.
+  const parentDetail = {
+    ticket: {
+      id: "t_parent",
+      title: "Ship billing v2",
+      repo: "owner/repo",
+      agent: "feature",
+      state: "done",
+      source: "linear",
+      created_by: "alice",
+      created_at: now,
+      updated_at: now,
+    },
+    runs: [],
+    children: [
+      { id: "t_child_1", preset: "gpu-tests", state: "running", title: "Ship billing v2" },
+      { id: "t_child_2", preset: "deploy", state: "done", title: "Ship billing v2" },
+    ],
+  };
+  const parentHTML = renderToStaticMarkup(React.createElement(JobView, { detail: parentDetail }));
+  assert.doesNotMatch(parentHTML, /Parent job/);
+  assert.match(parentHTML, /Triggered jobs/);
+  assert.match(parentHTML, /href="#\/jobs\/t_child_1"/);
+  assert.match(parentHTML, /<span class="preset-badge">gpu-tests<\/span>/);
+  assert.match(parentHTML, /<span class="pill pill-info">.*?<span>Running<\/span><\/span>/);
+  assert.match(parentHTML, /href="#\/jobs\/t_child_2"/);
+  assert.match(parentHTML, /<span class="preset-badge">deploy<\/span>/);
+  assert.match(parentHTML, /<span class="pill pill-success">.*?<span>Done<\/span><\/span>/);
+
+  // pollJob keeps polling while a triggered child is still active, and stops once all children finish.
+  assert.equal(pollJob(parentDetail), true);
+  assert.equal(pollJob({
+    ...parentDetail,
+    children: [{ id: "t_child_2", preset: "deploy", state: "done", title: "Ship billing v2" }],
+  }), false);
+
+  // Child job shows Parent job link and Trigger source, and omits Triggered jobs panel when it has no children.
+  const childDetail = {
+    ticket: {
+      id: "t_child_1",
+      title: "Ship billing v2",
+      repo: "owner/repo",
+      agent: "deploy",
+      state: "working",
+      source: "trigger",
+      parent_ticket_id: "t_parent",
+      created_by: "trigger",
+      created_at: now,
+      updated_at: now,
+    },
+    parent_id: "t_parent",
+    runs: [],
+  };
+  const childHTML = renderToStaticMarkup(React.createElement(JobView, { detail: childDetail }));
+  assert.match(childHTML, /<dt>Parent job<\/dt><dd><a class="job-parent-link" href="#\/jobs\/t_parent">t_parent<\/a><\/dd>/);
+  assert.match(childHTML, /data-source="trigger".*?<span>Trigger<\/span>/);
+  assert.doesNotMatch(childHTML, /Triggered jobs/);
+});

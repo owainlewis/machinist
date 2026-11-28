@@ -86,7 +86,8 @@ function GateBadge({ ticket }) {
 
 function JobCard({ ticket, state, showState, progress, now }) {
   const isGate = state === "waiting";
-  const hasFooter = showState || isGate || Boolean(ticket.pr_number) || Boolean(mergeGateRisk(ticket));
+  const hasPreset = Boolean(ticket.agent);
+  const hasFooter = showState || isGate || hasPreset || Boolean(ticket.pr_number) || Boolean(mergeGateRisk(ticket));
   return <li className="board-card" data-state={state}>
     <div className="board-card-top">
       <span className="board-card-repo"><Source source={ticket.source} compact /><span>{ticket.repo}</span></span>
@@ -97,6 +98,7 @@ function JobCard({ ticket, state, showState, progress, now }) {
     {hasFooter && <div className="board-card-foot">
       {showState && <State value={state} />}
       {isGate && <GateBadge ticket={ticket} />}
+      {hasPreset && <span className="preset-badge" title={`Preset: ${ticket.agent}`}>{ticket.agent}</span>}
       <PRChip ticket={ticket} />
       <RiskBadge ticket={ticket} />
     </div>}

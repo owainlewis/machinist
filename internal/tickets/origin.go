@@ -20,6 +20,8 @@ const (
 	OriginMCP = "mcp"
 	// OriginSchedule is an automation, on its schedule or run by hand.
 	OriginSchedule = "schedule"
+	// OriginTrigger is a child job started by a trigger step or on_merge.
+	OriginTrigger = "trigger"
 )
 
 // webKeyPrefix starts the run API key of every job the New job form sends.
@@ -49,7 +51,7 @@ func originOf(intake, requestKey string) string {
 // at the end of its prompt, and a job for a GitHub issue has its number.
 func sourceLinkOf(origin, repo string, issue int, prompt string) string {
 	switch origin {
-	case OriginWeb, OriginSchedule:
+	case OriginWeb, OriginSchedule, OriginTrigger:
 		return ""
 	case OriginAPI:
 		if issue > 0 {

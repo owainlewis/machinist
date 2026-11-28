@@ -141,6 +141,12 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 		"MACHINIST_BRANCH="+request.Branch,
 		"MACHINIST_DIR="+control,
 	)
+	if request.ParentTicketID != "" {
+		environment = append(environment, "MACHINIST_PARENT_JOB_ID="+request.ParentTicketID)
+	}
+	if request.MergeSHA != "" {
+		environment = append(environment, "MACHINIST_MERGE_SHA="+request.MergeSHA)
+	}
 	environment = withScriptsOnPath(environment, control)
 	for _, name := range slices.Sorted(maps.Keys(request.Vars)) {
 		if !varName.MatchString(name) {
@@ -194,8 +200,11 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 	results := make([]protocol.StageResult, len(request.Steps))
 	for index, step := range request.Steps {
 		kind := "step"
-		if step.Gate != nil {
+		switch {
+		case step.Gate != nil:
 			kind = "gate"
+		case step.Trigger != nil:
+			kind = "trigger"
 		}
 		results[index] = protocol.StageResult{Name: step.Name, Kind: kind, State: protocol.StageSkipped}
 	}
@@ -278,6 +287,39 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			output.GateDetails = details
 			output.Checkpoint = cp
 			break
+		}
+		if step.Trigger != nil {
+			entry := &results[index]
+			if errors.Is(ctx.Err(), context.Canceled) {
+				entry.State = string(StateCancelled)
+				entry.Error = "run cancelled"
+				output.State = StateCancelled
+				output.FailedStep = step.Name
+				output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
+				break
+			}
+			_ = log.append("step.started", "", "name="+step.Name)
+			intent := fmt.Sprintf("Trigger preset %s", step.Trigger.Preset)
+			if len(step.Trigger.Vars) > 0 {
+				parts := make([]string, 0, len(step.Trigger.Vars))
+				for _, k := range slices.Sorted(maps.Keys(step.Trigger.Vars)) {
+					parts = append(parts, fmt.Sprintf("%s=%s", k, step.Trigger.Vars[k]))
+				}
+				intent += " (" + strings.Join(parts, ", ") + ")"
+			}
+			_ = log.appendOutput("stdout", []byte(intent+"\n"))
+			_ = log.append("step.trigger", "", intent)
+			var vars map[string]string
+			if len(step.Trigger.Vars) > 0 {
+				vars = maps.Clone(step.Trigger.Vars)
+			}
+			output.Triggers = append(output.Triggers, protocol.TriggerRequest{
+				Step:   step.Name,
+				Preset: step.Trigger.Preset,
+				Vars:   vars,
+			})
+			entry.State = string(StateSucceeded)
+			continue
 		}
 		workspace.Environment = freshToken(ctx, request, workspace.Environment)
 		beforeResult, _ := readControlFile(workspace.Control, "result.md")

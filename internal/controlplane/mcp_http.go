@@ -99,7 +99,7 @@ var mcpTools = []mcpTool{
 			"properties": map[string]any{
 				"repo":   map[string]any{"type": "string", "description": "Filter by repository in owner/name format."},
 				"state":  map[string]any{"type": "string", "description": "Filter by job state: queued, running, waiting, waiting_for_ci, needs_you, done, failed, or cancelled."},
-				"source": map[string]any{"type": "string", "description": "Filter by job source (e.g. web, api, mcp, schedule, linear)."},
+				"source": map[string]any{"type": "string", "description": "Filter by job source (e.g. web, api, mcp, schedule, trigger, linear)."},
 				"limit":  map[string]any{"type": "integer", "description": "Maximum number of jobs to return (1-200, default 50).", "minimum": 1, "maximum": tickets.MaxTicketLimit},
 			},
 			"additionalProperties": false,
@@ -140,7 +140,7 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name:        "get_job",
-		Description: "Get a job's current state, pipeline steps, gate status, latest agent action, pull request link, merge gate verdict, and run summary.",
+		Description: "Get a job's current state, pipeline steps, gate status, parent/child job links, latest agent action, pull request link, merge gate verdict, and run summary.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -543,6 +543,7 @@ type mcpJobSummary struct {
 	SourceURL   string        `json:"source_url,omitempty"`
 	State       string        `json:"state"`
 	Gate        *tickets.Gate `json:"gate,omitempty"`
+	ParentID    string        `json:"parent_id,omitempty"`
 	CurrentStep string        `json:"current_step,omitempty"`
 	PRNumber    int           `json:"pr_number,omitempty"`
 	PRState     string        `json:"pr_state,omitempty"`
@@ -572,6 +573,8 @@ type mcpJobDetail struct {
 	SourceURL     string            `json:"source_url,omitempty"`
 	State         string            `json:"state"`
 	Gate          *tickets.Gate     `json:"gate,omitempty"`
+	ParentID      string            `json:"parent_id,omitempty"`
+	Children      []childJobView    `json:"children,omitempty"`
 	CurrentStep   string            `json:"current_step,omitempty"`
 	LatestAction  string            `json:"latest_action,omitempty"`
 	Steps         []mcpJobStep      `json:"steps"`
@@ -731,6 +734,7 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 			SourceURL:   ticket.SourceURL,
 			State:       state,
 			Gate:        ticket.Gate,
+			ParentID:    ticket.ParentTicketID,
 			CurrentStep: currentStep,
 			PRNumber:    ticket.PRNumber,
 			PRState:     ticket.PRState,
@@ -1040,6 +1044,10 @@ func (s *Server) mcpJobDetail(ctx context.Context, ticket tickets.Ticket) (mcpJo
 	if err != nil {
 		return mcpJobDetail{}, err
 	}
+	children, err := s.childJobViews(ctx, ticket.ID, mcpJobState)
+	if err != nil {
+		return mcpJobDetail{}, err
+	}
 	state := mcpJobState(ticket, runs)
 	detail := mcpJobDetail{
 		ID:            ticket.ID,
@@ -1053,6 +1061,8 @@ func (s *Server) mcpJobDetail(ctx context.Context, ticket tickets.Ticket) (mcpJo
 		SourceURL:     ticket.SourceURL,
 		State:         state,
 		Gate:          ticket.Gate,
+		ParentID:      ticket.ParentTicketID,
+		Children:      children,
 		PRNumber:      ticket.PRNumber,
 		PRState:       ticket.PRState,
 		PRURL:         githubPRURL(ticket.Repo, ticket.PRNumber),

@@ -188,6 +188,13 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	if machinistConfig.Notify.Webhook != "" {
 		notifier = engine.NewWebhookNotifier(machinistConfig.Notify.Webhook, machinistConfig.Server.PublicURL, log)
 	}
+	intake := &sources.Intake{
+		Client:        client,
+		Store:         store,
+		DefaultPreset: machinistConfig.Server.DefaultPreset,
+		Repositories:  machinistConfig.GitHub.Repositories,
+		Presets:       loaded.Preset,
+	}
 	ticketEngine := engine.New(engine.Options{
 		Store:          store,
 		Factory:        loaded,
@@ -199,20 +206,27 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		PullRequests: func(repository string, number int) ship.GitHub {
 			return pullRequest{client: client, repository: repository, number: number}
 		},
-		Reviews:     humanReviews(client),
-		Post:        client.PostComment,
-		Notify:      notifier,
+		Reviews: humanReviews(client),
+		Post:    client.PostComment,
+		Notify:  notifier,
+		Trigger: func(ctx context.Context, req engine.TriggerRequest) (tickets.Ticket, bool, error) {
+			return intake.Trigger(ctx, sources.TriggerRequest{
+				Key:            req.Key,
+				Preset:         req.Preset,
+				Repo:           req.Repo,
+				Prompt:         req.Prompt,
+				Vars:           req.Vars,
+				ParentTicketID: req.ParentTicketID,
+				MergeSHA:       req.MergeSHA,
+				SourceURL:      req.SourceURL,
+				By:             req.By,
+			})
+		},
+		PublicURL:   machinistConfig.Server.PublicURL,
 		GitHubToken: tokens,
 		Identity:    identity,
 		Log:         log,
 	})
-	intake := &sources.Intake{
-		Client:        client,
-		Store:         store,
-		DefaultPreset: machinistConfig.Server.DefaultPreset,
-		Repositories:  machinistConfig.GitHub.Repositories,
-		Presets:       loaded.Preset,
-	}
 	linear, err := linearPoller(context.Background(), machinistConfig, loaded, intake, store, log)
 	if err != nil {
 		return nil, err
@@ -451,7 +465,7 @@ func stepsFitInAToken(name string, preset factory.Preset, runDeadline time.Durat
 		run, source, fix = runDeadline, "run_timeout", "set run_timeout"
 	}
 	for _, step := range preset.Steps {
-		if step.Gate != nil {
+		if step.Gate != nil || step.Trigger != nil {
 			continue
 		}
 		limit, from, change := run, source, fix+" or the step's timeout"

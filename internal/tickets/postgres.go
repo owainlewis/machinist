@@ -325,6 +325,14 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE run_checkpoints ADD COLUMN IF NOT EXISTS base_sha TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		version: 9,
+		statements: []string{
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS parent_ticket_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS merge_sha TEXT NOT NULL DEFAULT ''`,
+			`CREATE INDEX IF NOT EXISTS idx_tickets_parent ON tickets(parent_ticket_id) WHERE parent_ticket_id <> ''`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

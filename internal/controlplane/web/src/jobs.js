@@ -159,6 +159,7 @@ export const sourceLabels = {
   web: "Web",
   api: "API",
   schedule: "Schedule",
+  trigger: "Trigger",
   linear: "Linear",
   jira: "Jira",
   github: "GitHub",

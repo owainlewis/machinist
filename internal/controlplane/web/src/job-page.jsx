@@ -1,11 +1,12 @@
 import React, { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Download, LoaderCircle, Minus, Play, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Download, LoaderCircle, Minus, Play, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
 import { harnessList, labelList, waitingForRunner } from "./agents.js";
 import { State, relativeTime, useNow } from "./display.jsx";
-import { failureReason, formatDuration, isFinished, jobState, linkParts, mergeGate, noPullRequest, prLink, prState, sourceLink, sourceLinkText } from "./jobs.js";
+import { failureReason, formatDuration, isFinished, jobState, linkParts, mergeGate, noPullRequest, prLink, prState, sourceLink, sourceLinkText, stateLabels } from "./jobs.js";
 import { RiskBadge } from "./risk-badge.jsx";
+import { jobHref } from "./routes.js";
 import { Source } from "./source-mark.jsx";
 import { latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepTime, steps } from "./step-log.js";
 import { Button } from "@/components/ui/button";
@@ -404,10 +405,29 @@ function MergeGatePanel({ ticket }) {
   </section>;
 }
 
+// TriggeredJobs lists direct child jobs started by this job's trigger steps.
+function TriggeredJobs({ children = [] }) {
+  if (!children.length) return null;
+  return <section className="panel triggered-jobs" aria-labelledby="job-triggered">
+    <h2 id="job-triggered" className="label"><Zap className="size-3.5" aria-hidden="true" />Triggered jobs</h2>
+    <ul className="triggered-jobs-list">{children.map(child => {
+      const childState = stateLabels[child.state] ? child.state : jobState(child);
+      return <li key={child.id} className="triggered-job">
+        <a className="triggered-job-link" href={jobHref(child.id)}>{child.title || child.id}</a>
+        <div className="triggered-job-meta">
+          {child.preset && <span className="preset-badge">{child.preset}</span>}
+          <State value={childState} />
+        </div>
+      </li>;
+    })}</ul>
+  </section>;
+}
+
 export function JobView({ detail, role = "admin", onChange, onSignedOut }) {
   const canRun = role !== "viewer";
   const isAdmin = role === "admin";
-  const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], runs_on: detailRunsOn = [] } = detail;
+  const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
+  const parentID = ticket.parent_ticket_id || detailParentID || "";
   const runsOn = detailRunsOn.length ? detailRunsOn : (ticket.runs_on || []);
   const jobInputs = Object.entries(ticket.vars || {})
     .filter(([name, value]) => name !== "repo" && value !== "" && value != null)
@@ -446,6 +466,7 @@ export function JobView({ detail, role = "admin", onChange, onSignedOut }) {
     </header>
     <dl className="job-facts">
       <div><dt>Source</dt><dd className="job-source"><Source source={ticket.source} />{original && <a href={original} target="_blank" rel="noreferrer">{sourceLinkText(original)}<ArrowUpRight className="size-3.5" aria-hidden="true" /></a>}</dd></div>
+      {parentID && <div><dt>Parent job</dt><dd><a className="job-parent-link" href={jobHref(parentID)}>{parentID}</a></dd></div>}
       <div><dt>Repository</dt><dd>{ticket.repo}</dd></div>
       <div><dt>Preset</dt><dd>{ticket.agent}</dd></div>
       {runsOn.length > 0 && <div><dt>Runs on</dt><dd><span className="runner-labels">{runsOn.map(label => <span key={label} className="runner-label">{label}</span>)}</span></dd></div>}
@@ -464,6 +485,7 @@ export function JobView({ detail, role = "admin", onChange, onSignedOut }) {
     </section>}
     <MergeGatePanel ticket={ticket} />
     {result && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><p className="prose"><Linked text={result} /></p></section>}
+    <TriggeredJobs children={children} />
     {prompt && <details className="panel prompt"><summary className="label">Prompt</summary><p className="prose">{prompt}</p></details>}
     {attempts.length ? attempts.map(({ run, number }, index) => <Run key={run.id} run={run} number={number} presetSteps={index === 0 ? presetSteps : null} waitingFor={index === 0 ? waitingFor : []} waitingForLabels={index === 0 ? waitingForLabels : []} held={index === 0 && state === "needs_you"} />) : <>
       {presetSteps.length > 0 && <Pipeline nodes={pipeline(presetSteps, [], "")} onChoose={() => {}} />}
@@ -478,10 +500,11 @@ export function JobView({ detail, role = "admin", onChange, onSignedOut }) {
 // run and no open or shipping pull request has reached a terminal state.
 export function pollJob(detail) {
   if (!detail?.ticket) return true;
-  const { ticket, runs = [] } = detail;
+  const { ticket, runs = [], children = [] } = detail;
   if (!["done", "failed", "cancelled"].includes(ticket.state)) return true;
   if (runs.some(run => pollEvents(run))) return true;
   if (ticket.pr_state === "open" || Boolean(ticket.shipping)) return true;
+  if (children.some(child => !isFinished(stateLabels[child.state] ? child.state : jobState(child)))) return true;
   return false;
 }
 
