@@ -1,17 +1,21 @@
 package controlplane
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"mime"
 	"net/http"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/engine"
@@ -23,6 +27,10 @@ import (
 	"github.com/owainlewis/machinist/internal/triggers"
 )
 
+const maxGateReasonBytes = 1024
+
+var errGateUnresumable = errors.New("gate cannot be resumed")
+
 func (s *Server) writeTicket(w http.ResponseWriter, _ *http.Request, status int, ticket tickets.Ticket) {
 	writeJSON(w, status, ticket)
 }
@@ -33,7 +41,7 @@ func writeTicketError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
-	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting):
+	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
 		writeError(w, http.StatusConflict, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -318,6 +326,130 @@ func (s *Server) cancelTicket(w http.ResponseWriter, r *http.Request, tokenName 
 	}
 	actorID, actorName := s.actorInfo(r, tokenName)
 	s.audit(r, "job.cancelled", actorID, actorName, ticket.ID, "succeeded")
+	s.writeTicket(w, r, http.StatusOK, ticket)
+}
+
+func normalizeGateReason(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if !utf8.ValidString(reason) {
+		reason = strings.TrimSpace(strings.ToValidUTF8(reason, ""))
+	}
+	reason = strings.ReplaceAll(reason, "\x00", "")
+	return strings.TrimSpace(truncateUTF8(reason, maxGateReasonBytes))
+}
+
+func decodeGateReason(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if r.Body == nil {
+		return "", true
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		return "", false
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return "", true
+	}
+	if !hasBearerHeader(r) {
+		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || mediaType != "application/json" {
+			writeError(w, http.StatusUnsupportedMediaType, errors.New("Content-Type must be application/json"))
+			return "", false
+		}
+	}
+	var request struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		return "", false
+	}
+	return normalizeGateReason(request.Reason), true
+}
+
+func (s *Server) approveGate(ctx context.Context, id, by, reason string) (tickets.Ticket, error) {
+	existing, err := s.store.Ticket(ctx, id)
+	if err != nil {
+		return tickets.Ticket{}, err
+	}
+	if existing.State != tickets.StateWaiting {
+		return tickets.Ticket{}, tickets.ErrNotWaiting
+	}
+	gateStep := ""
+	if existing.Gate != nil {
+		gateStep = existing.Gate.Step
+	}
+	if gateStep == "" {
+		return tickets.Ticket{}, fmt.Errorf("%w: ticket %q has no active gate step", errGateUnresumable, existing.ID)
+	}
+	loaded := s.state().factory
+	if loaded == nil {
+		return tickets.Ticket{}, fmt.Errorf("%w: preset %q is no longer in the factory; cancel this job instead", errGateUnresumable, existing.Agent)
+	}
+	preset, ok := loaded.Preset(existing.Agent)
+	if !ok {
+		return tickets.Ticket{}, fmt.Errorf("%w: preset %q is no longer in the factory; cancel this job instead", errGateUnresumable, existing.Agent)
+	}
+	gateIdx := presetStepIndex(preset, gateStep)
+	if gateIdx < 0 {
+		return tickets.Ticket{}, fmt.Errorf("%w: gate step %q is no longer in preset %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+	}
+	if preset.Steps[gateIdx].Gate == nil {
+		return tickets.Ticket{}, fmt.Errorf("%w: step %q in preset %q is no longer a gate; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+	}
+	if gateIdx+1 >= len(preset.Steps) {
+		return tickets.Ticket{}, fmt.Errorf("%w: gate step %q has no following step in preset %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+	}
+	nextStep := preset.Steps[gateIdx+1].Name
+	ticket, err := s.store.ApproveGate(ctx, id, by, reason, nextStep)
+	if err != nil {
+		return tickets.Ticket{}, err
+	}
+	if s.engine != nil {
+		s.engine.UnpinBefore(ticket.ID, ticket.UpdatedAt)
+	}
+	return ticket, nil
+}
+
+func (s *Server) denyGate(ctx context.Context, id, by, reason string) (tickets.Ticket, error) {
+	ticket, err := s.store.DenyGate(ctx, id, by, reason)
+	if err != nil {
+		return tickets.Ticket{}, err
+	}
+	if s.engine != nil {
+		s.engine.UnpinThrough(ticket.ID, ticket.UpdatedAt)
+	}
+	return ticket, nil
+}
+
+func (s *Server) approveTicket(w http.ResponseWriter, r *http.Request, tokenName string) {
+	reason, ok := decodeGateReason(w, r)
+	if !ok {
+		return
+	}
+	ticket, err := s.approveGate(r.Context(), r.PathValue("id"), tokenName, reason)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	actorID, actorName := s.actorInfo(r, tokenName)
+	s.audit(r, "gate.approved", actorID, actorName, ticket.ID, "succeeded")
+	s.writeTicket(w, r, http.StatusOK, ticket)
+}
+
+func (s *Server) denyTicket(w http.ResponseWriter, r *http.Request, tokenName string) {
+	reason, ok := decodeGateReason(w, r)
+	if !ok {
+		return
+	}
+	ticket, err := s.denyGate(r.Context(), r.PathValue("id"), tokenName, reason)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	actorID, actorName := s.actorInfo(r, tokenName)
+	s.audit(r, "gate.denied", actorID, actorName, ticket.ID, "succeeded")
 	s.writeTicket(w, r, http.StatusOK, ticket)
 }
 
