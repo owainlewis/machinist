@@ -388,8 +388,12 @@ func githubIssuesPoller(machinistConfig config.Config, loaded *factory.Factory, 
 	if preset == "" {
 		preset = machinistConfig.Server.DefaultPreset
 	}
-	if _, ok := loaded.Preset(preset); !ok {
+	loadedPreset, ok := loaded.Preset(preset)
+	if !ok {
 		return nil, fmt.Errorf("github_issues.preset %q is not in the factory", preset)
+	}
+	if required := loadedPreset.RequiredInputs(); len(required) > 0 {
+		return nil, fmt.Errorf("github_issues.preset %q declares required inputs (%s) and cannot be used with GitHub Issues", preset, strings.Join(required, ", "))
 	}
 	repos := ghIssues.Repositories
 	if len(repos) == 0 {
