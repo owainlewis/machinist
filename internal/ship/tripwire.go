@@ -33,7 +33,7 @@ var skippedTestMarkers = []skippedTestMarker{
 	{needle: "@pytest.mark.skip", label: "@pytest.mark.skip"},
 	{needle: "@unittest.skip", label: "@unittest.skip"},
 	{needle: "pytest.skip(", label: "pytest.skip"},
-	{needle: "#[ignore]", label: "#[ignore]"},
+	{needle: "#[ignore", label: "#[ignore]"},
 }
 
 // CheckTripwire runs deterministic checks on the branch diff against base
@@ -184,7 +184,8 @@ func containsSkippedMarker(line, needle string) bool {
 	if needle == "" {
 		return false
 	}
-	requireBoundary := isIdentByte(needle[0])
+	requireLeadingBoundary := isIdentByte(needle[0])
+	requireAttrTerminator := needle == "#[ignore"
 	offset := 0
 	for {
 		idx := strings.Index(line[offset:], needle)
@@ -192,7 +193,13 @@ func containsSkippedMarker(line, needle string) bool {
 			return false
 		}
 		pos := offset + idx
-		if !requireBoundary || pos == 0 || (!isIdentByte(line[pos-1]) && line[pos-1] != '.') {
+		leadingOK := !requireLeadingBoundary || pos == 0 || (!isIdentByte(line[pos-1]) && line[pos-1] != '.')
+		trailingOK := true
+		if requireAttrTerminator {
+			end := pos + len(needle)
+			trailingOK = end < len(line) && (line[end] == ']' || line[end] == '=' || line[end] == ' ' || line[end] == '\t')
+		}
+		if leadingOK && trailingOK {
 			return true
 		}
 		offset = pos + 1

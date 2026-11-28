@@ -62,7 +62,7 @@ func TestCheckTripwireCatchesProtectedPathsAndSkippedTests(t *testing.T) {
 				"--- a/src/lib.rs",
 				"+++ b/src/lib.rs",
 				"@@ -20,0 +21 @@",
-				"+#[ignore]",
+				"+#[ignore = \"flaky\"]",
 			}, "\n")+"\n")
 		default:
 			t.Fatalf("unexpected git call: %v", args)
