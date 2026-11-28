@@ -428,3 +428,126 @@ func waitFor(t *testing.T, condition func() bool) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestDaemonSendsConfiguredLabelsInPoll(t *testing.T) {
+	plane := newFakeControlPlane(fixtureRun)
+	server := httptest.NewServer(plane)
+	t.Cleanup(server.Close)
+	daemon := &Daemon{
+		config: config.Runner{
+			DataDirectory: t.TempDir(),
+			Slots:         1,
+			Labels:        []string{"gpu", "macos"},
+		},
+		client: NewClient(server.URL, "runner-token"),
+		executor: executorFunc(func(context.Context, runner.RunRequest) runner.RunResult {
+			return runner.RunResult{State: runner.StateSucceeded}
+		}),
+		log:               io.Discard,
+		pollInterval:      5 * time.Millisecond,
+		heartbeatInterval: 5 * time.Millisecond,
+		eventInterval:     5 * time.Millisecond,
+		retryInterval:     5 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+	go func() { _ = daemon.Run(ctx); close(finished) }()
+	t.Cleanup(func() { cancel(); <-finished })
+
+	waitDone(t, plane)
+	plane.mu.Lock()
+	labels := plane.poll.Labels
+	plane.mu.Unlock()
+	if got := strings.Join(labels, ","); got != "gpu,macos" {
+		t.Fatalf("poll labels = %q, want gpu,macos", got)
+	}
+}
+
+func TestDaemonReportsWaitingGateCompletion(t *testing.T) {
+	plane := newFakeControlPlane(fixtureRun)
+	server := httptest.NewServer(plane)
+	t.Cleanup(server.Close)
+	wantCP := &protocol.Checkpoint{
+		FailedStep:   "approve-spec",
+		HeadSHA:      "1111111111111111111111111111111111111111",
+		BaseRef:      "origin/HEAD",
+		BaseSHA:      "0000000000000000000000000000000000000000",
+		ControlFiles: map[string]string{"spec.md": "# Spec\n"},
+	}
+	daemon := &Daemon{
+		config: config.Runner{
+			DataDirectory: t.TempDir(),
+			Slots:         1,
+		},
+		client: NewClient(server.URL, "runner-token"),
+		executor: executorFunc(func(context.Context, runner.RunRequest) runner.RunResult {
+			return runner.RunResult{
+				State:       runner.StateWaiting,
+				GateStep:    "approve-spec",
+				GateDetails: "# Spec",
+				Checkpoint:  wantCP,
+				Stages: []protocol.StageResult{
+					{Name: "spec", Kind: "step", State: string(runner.StateSucceeded)},
+					{Name: "approve-spec", Kind: "gate", State: protocol.StageWaiting},
+					{Name: "implement", Kind: "step", State: protocol.StageSkipped},
+				},
+			}
+		}),
+		log:               io.Discard,
+		pollInterval:      5 * time.Millisecond,
+		heartbeatInterval: 5 * time.Millisecond,
+		eventInterval:     5 * time.Millisecond,
+		retryInterval:     5 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+	go func() { _ = daemon.Run(ctx); close(finished) }()
+	t.Cleanup(func() { cancel(); <-finished })
+
+	waitDone(t, plane)
+	got := plane.completion(fixtureRun)
+	if got.State != string(runner.StateWaiting) || got.GateStep != "approve-spec" || got.GateDetails != "# Spec" {
+		t.Fatalf("completion = %+v", got)
+	}
+	if got.Checkpoint == nil || got.Checkpoint.BaseSHA != wantCP.BaseSHA || got.Checkpoint.ControlFiles["spec.md"] != "# Spec\n" {
+		t.Fatalf("completion.Checkpoint = %+v", got.Checkpoint)
+	}
+}
+
+func TestDaemonReportsTriggerRequestsOnCompletion(t *testing.T) {
+	plane := newFakeControlPlane(fixtureRun)
+	server := httptest.NewServer(plane)
+	t.Cleanup(server.Close)
+	wantTriggers := []protocol.TriggerRequest{
+		{Step: "start-tests", Preset: "gpu-tests"},
+		{Step: "start-deploy", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+	}
+	daemon := &Daemon{
+		config: config.Runner{
+			DataDirectory: t.TempDir(),
+			Slots:         1,
+		},
+		client: NewClient(server.URL, "runner-token"),
+		executor: executorFunc(func(context.Context, runner.RunRequest) runner.RunResult {
+			return runner.RunResult{
+				State:    runner.StateSucceeded,
+				Triggers: wantTriggers,
+			}
+		}),
+		log:               io.Discard,
+		pollInterval:      5 * time.Millisecond,
+		heartbeatInterval: 5 * time.Millisecond,
+		eventInterval:     5 * time.Millisecond,
+		retryInterval:     5 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+	go func() { _ = daemon.Run(ctx); close(finished) }()
+	t.Cleanup(func() { cancel(); <-finished })
+
+	waitDone(t, plane)
+	got := plane.completion(fixtureRun)
+	if len(got.Triggers) != 2 || got.Triggers[0].Step != "start-tests" || got.Triggers[0].Preset != "gpu-tests" || got.Triggers[1].Step != "start-deploy" || got.Triggers[1].Preset != "deploy" || got.Triggers[1].Vars["environment"] != "staging" {
+		t.Fatalf("completion.Triggers = %+v", got.Triggers)
+	}
+}

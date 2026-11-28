@@ -11,10 +11,10 @@ import (
 func TestCheckTripwireCleanChangePasses(t *testing.T) {
 	git := func(_ context.Context, stdout io.Writer, args ...string) (string, error) {
 		switch {
-		case len(args) >= 3 && args[0] == "diff" && args[1] == "--no-renames" && args[2] == "--name-only":
-			_, _ = io.WriteString(stdout, "pkg/math/multiply.go\npkg/math/multiply_test.go\n")
+		case len(args) >= 4 && args[0] == "diff" && args[1] == "--no-renames" && args[2] == "--name-only" && args[3] == "-z":
+			_, _ = io.WriteString(stdout, "pkg/math/multiply.go\x00pkg/math/multiply_test.go\x00")
 		case len(args) >= 3 && args[0] == "diff" && args[1] == "--no-renames" && args[2] == "--unified=0":
-			_, _ = io.WriteString(stdout, "+++ b/pkg/math/multiply_test.go\n+func TestMultiply(t *testing.T) {}\n")
+			_, _ = io.WriteString(stdout, "+++ b/pkg/math/multiply_test.go\n+func TestMultiply(t *testing.T) { os.Exit(1) }\n")
 		default:
 			t.Fatalf("unexpected git call: %v", args)
 		}
@@ -32,16 +32,16 @@ func TestCheckTripwireCleanChangePasses(t *testing.T) {
 func TestCheckTripwireCatchesProtectedPathsAndSkippedTests(t *testing.T) {
 	git := func(_ context.Context, stdout io.Writer, args ...string) (string, error) {
 		switch {
-		case len(args) >= 3 && args[0] == "diff" && args[1] == "--no-renames" && args[2] == "--name-only":
+		case len(args) >= 4 && args[0] == "diff" && args[1] == "--no-renames" && args[2] == "--name-only" && args[3] == "-z":
 			_, _ = io.WriteString(stdout, strings.Join([]string{
-				".github/workflows/ci.yml",
+				".github/workflows/déploy.yml",
 				"ci.yml.disabled",
 				".machinist/merge-policy.md",
 				"db/migrations/004_drop_users.sql",
 				"pkg/calc/calc_test.go",
 				"web/app.test.js",
 				"src/lib.rs",
-			}, "\n")+"\n")
+			}, "\x00")+"\x00")
 		case len(args) >= 3 && args[0] == "diff" && args[1] == "--no-renames" && args[2] == "--unified=0":
 			_, _ = io.WriteString(stdout, strings.Join([]string{
 				"--- a/pkg/calc/calc_test.go",
@@ -53,6 +53,7 @@ func TestCheckTripwireCatchesProtectedPathsAndSkippedTests(t *testing.T) {
 				"+++ b/web/app.test.js",
 				"@@ -5,0 +6 @@",
 				"+test.skip('broken', () => {});",
+				"+  xit('also skipped', () => {});",
 				"--- a/src/lib.rs",
 				"+++ b/src/lib.rs",
 				"@@ -20,0 +21 @@",
@@ -68,11 +69,12 @@ func TestCheckTripwireCatchesProtectedPathsAndSkippedTests(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"modifies workflow file .github/workflows/ci.yml",
+		"modifies workflow file .github/workflows/déploy.yml",
 		"modifies merge policy .machinist/merge-policy.md",
 		"modifies migration db/migrations/004_drop_users.sql",
 		"skips tests in pkg/calc/calc_test.go (t.Skip)",
 		"skips tests in web/app.test.js (test.skip)",
+		"skips tests in web/app.test.js (xit)",
 		"skips tests in src/lib.rs (#[ignore])",
 	}
 	if strings.Join(findings, "\n") != strings.Join(want, "\n") {

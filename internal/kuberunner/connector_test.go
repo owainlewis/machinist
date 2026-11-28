@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 )
 
@@ -613,4 +614,92 @@ func TestEventTailerStopsWhenRemoteExceedsLimit(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestExecutePassesGateStepAndReturnsWaitingResultUnchanged(t *testing.T) {
+	wantGate := &runner.Gate{
+		Message:       "Promote to production?",
+		TimeoutMillis: (24 * time.Hour).Milliseconds(),
+		Details:       "smoke.md",
+	}
+	wantCP := &protocol.Checkpoint{
+		FailedStep:   "approve-prod",
+		HeadSHA:      "1111111111111111111111111111111111111111",
+		BaseRef:      "origin/HEAD",
+		BaseSHA:      "0000000000000000000000000000000000000000",
+		Patch:        []byte("patch-bytes"),
+		Worktree:     []byte("worktree-bytes"),
+		ControlFiles: map[string]string{"smoke.md": "all smoke tests passed\n"},
+	}
+	wantResult := runner.RunResult{
+		State:       runner.StateWaiting,
+		GateStep:    "approve-prod",
+		GateDetails: "all smoke tests passed",
+		Checkpoint:  wantCP,
+		Triggers: []protocol.TriggerRequest{
+			{Step: "notify", Preset: "audit", Vars: map[string]string{"env": "staging"}},
+		},
+		Stages: []protocol.StageResult{
+			{Name: "staging", Kind: "step", State: string(runner.StateSucceeded)},
+			{Name: "notify", Kind: "trigger", State: string(runner.StateSucceeded)},
+			{Name: "approve-prod", Kind: "gate", State: protocol.StageWaiting},
+			{Name: "prod", Kind: "step", State: protocol.StageSkipped},
+		},
+	}
+
+	c := Connector{Config: configuration()}
+	deleted := false
+	fakeCluster(&c, &deleted, true, func(context.Context) error { return nil })
+	base := c.run
+	var gotRequest runner.RunRequest
+	c.run = func(ctx context.Context, input io.Reader, limit int, args ...string) ([]byte, error) {
+		line := strings.Join(args, " ")
+		switch {
+		case strings.Contains(line, "sandbox receive"):
+			body, err := io.ReadAll(input)
+			if err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal(body, &gotRequest); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		case strings.Contains(line, "cat /exchange/result.json"):
+			return json.Marshal(wantResult)
+		default:
+			return base(ctx, input, limit, args...)
+		}
+	}
+
+	req := fixtureRequest()
+	req.ParentTicketID = "t_parent_kube"
+	req.Steps = []runner.Step{
+		{Name: "staging", Run: "deploy.sh staging"},
+		{Name: "notify", Trigger: &runner.Trigger{Preset: "audit", Vars: map[string]string{"env": "staging"}}},
+		{Name: "approve-prod", Gate: wantGate},
+		{Name: "prod", Run: "deploy.sh prod"},
+	}
+
+	result := c.Execute(t.Context(), req, t.TempDir())
+	if !deleted {
+		t.Fatal("expected Kubernetes Job to be deleted")
+	}
+	if gotRequest.ParentTicketID != "t_parent_kube" {
+		t.Fatalf("sandbox received ParentTicketID = %q, want t_parent_kube", gotRequest.ParentTicketID)
+	}
+	if len(gotRequest.Steps) != 4 || gotRequest.Steps[1].Trigger == nil || gotRequest.Steps[1].Trigger.Preset != "audit" || gotRequest.Steps[1].Trigger.Vars["env"] != "staging" {
+		t.Fatalf("sandbox received trigger step = %+v", gotRequest.Steps)
+	}
+	if gotRequest.Steps[2].Gate == nil || *gotRequest.Steps[2].Gate != *wantGate {
+		t.Fatalf("sandbox received steps = %+v, want gate %+v", gotRequest.Steps, wantGate)
+	}
+	if result.State != runner.StateWaiting || result.GateStep != "approve-prod" || result.GateDetails != "all smoke tests passed" {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(result.Triggers) != 1 || result.Triggers[0].Step != "notify" || result.Triggers[0].Preset != "audit" || result.Triggers[0].Vars["env"] != "staging" {
+		t.Fatalf("result.Triggers = %+v", result.Triggers)
+	}
+	if result.Checkpoint == nil || result.Checkpoint.BaseSHA != wantCP.BaseSHA || result.Checkpoint.ControlFiles["smoke.md"] != "all smoke tests passed\n" {
+		t.Fatalf("result.Checkpoint = %+v", result.Checkpoint)
+	}
 }

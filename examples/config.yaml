@@ -16,8 +16,9 @@ server:
 github:
   handle: machinist-bot
   repositories: []
-  # Jobs merge their own pull requests once the checks pass and the review is
-  # clean. Set false to leave every pull request open for a person to merge.
+  # Auto-merge low-risk pull requests once checks pass, review accepts, and
+  # merge-gate approves. Set false for observe mode (merge-gate still comments
+  # its verdict without merging).
   auto_merge: true
   # Automatic PR Steward retries when a pull request fails CI or hits a merge
   # conflict (0 disables, max 5).
@@ -25,6 +26,17 @@ github:
   # app:
   #   id: 123456
   #   private_key_file: .machinist/github-app.pem
+
+# Start jobs from GitHub Issues by applying a label. Off until allowed_users is
+# set. Uses github.app installation tokens when configured, or GH_TOKEN.
+# github_issues:
+#   label: machinist
+#   allowed_users: [<your GitHub login>]
+#   # repositories: [owner/name]   # optional subset of github.repositories
+#   # preset: default              # optional; defaults to server.default_preset
+#   # in_progress_label: in-progress
+#   poll_seconds: 60
+#   max_jobs_per_hour: 10
 
 # Start jobs from Linear. Off until projects or teams is set. The app signs in
 # with LINEAR_CLIENT_ID and LINEAR_CLIENT_SECRET from the environment, never

@@ -10,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/sources"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -27,6 +29,9 @@ const (
 	mcpDefaultOutputBytes     = 32 << 10
 	mcpMaxOutputBytes         = 128 << 10
 	mcpMaxOutputPages         = 64
+
+	mcpJobWaitingForCI = "waiting_for_ci"
+	mcpJobNeedsYou     = "needs_you"
 
 	jsonRPCParseError     = -32700
 	jsonRPCInvalidRequest = -32600
@@ -93,8 +98,8 @@ var mcpTools = []mcpTool{
 			"type": "object",
 			"properties": map[string]any{
 				"repo":   map[string]any{"type": "string", "description": "Filter by repository in owner/name format."},
-				"state":  map[string]any{"type": "string", "description": "Filter by job state: queued, running, done, failed, or cancelled."},
-				"source": map[string]any{"type": "string", "description": "Filter by job source (e.g. web, api, mcp, schedule, linear)."},
+				"state":  map[string]any{"type": "string", "description": "Filter by job state: queued, running, waiting, waiting_for_ci, needs_you, done, failed, or cancelled."},
+				"source": map[string]any{"type": "string", "description": "Filter by job source (e.g. web, api, mcp, schedule, trigger, linear)."},
 				"limit":  map[string]any{"type": "integer", "description": "Maximum number of jobs to return (1-200, default 50).", "minimum": 1, "maximum": tickets.MaxTicketLimit},
 			},
 			"additionalProperties": false,
@@ -123,6 +128,9 @@ var mcpTools = []mcpTool{
 				"repo":       map[string]any{"type": "string", "description": "Connected repository (owner/name) for a custom job."},
 				"prompt":     map[string]any{"type": "string", "description": "Work instructions for a custom job."},
 				"preset":     map[string]any{"type": "string", "description": "Optional factory preset name for a custom job (defaults to the configured default preset)."},
+				"vars":       map[string]any{"type": "object", "description": "Optional preset input values for a custom job (string key-value map).", "additionalProperties": map[string]any{"type": "string"}},
+				"harness":    map[string]any{"type": "string", "description": "Optional agent harness override (agy, claude, codex, or pi)."},
+				"model":      map[string]any{"type": "string", "description": "Optional model override."},
 				"key":        map[string]any{"type": "string", "description": "Optional idempotency key (at most 200 bytes) for a custom job. Reusing the same key returns the existing job."},
 			},
 			"additionalProperties": false,
@@ -132,7 +140,7 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name:        "get_job",
-		Description: "Get a job's current state, pipeline steps, latest agent action, pull request link, and run summary.",
+		Description: "Get a job's current state, pipeline steps, gate status, parent/child job links, latest agent action, pull request link, merge gate verdict, and run summary.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -164,7 +172,7 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name:        "cancel_job",
-		Description: "Cancel an active (queued or running) job. Its pull request stays open.",
+		Description: "Cancel an active (queued, running, or waiting) job. Its pull request stays open.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -175,6 +183,64 @@ var mcpTools = []mcpTool{
 		},
 		Annotations: &mcpToolAnnotation{DestructiveHint: true},
 		scope:       tickets.ScopeRun,
+	},
+	{
+		Name:        "approve_job",
+		Description: "Approve a job waiting at a human approval gate so it resumes from the next step.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id":     map[string]any{"type": "string", "description": "Job ID waiting at a gate (e.g. t_...)."},
+				"reason": map[string]any{"type": "string", "description": "Optional approval note (trimmed and capped to 1024 bytes)."},
+			},
+			"required":             []string{"id"},
+			"additionalProperties": false,
+		},
+		Annotations: &mcpToolAnnotation{},
+		scope:       tickets.ScopeRun,
+	},
+	{
+		Name:        "deny_job",
+		Description: "Deny a job waiting at a human approval gate, cancelling the job.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id":     map[string]any{"type": "string", "description": "Job ID waiting at a gate (e.g. t_...)."},
+				"reason": map[string]any{"type": "string", "description": "Optional denial reason (trimmed and capped to 1024 bytes)."},
+			},
+			"required":             []string{"id"},
+			"additionalProperties": false,
+		},
+		Annotations: &mcpToolAnnotation{DestructiveHint: true},
+		scope:       tickets.ScopeRun,
+	},
+	{
+		Name:        "rerun_job",
+		Description: "Start a new attempt for an ended job.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"job_id": map[string]any{"type": "string", "description": "Job ID to rerun (e.g. t_...)."},
+			},
+			"required":             []string{"job_id"},
+			"additionalProperties": false,
+		},
+		Annotations: &mcpToolAnnotation{},
+		scope:       tickets.ScopeRun,
+	},
+	{
+		Name:        "get_stats",
+		Description: "Get throughput, pull request merge rate, cycle time, and spend metrics for recent days, optionally filtered by repository.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"days": map[string]any{"type": "integer", "description": "Number of days to include (1-90, e.g. 7, 14, or 30; default 14).", "minimum": 1, "maximum": maxStatsDays},
+				"repo": map[string]any{"type": "string", "description": "Optional repository filter in owner/name format."},
+			},
+			"additionalProperties": false,
+		},
+		Annotations: &mcpToolAnnotation{ReadOnlyHint: true},
+		scope:       tickets.ScopeRead,
 	},
 }
 
@@ -244,7 +310,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		responses := make([]jsonRPCResponse, 0, len(rawBatch))
 		for _, raw := range rawBatch {
-			if response, ok := s.dispatchMCPRaw(r.Context(), auth, raw); ok {
+			if response, ok := s.dispatchMCPRaw(r, auth, raw); ok {
 				responses = append(responses, response)
 			}
 		}
@@ -256,7 +322,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response, ok := s.dispatchMCPRaw(r.Context(), auth, trimmed)
+	response, ok := s.dispatchMCPRaw(r, auth, trimmed)
 	if !ok {
 		w.WriteHeader(http.StatusAccepted)
 		return
@@ -272,7 +338,7 @@ func jsonRPCErrorResponse(id *json.RawMessage, code int, message string) jsonRPC
 	}
 }
 
-func (s *Server) dispatchMCPRaw(ctx context.Context, auth tickets.TokenAuth, raw []byte) (jsonRPCResponse, bool) {
+func (s *Server) dispatchMCPRaw(r *http.Request, auth tickets.TokenAuth, raw []byte) (jsonRPCResponse, bool) {
 	var request jsonRPCRequest
 	if err := json.Unmarshal(raw, &request); err != nil {
 		return jsonRPCErrorResponse(nil, jsonRPCParseError, fmt.Sprintf("invalid JSON: %v", err)), true
@@ -284,10 +350,10 @@ func (s *Server) dispatchMCPRaw(ctx context.Context, auth tickets.TokenAuth, raw
 	if request.ID == nil {
 		return jsonRPCResponse{}, false
 	}
-	return s.dispatchMCPRequest(ctx, auth, request), true
+	return s.dispatchMCPRequest(r, auth, request), true
 }
 
-func (s *Server) dispatchMCPRequest(ctx context.Context, auth tickets.TokenAuth, request jsonRPCRequest) jsonRPCResponse {
+func (s *Server) dispatchMCPRequest(r *http.Request, auth tickets.TokenAuth, request jsonRPCRequest) jsonRPCResponse {
 	switch request.Method {
 	case "initialize":
 		var params struct {
@@ -319,13 +385,13 @@ func (s *Server) dispatchMCPRequest(ctx context.Context, auth tickets.TokenAuth,
 	case "tools/list":
 		return jsonRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: map[string]any{"tools": mcpTools}}
 	case "tools/call":
-		return s.handleMCPToolCall(ctx, auth, request)
+		return s.handleMCPToolCall(r, auth, request)
 	default:
 		return jsonRPCErrorResponse(request.ID, jsonRPCMethodNotFound, fmt.Sprintf("method %q not found", request.Method))
 	}
 }
 
-func (s *Server) handleMCPToolCall(ctx context.Context, auth tickets.TokenAuth, request jsonRPCRequest) jsonRPCResponse {
+func (s *Server) handleMCPToolCall(r *http.Request, auth tickets.TokenAuth, request jsonRPCRequest) jsonRPCResponse {
 	var params struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -350,6 +416,7 @@ func (s *Server) handleMCPToolCall(ctx context.Context, auth tickets.TokenAuth, 
 		args = []byte("{}")
 	}
 
+	ctx := r.Context()
 	var result any
 	var err error
 	switch tool.Name {
@@ -365,6 +432,14 @@ func (s *Server) handleMCPToolCall(ctx context.Context, auth tickets.TokenAuth, 
 		result, err = s.mcpGetJobOutput(ctx, args)
 	case "cancel_job":
 		result, err = s.mcpCancelJob(ctx, auth, args)
+	case "approve_job":
+		result, err = s.mcpApproveJob(r, auth, args)
+	case "deny_job":
+		result, err = s.mcpDenyJob(r, auth, args)
+	case "rerun_job":
+		result, err = s.mcpRerunJob(ctx, auth, args)
+	case "get_stats":
+		result, err = s.mcpGetStats(ctx, args)
 	default:
 		return jsonRPCErrorResponse(request.ID, jsonRPCInvalidParams, fmt.Sprintf("unknown tool %q", tool.Name))
 	}
@@ -407,21 +482,76 @@ func githubPRURL(repo string, number int) string {
 	return fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
 }
 
+type mcpMergeGate struct {
+	Decision string `json:"decision,omitempty"`
+	Risk     string `json:"risk,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+func mcpMergeGateForTicket(ticket tickets.Ticket) *mcpMergeGate {
+	if ticket.MergeGateDecision == "" && ticket.MergeGateRisk == "" && ticket.MergeGateReason == "" {
+		return nil
+	}
+	return &mcpMergeGate{
+		Decision: ticket.MergeGateDecision,
+		Risk:     ticket.MergeGateRisk,
+		Reason:   ticket.MergeGateReason,
+	}
+}
+
+// isWaitingForCI reports whether a pr_ready ticket is waiting on CI checks to
+// auto-merge rather than held for human review. A JSON-encoded ship.Watch with
+// an empty or absent hold means Machinist will merge once checks pass.
+func isWaitingForCI(ticket tickets.Ticket) bool {
+	if ticket.State != tickets.StatePRReady {
+		return false
+	}
+	raw := strings.TrimSpace(ticket.Shipping)
+	if raw == "" || raw[0] != '{' {
+		return false
+	}
+	var watch struct {
+		Hold string `json:"hold"`
+	}
+	if err := json.Unmarshal([]byte(raw), &watch); err != nil {
+		return false
+	}
+	return watch.Hold == ""
+}
+
+// mcpJobState maps a ticket to its MCP job state, distinguishing pr_ready jobs
+// waiting on CI auto-merge ("waiting_for_ci") and held/unshipped PRs
+// ("needs_you") from merged/finished jobs ("done").
+func mcpJobState(ticket tickets.Ticket, runs []tickets.Run) string {
+	if ticket.State == tickets.StatePRReady {
+		if isWaitingForCI(ticket) {
+			return mcpJobWaitingForCI
+		}
+		return mcpJobNeedsYou
+	}
+	return jobState(ticket, runs)
+}
+
 type mcpJobSummary struct {
-	ID          string    `json:"id"`
-	Title       string    `json:"title"`
-	Repo        string    `json:"repo"`
-	Preset      string    `json:"preset"`
-	Source      string    `json:"source"`
-	SourceURL   string    `json:"source_url,omitempty"`
-	State       string    `json:"state"`
-	CurrentStep string    `json:"current_step,omitempty"`
-	PRNumber    int       `json:"pr_number,omitempty"`
-	PRState     string    `json:"pr_state,omitempty"`
-	PRURL       string    `json:"pr_url,omitempty"`
-	CreatedBy   string    `json:"created_by"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID          string        `json:"id"`
+	Title       string        `json:"title"`
+	Repo        string        `json:"repo"`
+	Preset      string        `json:"preset"`
+	Harness     string        `json:"harness,omitempty"`
+	Model       string        `json:"model,omitempty"`
+	Source      string        `json:"source"`
+	SourceURL   string        `json:"source_url,omitempty"`
+	State       string        `json:"state"`
+	Gate        *tickets.Gate `json:"gate,omitempty"`
+	ParentID    string        `json:"parent_id,omitempty"`
+	CurrentStep string        `json:"current_step,omitempty"`
+	PRNumber    int           `json:"pr_number,omitempty"`
+	PRState     string        `json:"pr_state,omitempty"`
+	PRURL       string        `json:"pr_url,omitempty"`
+	MergeGate   *mcpMergeGate `json:"merge_gate,omitempty"`
+	CreatedBy   string        `json:"created_by"`
+	CreatedAt   time.Time     `json:"created_at"`
+	UpdatedAt   time.Time     `json:"updated_at"`
 }
 
 type mcpJobStep struct {
@@ -432,27 +562,34 @@ type mcpJobStep struct {
 }
 
 type mcpJobDetail struct {
-	ID            string       `json:"id"`
-	Title         string       `json:"title"`
-	Repo          string       `json:"repo"`
-	Preset        string       `json:"preset"`
-	Source        string       `json:"source"`
-	SourceURL     string       `json:"source_url,omitempty"`
-	State         string       `json:"state"`
-	CurrentStep   string       `json:"current_step,omitempty"`
-	LatestAction  string       `json:"latest_action,omitempty"`
-	Steps         []mcpJobStep `json:"steps"`
-	PRNumber      int          `json:"pr_number,omitempty"`
-	PRState       string       `json:"pr_state,omitempty"`
-	PRURL         string       `json:"pr_url,omitempty"`
-	LatestRunID   string       `json:"latest_run_id,omitempty"`
-	Summary       string       `json:"summary,omitempty"`
-	LatestMessage string       `json:"latest_message,omitempty"`
-	Tokens        int64        `json:"tokens"`
-	CostUSD       *float64     `json:"cost_usd"`
-	CreatedBy     string       `json:"created_by"`
-	CreatedAt     time.Time    `json:"created_at"`
-	UpdatedAt     time.Time    `json:"updated_at"`
+	ID            string            `json:"id"`
+	Title         string            `json:"title"`
+	Repo          string            `json:"repo"`
+	Preset        string            `json:"preset"`
+	Harness       string            `json:"harness,omitempty"`
+	Model         string            `json:"model,omitempty"`
+	Vars          map[string]string `json:"vars,omitempty"`
+	Source        string            `json:"source"`
+	SourceURL     string            `json:"source_url,omitempty"`
+	State         string            `json:"state"`
+	Gate          *tickets.Gate     `json:"gate,omitempty"`
+	ParentID      string            `json:"parent_id,omitempty"`
+	Children      []childJobView    `json:"children,omitempty"`
+	CurrentStep   string            `json:"current_step,omitempty"`
+	LatestAction  string            `json:"latest_action,omitempty"`
+	Steps         []mcpJobStep      `json:"steps"`
+	PRNumber      int               `json:"pr_number,omitempty"`
+	PRState       string            `json:"pr_state,omitempty"`
+	PRURL         string            `json:"pr_url,omitempty"`
+	MergeGate     *mcpMergeGate     `json:"merge_gate,omitempty"`
+	LatestRunID   string            `json:"latest_run_id,omitempty"`
+	Summary       string            `json:"summary,omitempty"`
+	LatestMessage string            `json:"latest_message,omitempty"`
+	Tokens        int64             `json:"tokens"`
+	CostUSD       *float64          `json:"cost_usd"`
+	CreatedBy     string            `json:"created_by"`
+	CreatedAt     time.Time         `json:"created_at"`
+	UpdatedAt     time.Time         `json:"updated_at"`
 }
 
 type mcpRunJobResult struct {
@@ -522,27 +659,64 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 		Source: strings.TrimSpace(args.Source),
 		Limit:  limit,
 	}
+	var prReadySubstate string
 	if state := strings.TrimSpace(args.State); state != "" {
 		switch state {
-		case JobQueued, JobRunning, JobFailed, JobCancelled, tickets.StateWorking, tickets.StatePRReady:
+		case JobQueued, JobRunning, JobWaiting, JobDone, JobFailed, JobCancelled, tickets.StateWorking, tickets.StatePRReady:
 			filter.States = []string{state}
-		case JobDone:
-			filter.States = []string{tickets.StateDone, tickets.StatePRReady}
+		case mcpJobWaitingForCI, mcpJobNeedsYou:
+			filter.States = []string{tickets.StatePRReady}
+			prReadySubstate = state
 		default:
-			return nil, fmt.Errorf("unknown state %q; must be queued, running, done, failed, or cancelled", state)
+			return nil, fmt.Errorf("unknown state %q; must be queued, running, waiting, waiting_for_ci, needs_you, done, failed, or cancelled", state)
 		}
 	}
-	page, err := s.store.ListTicketsPage(ctx, filter)
-	if err != nil {
-		return nil, err
+
+	var matched []tickets.Ticket
+	var total int
+	var hasMore bool
+	if prReadySubstate != "" {
+		wantCI := prReadySubstate == mcpJobWaitingForCI
+		scanFilter := filter
+		scanFilter.Limit = tickets.MaxTicketLimit
+		scanFilter.Offset = 0
+		for {
+			page, err := s.store.ListTicketsPage(ctx, scanFilter)
+			if err != nil {
+				return nil, err
+			}
+			for _, ticket := range page.Tickets {
+				if isWaitingForCI(ticket) != wantCI {
+					continue
+				}
+				total++
+				if len(matched) < limit {
+					matched = append(matched, ticket)
+				}
+			}
+			if !page.HasMore || len(page.Tickets) == 0 {
+				break
+			}
+			scanFilter.Offset += len(page.Tickets)
+		}
+		hasMore = total > len(matched)
+	} else {
+		page, err := s.store.ListTicketsPage(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		matched = page.Tickets
+		total = page.Total
+		hasMore = page.HasMore
 	}
-	jobs := make([]mcpJobSummary, 0, len(page.Tickets))
-	for _, ticket := range page.Tickets {
+
+	jobs := make([]mcpJobSummary, 0, len(matched))
+	for _, ticket := range matched {
 		runs, err := s.store.Runs(ctx, ticket.ID)
 		if err != nil {
 			return nil, err
 		}
-		state := jobState(ticket, runs)
+		state := mcpJobState(ticket, runs)
 		var currentStep string
 		if state == JobRunning {
 			if currentStep, err = s.store.CurrentStep(ctx, ticket.ID); err != nil {
@@ -554,13 +728,18 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 			Title:       ticket.Title,
 			Repo:        ticket.Repo,
 			Preset:      ticket.Agent,
+			Harness:     ticket.Harness,
+			Model:       ticket.Model,
 			Source:      ticket.Origin,
 			SourceURL:   ticket.SourceURL,
 			State:       state,
+			Gate:        ticket.Gate,
+			ParentID:    ticket.ParentTicketID,
 			CurrentStep: currentStep,
 			PRNumber:    ticket.PRNumber,
 			PRState:     ticket.PRState,
 			PRURL:       githubPRURL(ticket.Repo, ticket.PRNumber),
+			MergeGate:   mcpMergeGateForTicket(ticket),
 			CreatedBy:   ticket.CreatedBy,
 			CreatedAt:   ticket.CreatedAt,
 			UpdatedAt:   ticket.UpdatedAt,
@@ -568,8 +747,8 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 	}
 	return map[string]any{
 		"jobs":     jobs,
-		"total":    page.Total,
-		"has_more": page.HasMore,
+		"total":    total,
+		"has_more": hasMore,
 	}, nil
 }
 
@@ -601,7 +780,7 @@ func (s *Server) mcpListAutomations(ctx context.Context, raw []byte) (any, error
 			}
 			item.LastJob = &mcpAutomationJob{
 				ID:        status.LastTicket.ID,
-				State:     jobState(status.LastTicket.Ticket, runs),
+				State:     mcpJobState(status.LastTicket.Ticket, runs),
 				PRNumber:  status.LastTicket.PRNumber,
 				PRState:   status.LastTicket.PRState,
 				PRURL:     githubPRURL(status.LastTicket.Repo, status.LastTicket.PRNumber),
@@ -625,11 +804,14 @@ func newMCPKey() (string, error) {
 
 func (s *Server) mcpRunJob(ctx context.Context, auth tickets.TokenAuth, raw []byte) (any, error) {
 	var args struct {
-		Automation string `json:"automation"`
-		Repo       string `json:"repo"`
-		Prompt     string `json:"prompt"`
-		Preset     string `json:"preset"`
-		Key        string `json:"key"`
+		Automation string            `json:"automation"`
+		Repo       string            `json:"repo"`
+		Prompt     string            `json:"prompt"`
+		Preset     string            `json:"preset"`
+		Vars       map[string]string `json:"vars"`
+		Harness    string            `json:"harness"`
+		Model      string            `json:"model"`
+		Key        string            `json:"key"`
 	}
 	if err := decodeMCPArgs(raw, &args); err != nil {
 		return nil, err
@@ -638,16 +820,30 @@ func (s *Server) mcpRunJob(ctx context.Context, auth tickets.TokenAuth, raw []by
 	repo := strings.TrimSpace(args.Repo)
 	prompt := strings.TrimSpace(args.Prompt)
 	preset := strings.TrimSpace(args.Preset)
+	harnessName := strings.TrimSpace(args.Harness)
+	model := strings.TrimSpace(args.Model)
 	key := strings.TrimSpace(args.Key)
 
 	var ticket tickets.Ticket
 	var created bool
 	var err error
 	if automation != "" {
-		if repo != "" || prompt != "" || preset != "" || key != "" {
+		if repo != "" || prompt != "" || preset != "" || key != "" || len(args.Vars) > 0 {
 			return nil, errors.New("specify either automation, or repo and prompt, not both")
 		}
-		ticket, created, err = s.schedule.RunNow(ctx, automation, auth.Name, sources.RunOverrides{})
+		var overrides sources.RunOverrides
+		if harnessName != "" {
+			if err := factory.ValidateHarnessOverride(harnessName); err != nil {
+				return nil, err
+			}
+			overrides.Harness = harnessName
+			overrides.OverrideHarness = true
+		}
+		if model != "" {
+			overrides.Model = model
+			overrides.OverrideModel = true
+		}
+		ticket, created, err = s.schedule.RunNow(ctx, automation, auth.Name, overrides)
 		if errors.Is(err, tickets.ErrNotFound) {
 			return nil, fmt.Errorf("automation %q not found", automation)
 		}
@@ -658,17 +854,25 @@ func (s *Server) mcpRunJob(ctx context.Context, auth tickets.TokenAuth, raw []by
 		if repo == "" || prompt == "" {
 			return nil, errors.New("provide either automation, or both repo and prompt")
 		}
+		if _, hasRepo := args.Vars["repo"]; hasRepo {
+			return nil, errors.New("vars must not include reserved key \"repo\"; pass repo as a top-level argument")
+		}
 		if key == "" {
 			if key, err = newMCPKey(); err != nil {
 				return nil, err
 			}
 		}
+		vars := make(map[string]string, len(args.Vars)+1)
+		maps.Copy(vars, args.Vars)
+		vars["repo"] = repo
 		ticket, created, err = s.intake.Run(ctx, sources.RunRequest{
-			Key:    key,
-			Preset: preset,
-			Vars:   map[string]string{"repo": repo},
-			Prompt: prompt,
-			Origin: tickets.OriginMCP,
+			Key:     key,
+			Preset:  preset,
+			Vars:    vars,
+			Prompt:  prompt,
+			Harness: harnessName,
+			Model:   model,
+			Origin:  tickets.OriginMCP,
 		}, auth.Name)
 		if err != nil {
 			return nil, err
@@ -730,6 +934,107 @@ func (s *Server) mcpCancelJob(ctx context.Context, auth tickets.TokenAuth, raw [
 	return s.mcpJobDetail(ctx, ticket)
 }
 
+func (s *Server) mcpApproveJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
+	var args struct {
+		ID     string `json:"id"`
+		Reason string `json:"reason"`
+	}
+	if err := decodeMCPArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.ID)
+	if id == "" {
+		return nil, errors.New("id is required")
+	}
+	reason := normalizeGateReason(args.Reason)
+	ctx := r.Context()
+	ticket, err := s.approveGate(ctx, id, auth.Name, reason)
+	if errors.Is(err, tickets.ErrNotFound) {
+		return nil, fmt.Errorf("job %q not found", id)
+	}
+	if errors.Is(err, tickets.ErrNotWaiting) {
+		return nil, fmt.Errorf("job %q is not waiting at a gate", id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.audit(r, "gate.approved", auth.ID, auth.Name, ticket.ID, "succeeded")
+	return s.mcpJobDetail(ctx, ticket)
+}
+
+func (s *Server) mcpDenyJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
+	var args struct {
+		ID     string `json:"id"`
+		Reason string `json:"reason"`
+	}
+	if err := decodeMCPArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.ID)
+	if id == "" {
+		return nil, errors.New("id is required")
+	}
+	reason := normalizeGateReason(args.Reason)
+	ctx := r.Context()
+	ticket, err := s.denyGate(ctx, id, auth.Name, reason)
+	if errors.Is(err, tickets.ErrNotFound) {
+		return nil, fmt.Errorf("job %q not found", id)
+	}
+	if errors.Is(err, tickets.ErrNotWaiting) {
+		return nil, fmt.Errorf("job %q is not waiting at a gate", id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.audit(r, "gate.denied", auth.ID, auth.Name, ticket.ID, "succeeded")
+	return s.mcpJobDetail(ctx, ticket)
+}
+
+func (s *Server) mcpRerunJob(ctx context.Context, auth tickets.TokenAuth, raw []byte) (any, error) {
+	var args struct {
+		JobID string `json:"job_id"`
+	}
+	if err := decodeMCPArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.JobID)
+	if id == "" {
+		return nil, errors.New("job_id is required")
+	}
+	ticket, err := s.store.Rerun(ctx, id, auth.Name)
+	if errors.Is(err, tickets.ErrNotFound) {
+		return nil, fmt.Errorf("job %q not found", id)
+	}
+	if errors.Is(err, tickets.ErrStillWorking) {
+		return nil, fmt.Errorf("job %q is still working", id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if s.engine != nil {
+		s.engine.UnpinBefore(ticket.ID, ticket.UpdatedAt)
+	}
+	return s.mcpJobDetail(ctx, ticket)
+}
+
+func (s *Server) mcpGetStats(ctx context.Context, raw []byte) (any, error) {
+	var args struct {
+		Days *int   `json:"days"`
+		Repo string `json:"repo"`
+	}
+	if err := decodeMCPArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	days := usageDays
+	if args.Days != nil {
+		if *args.Days < 1 || *args.Days > maxStatsDays {
+			return nil, fmt.Errorf("days must be between 1 and %d", maxStatsDays)
+		}
+		days = *args.Days
+	}
+	return s.store.Stats(ctx, days, strings.TrimSpace(args.Repo))
+}
+
 func (s *Server) mcpJobDetail(ctx context.Context, ticket tickets.Ticket) (mcpJobDetail, error) {
 	runs, err := s.store.Runs(ctx, ticket.ID)
 	if err != nil {
@@ -739,18 +1044,29 @@ func (s *Server) mcpJobDetail(ctx context.Context, ticket tickets.Ticket) (mcpJo
 	if err != nil {
 		return mcpJobDetail{}, err
 	}
-	state := jobState(ticket, runs)
+	children, err := s.childJobViews(ctx, ticket.ID, mcpJobState)
+	if err != nil {
+		return mcpJobDetail{}, err
+	}
+	state := mcpJobState(ticket, runs)
 	detail := mcpJobDetail{
 		ID:            ticket.ID,
 		Title:         ticket.Title,
 		Repo:          ticket.Repo,
 		Preset:        ticket.Agent,
+		Harness:       ticket.Harness,
+		Model:         ticket.Model,
+		Vars:          maps.Clone(ticket.Vars),
 		Source:        ticket.Origin,
 		SourceURL:     ticket.SourceURL,
 		State:         state,
+		Gate:          ticket.Gate,
+		ParentID:      ticket.ParentTicketID,
+		Children:      children,
 		PRNumber:      ticket.PRNumber,
 		PRState:       ticket.PRState,
 		PRURL:         githubPRURL(ticket.Repo, ticket.PRNumber),
+		MergeGate:     mcpMergeGateForTicket(ticket),
 		LatestMessage: latestMessage,
 		CreatedBy:     ticket.CreatedBy,
 		CreatedAt:     ticket.CreatedAt,
@@ -903,7 +1219,7 @@ func (s *Server) mcpGetJobOutput(ctx context.Context, raw []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := jobState(ticket, runs)
+	state := mcpJobState(ticket, runs)
 	if len(runs) == 0 {
 		return mcpJobOutput{JobID: ticket.ID, State: state, Cursor: args.After}, nil
 	}

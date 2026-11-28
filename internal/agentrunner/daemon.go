@@ -98,7 +98,13 @@ func (d *Daemon) serveSlot(ctx context.Context) {
 	wait := d.pollInterval
 	for ctx.Err() == nil {
 		var request runner.RunRequest
-		poll := protocol.PollRequest{Harnesses: append(d.config.Harnesses(), d.installed...), Probed: d.installed != nil, Kind: d.config.Kind(), Slots: d.config.Slots}
+		poll := protocol.PollRequest{
+			Harnesses: append(d.config.Harnesses(), d.installed...),
+			Labels:    d.config.Labels,
+			Probed:    d.installed != nil,
+			Kind:      d.config.Kind(),
+			Slots:     d.config.Slots,
+		}
 		err := d.client.Post(ctx, "/api/v1/runners/poll", poll, &request)
 		if rejectedToken(err) {
 			if ctx.Err() == nil && !d.rejected.Swap(true) {
@@ -200,7 +206,19 @@ func (d *Daemon) report(ctx context.Context, runID string, result runner.RunResu
 	if err := d.retry(ctx, func(call context.Context) error { return d.flushRunEvents(call, runID) }); err != nil {
 		fmt.Fprintf(d.log, "machinist: send events for run %s: %v\n", runID, err)
 	}
-	completion := protocol.Completion{State: string(result.State), Report: result.Report, Error: result.Error, Stages: result.Stages, Patch: result.Patch, Ship: result.Ship}
+	completion := protocol.Completion{
+		State:       string(result.State),
+		Report:      result.Report,
+		Error:       result.Error,
+		Stages:      result.Stages,
+		Patch:       result.Patch,
+		Ship:        result.Ship,
+		FailedStep:  result.FailedStep,
+		GateStep:    result.GateStep,
+		GateDetails: result.GateDetails,
+		Checkpoint:  result.Checkpoint,
+		Triggers:    result.Triggers,
+	}
 	completion.Tokens, completion.Cost = protocol.Totals(result.Stages)
 	if err := d.retry(ctx, func(call context.Context) error {
 		return d.client.Post(call, "/api/v1/runs/"+runID+"/complete", completion, nil)

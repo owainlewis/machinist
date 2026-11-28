@@ -1,22 +1,35 @@
 package controlplane
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"mime"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/protocol"
+	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/sources"
 	"github.com/owainlewis/machinist/internal/tickets"
 	"github.com/owainlewis/machinist/internal/triggers"
 )
+
+const maxGateReasonBytes = 1024
+
+var errGateUnresumable = errors.New("gate cannot be resumed")
 
 func (s *Server) writeTicket(w http.ResponseWriter, _ *http.Request, status int, ticket tickets.Ticket) {
 	writeJSON(w, status, ticket)
@@ -24,11 +37,11 @@ func (s *Server) writeTicket(w http.ResponseWriter, _ *http.Request, status int,
 
 func writeTicketError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, sources.ErrInvalidRequest):
+	case errors.Is(err, sources.ErrInvalidRequest), errors.Is(err, tickets.ErrNoCheckpoint), errors.Is(err, tickets.ErrInvalidResumeStep):
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
-	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking):
+	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
 		writeError(w, http.StatusConflict, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -147,21 +160,86 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		writeTicketError(w, err)
 		return
 	}
+	children, err := s.childJobViews(r.Context(), id, mcpJobState)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
 	loaded := s.factoryForTicket(ticket)
 	detail := map[string]any{"ticket": ticket, "entries": entries, "runs": runs, "figures": figures, "steps": presetStepsFrom(loaded, ticket.Agent, ticket.Harness, ticket.Model)}
+	if ticket.ParentTicketID != "" {
+		detail["parent_id"] = ticket.ParentTicketID
+	}
+	if len(children) > 0 {
+		detail["children"] = children
+	}
+	if runsOn := effectiveRunsOnFrom(loaded, ticket); len(runsOn) > 0 {
+		detail["runs_on"] = runsOn
+	}
 	if len(runs) > 0 && runs[len(runs)-1].Status == tickets.RunQueued {
 		runners, _, err := s.store.Fleet(r.Context())
 		if err != nil {
 			writeTicketError(w, err)
 			return
 		}
-		// waiting_for names the harnesses no online runner has, which keep
-		// the queued run from starting.
-		if missing := waitingForFrom(loaded, s.onlineRunners(runners), ticket.Agent, ticket.Harness, ticket.Model); len(missing) > 0 {
-			detail["waiting_for"] = missing
+		// waiting_for names the harnesses and waiting_for_labels names the
+		// runs_on labels no online runner has, which keep the queued run from
+		// starting.
+		missingH, missingL := waitingForFrom(loaded, s.onlineRunners(runners), ticket.Agent, ticket.Harness, ticket.Model, ticket.RunsOn)
+		if len(missingH) > 0 {
+			detail["waiting_for"] = missingH
+		}
+		if len(missingL) > 0 {
+			detail["waiting_for_labels"] = missingL
 		}
 	}
 	writeJSON(w, http.StatusOK, detail)
+}
+
+// childJobView is one direct child job triggered by a parent job.
+type childJobView struct {
+	ID     string `json:"id"`
+	Preset string `json:"preset"`
+	State  string `json:"state"`
+	Title  string `json:"title"`
+}
+
+func (s *Server) childJobViews(ctx context.Context, parentID string, stateOf func(tickets.Ticket, []tickets.Run) string) ([]childJobView, error) {
+	children, err := s.store.ChildTickets(ctx, parentID)
+	if err != nil {
+		return nil, err
+	}
+	if len(children) == 0 {
+		return nil, nil
+	}
+	views := make([]childJobView, 0, len(children))
+	for _, child := range children {
+		runs, err := s.store.Runs(ctx, child.ID)
+		if err != nil {
+			return nil, err
+		}
+		views = append(views, childJobView{
+			ID:     child.ID,
+			Preset: child.Agent,
+			State:  stateOf(child, runs),
+			Title:  child.Title,
+		})
+	}
+	return views, nil
+}
+
+func effectiveRunsOnFrom(loaded *factory.Factory, ticket tickets.Ticket) []string {
+	if len(ticket.RunsOn) > 0 {
+		return ticket.RunsOn
+	}
+	if loaded == nil {
+		return nil
+	}
+	preset, ok := loaded.Preset(ticket.Agent)
+	if !ok {
+		return nil
+	}
+	return engine.EffectiveRunsOn(preset, ticket.RunsOn)
 }
 
 // factoryForTicket returns the factory that governs ticket: its pinned
@@ -195,10 +273,81 @@ func presetStepsFrom(loaded *factory.Factory, name, harnessName, model string) [
 	return stepViews(loaded, preset.WithOverride(harnessName, model))
 }
 
-func (s *Server) rerunTicket(w http.ResponseWriter, r *http.Request, tokenName string) {
-	ticket, err := s.store.Rerun(r.Context(), r.PathValue("id"), tokenName)
+func presetStepIndex(preset factory.Preset, name string) int {
+	for index, step := range preset.Steps {
+		if step.Name == name {
+			return index
+		}
+	}
+	return -1
+}
+
+func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id, tokenName string) (tickets.Ticket, bool) {
+	var request struct {
+		FromStep string `json:"from_step"`
+	}
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+		err := json.NewDecoder(r.Body).Decode(&request)
+		if err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+			return tickets.Ticket{}, false
+		}
+	}
+	fromStep := strings.TrimSpace(request.FromStep)
+	if fromStep == "" {
+		ticket, err := s.store.Rerun(r.Context(), id, tokenName)
+		if err != nil {
+			writeTicketError(w, err)
+			return tickets.Ticket{}, false
+		}
+		return ticket, true
+	}
+	existing, err := s.store.Ticket(r.Context(), id)
 	if err != nil {
 		writeTicketError(w, err)
+		return tickets.Ticket{}, false
+	}
+	if existing.State == tickets.StateWorking || existing.State == tickets.StateWaiting {
+		writeTicketError(w, tickets.ErrStillWorking)
+		return tickets.Ticket{}, false
+	}
+	if loaded := s.factoryForTicket(existing); loaded != nil {
+		if preset, ok := loaded.Preset(existing.Agent); ok {
+			resumeIdx := presetStepIndex(preset, fromStep)
+			if resumeIdx < 0 {
+				writeError(w, http.StatusBadRequest, fmt.Errorf("step %q is not in preset %q", fromStep, existing.Agent))
+				return tickets.Ticket{}, false
+			}
+			checkoutIdx := presetStepIndex(preset, "checkout")
+			if resumeIdx == 0 || (checkoutIdx >= 0 && resumeIdx <= checkoutIdx) {
+				writeError(w, http.StatusBadRequest, fmt.Errorf("cannot resume from step %q; use a full rerun instead", fromStep))
+				return tickets.Ticket{}, false
+			}
+			_, cp, err := s.store.LatestCheckpoint(r.Context(), id)
+			if err != nil {
+				writeTicketError(w, err)
+				return tickets.Ticket{}, false
+			}
+			if cp.FailedStep != "" {
+				if failedIdx := presetStepIndex(preset, cp.FailedStep); failedIdx >= 0 && resumeIdx > failedIdx {
+					writeError(w, http.StatusBadRequest, fmt.Errorf("cannot resume from step %q after failed step %q", fromStep, cp.FailedStep))
+					return tickets.Ticket{}, false
+				}
+			}
+		}
+	}
+	ticket, err := s.store.RerunFromStep(r.Context(), id, tokenName, fromStep)
+	if err != nil {
+		writeTicketError(w, err)
+		return tickets.Ticket{}, false
+	}
+	return ticket, true
+}
+
+func (s *Server) rerunTicket(w http.ResponseWriter, r *http.Request, tokenName string) {
+	ticket, ok := s.rerunTicketWithBody(w, r, r.PathValue("id"), tokenName)
+	if !ok {
 		return
 	}
 	if s.engine != nil {
@@ -221,6 +370,144 @@ func (s *Server) cancelTicket(w http.ResponseWriter, r *http.Request, tokenName 
 	actorID, actorName := s.actorInfo(r, tokenName)
 	s.audit(r, "job.cancelled", actorID, actorName, ticket.ID, "succeeded")
 	s.writeTicket(w, r, http.StatusOK, ticket)
+}
+
+func normalizeGateReason(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if !utf8.ValidString(reason) {
+		reason = strings.TrimSpace(strings.ToValidUTF8(reason, ""))
+	}
+	reason = strings.ReplaceAll(reason, "\x00", "")
+	return strings.TrimSpace(truncateUTF8(reason, maxGateReasonBytes))
+}
+
+func decodeGateReason(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if r.Body == nil {
+		return "", true
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		return "", false
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return "", true
+	}
+	if !hasBearerHeader(r) {
+		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || mediaType != "application/json" {
+			writeError(w, http.StatusUnsupportedMediaType, errors.New("Content-Type must be application/json"))
+			return "", false
+		}
+	}
+	var request struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		return "", false
+	}
+	return normalizeGateReason(request.Reason), true
+}
+
+func (s *Server) approveGate(ctx context.Context, id, by, reason string) (tickets.Ticket, error) {
+	existing, err := s.store.Ticket(ctx, id)
+	if err != nil {
+		return tickets.Ticket{}, err
+	}
+	if existing.State != tickets.StateWaiting {
+		return tickets.Ticket{}, tickets.ErrNotWaiting
+	}
+	gateStep := ""
+	if existing.Gate != nil {
+		gateStep = existing.Gate.Step
+	}
+	if gateStep == "" {
+		return tickets.Ticket{}, fmt.Errorf("%w: ticket %q has no active gate step", errGateUnresumable, existing.ID)
+	}
+	loaded := s.state().factory
+	if loaded == nil {
+		return tickets.Ticket{}, fmt.Errorf("%w: preset %q is no longer in the factory; cancel this job instead", errGateUnresumable, existing.Agent)
+	}
+	preset, ok := loaded.Preset(existing.Agent)
+	if !ok {
+		return tickets.Ticket{}, fmt.Errorf("%w: preset %q is no longer in the factory; cancel this job instead", errGateUnresumable, existing.Agent)
+	}
+	gateIdx := presetStepIndex(preset, gateStep)
+	if gateIdx < 0 {
+		return tickets.Ticket{}, fmt.Errorf("%w: gate step %q is no longer in preset %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+	}
+	if preset.Steps[gateIdx].Gate == nil {
+		return tickets.Ticket{}, fmt.Errorf("%w: step %q in preset %q is no longer a gate; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+	}
+	if gateIdx+1 >= len(preset.Steps) {
+		return tickets.Ticket{}, fmt.Errorf("%w: gate step %q has no following step in preset %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+	}
+	nextStep := preset.Steps[gateIdx+1].Name
+	ticket, err := s.store.ApproveGate(ctx, id, by, reason, nextStep)
+	if err != nil {
+		return tickets.Ticket{}, err
+	}
+	if s.engine != nil {
+		s.engine.UnpinBefore(ticket.ID, ticket.UpdatedAt)
+	}
+	return ticket, nil
+}
+
+func (s *Server) denyGate(ctx context.Context, id, by, reason string) (tickets.Ticket, error) {
+	ticket, err := s.store.DenyGate(ctx, id, by, reason)
+	if err != nil {
+		return tickets.Ticket{}, err
+	}
+	if s.engine != nil {
+		s.engine.UnpinThrough(ticket.ID, ticket.UpdatedAt)
+	}
+	return ticket, nil
+}
+
+func (s *Server) approveTicket(w http.ResponseWriter, r *http.Request, tokenName string) {
+	reason, ok := decodeGateReason(w, r)
+	if !ok {
+		return
+	}
+	ticket, err := s.approveGate(r.Context(), r.PathValue("id"), tokenName, reason)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	actorID, actorName := s.actorInfo(r, tokenName)
+	s.audit(r, "gate.approved", actorID, actorName, ticket.ID, "succeeded")
+	s.writeTicket(w, r, http.StatusOK, ticket)
+}
+
+func (s *Server) denyTicket(w http.ResponseWriter, r *http.Request, tokenName string) {
+	reason, ok := decodeGateReason(w, r)
+	if !ok {
+		return
+	}
+	ticket, err := s.denyGate(r.Context(), r.PathValue("id"), tokenName, reason)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	actorID, actorName := s.actorInfo(r, tokenName)
+	s.audit(r, "gate.denied", actorID, actorName, ticket.ID, "succeeded")
+	s.writeTicket(w, r, http.StatusOK, ticket)
+}
+
+func (s *Server) deleteTicket(w http.ResponseWriter, r *http.Request, tokenName string) {
+	id := r.PathValue("id")
+	if err := s.store.DeleteTicket(r.Context(), id); err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if s.engine != nil {
+		s.engine.Unpin(id)
+	}
+	actorID, actorName := s.actorInfo(r, tokenName)
+	s.audit(r, "job.deleted", actorID, actorName, id, "succeeded")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) runEvents(w http.ResponseWriter, r *http.Request, _ string) {
@@ -354,14 +641,16 @@ func (s *Server) listAutomations(w http.ResponseWriter, r *http.Request, _ strin
 }
 
 type automationRequest struct {
-	Name     string `json:"name"`
-	Repo     string `json:"repo"`
-	Preset   string `json:"preset"`
-	Prompt   string `json:"prompt"`
-	Schedule string `json:"schedule"`
-	Timezone string `json:"timezone"`
-	Harness  string `json:"harness"`
-	Model    string `json:"model"`
+	Name     string            `json:"name"`
+	Repo     string            `json:"repo"`
+	Preset   string            `json:"preset"`
+	Prompt   string            `json:"prompt"`
+	Schedule string            `json:"schedule"`
+	Timezone string            `json:"timezone"`
+	Harness  string            `json:"harness"`
+	Model    string            `json:"model"`
+	RunsOn   []string          `json:"runs_on,omitempty"`
+	Vars     map[string]string `json:"vars,omitempty"`
 }
 
 func (s *Server) resolveConnectedRepo(r *http.Request, repo string) (string, error) {
@@ -398,8 +687,16 @@ func (s *Server) validateAutomationInput(r *http.Request, name string, req autom
 	if loaded == nil {
 		return tickets.Automation{}, http.StatusBadRequest, fmt.Errorf("preset %q does not exist", preset)
 	}
-	if _, ok := loaded.Preset(preset); !ok {
+	loadedPreset, ok := loaded.Preset(preset)
+	if !ok {
 		return tickets.Automation{}, http.StatusBadRequest, fmt.Errorf("preset %q does not exist", preset)
+	}
+	if _, err := loadedPreset.ResolveVars(req.Vars); err != nil {
+		return tickets.Automation{}, http.StatusBadRequest, err
+	}
+	var vars map[string]string
+	if len(req.Vars) > 0 {
+		vars = maps.Clone(req.Vars)
 	}
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
@@ -410,6 +707,10 @@ func (s *Server) validateAutomationInput(r *http.Request, name string, req autom
 		return tickets.Automation{}, http.StatusBadRequest, err
 	}
 	model := strings.TrimSpace(req.Model)
+	runsOn, err := config.NormalizeLabels(req.RunsOn)
+	if err != nil {
+		return tickets.Automation{}, http.StatusBadRequest, fmt.Errorf("runs_on: %w", err)
+	}
 	schedule := strings.TrimSpace(req.Schedule)
 	timezone := strings.TrimSpace(req.Timezone)
 	if schedule != "" {
@@ -431,6 +732,8 @@ func (s *Server) validateAutomationInput(r *http.Request, name string, req autom
 		Timezone: timezone,
 		Harness:  harnessName,
 		Model:    model,
+		RunsOn:   runsOn,
+		Vars:     vars,
 	}, http.StatusOK, nil
 }
 
@@ -510,11 +813,13 @@ func (s *Server) deleteAutomation(w http.ResponseWriter, r *http.Request, tokenN
 
 func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, tokenName string) {
 	var request struct {
-		Prompt  *string `json:"prompt"`
-		Repo    *string `json:"repo"`
-		Preset  *string `json:"preset"`
-		Harness *string `json:"harness"`
-		Model   *string `json:"model"`
+		Prompt  *string            `json:"prompt"`
+		Repo    *string            `json:"repo"`
+		Preset  *string            `json:"preset"`
+		Harness *string            `json:"harness"`
+		Model   *string            `json:"model"`
+		RunsOn  *[]string          `json:"runs_on"`
+		Vars    *map[string]string `json:"vars"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -575,6 +880,19 @@ func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, tokenName
 		overrides.Model = strings.TrimSpace(*request.Model)
 		overrides.OverrideModel = true
 	}
+	if request.RunsOn != nil {
+		runsOn, err := config.NormalizeLabels(*request.RunsOn)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("runs_on: %w", err))
+			return
+		}
+		overrides.RunsOn = runsOn
+		overrides.OverrideRunsOn = true
+	}
+	if request.Vars != nil {
+		overrides.Vars = maps.Clone(*request.Vars)
+		overrides.OverrideVars = true
+	}
 	ticket, created, err := s.schedule.RunNow(r.Context(), r.PathValue("name"), tokenName, overrides)
 	if err != nil {
 		writeTicketError(w, err)
@@ -592,13 +910,16 @@ func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, tokenName
 // presetView is what the New job form and Settings show of a preset: its name,
 // what it does, any inheritance or model overrides, and its steps in order.
 type presetView struct {
-	Name          string           `json:"name"`
-	Description   string           `json:"description"`
-	Extends       string           `json:"extends,omitempty"`
-	Harness       string           `json:"harness,omitempty"`
-	Model         string           `json:"model,omitempty"`
-	TimeoutMillis int64            `json:"timeout_millis,omitempty"`
-	Steps         []presetStepView `json:"steps"`
+	Name          string                   `json:"name"`
+	Description   string                   `json:"description"`
+	Extends       string                   `json:"extends,omitempty"`
+	Harness       string                   `json:"harness,omitempty"`
+	Model         string                   `json:"model,omitempty"`
+	RunsOn        []string                 `json:"runs_on,omitempty"`
+	TimeoutMillis int64                    `json:"timeout_millis,omitempty"`
+	Inputs        map[string]factory.Input `json:"inputs,omitempty"`
+	OnMerge       []factory.TriggerSpec    `json:"on_merge,omitempty"`
+	Steps         []presetStepView         `json:"steps"`
 }
 
 // presetStepView is one step on /api/v1/presets: its command, any referenced
@@ -606,6 +927,8 @@ type presetView struct {
 type presetStepView struct {
 	Name              string               `json:"name"`
 	Run               string               `json:"run,omitempty"`
+	Gate              *runner.Gate         `json:"gate,omitempty"`
+	Trigger           *runner.Trigger      `json:"trigger,omitempty"`
 	Scripts           []factory.StepScript `json:"scripts,omitempty"`
 	TimeoutMillis     int64                `json:"timeout_millis,omitempty"`
 	IdleTimeoutMillis int64                `json:"idle_timeout_millis,omitempty"`
@@ -633,6 +956,8 @@ func presetStepViews(loaded *factory.Factory, preset factory.Preset) []presetSte
 		steps = append(steps, presetStepView{
 			Name:              step.Name,
 			Run:               strings.TrimRight(step.Run, "\n"),
+			Gate:              effective.Gate,
+			Trigger:           effective.Trigger,
 			Scripts:           loaded.StepScripts(effective),
 			TimeoutMillis:     step.TimeoutMillis,
 			IdleTimeoutMillis: step.IdleTimeoutMillis,
@@ -645,13 +970,39 @@ func presetStepViews(loaded *factory.Factory, preset factory.Preset) []presetSte
 func presetViews(loaded *factory.Factory) []presetView {
 	views := make([]presetView, 0, len(loaded.Presets))
 	for name, preset := range loaded.Presets {
+		var inputs map[string]factory.Input
+		if len(preset.Inputs) > 0 {
+			inputs = make(map[string]factory.Input, len(preset.Inputs))
+			for inputName, spec := range preset.Inputs {
+				copied := factory.Input{Description: spec.Description}
+				if spec.Default != nil {
+					val := *spec.Default
+					copied.Default = &val
+				}
+				inputs[inputName] = copied
+			}
+		}
+		var onMerge []factory.TriggerSpec
+		if len(preset.OnMerge) > 0 {
+			onMerge = make([]factory.TriggerSpec, len(preset.OnMerge))
+			for i, spec := range preset.OnMerge {
+				copied := factory.TriggerSpec{Preset: spec.Preset}
+				if len(spec.Vars) > 0 {
+					copied.Vars = maps.Clone(spec.Vars)
+				}
+				onMerge[i] = copied
+			}
+		}
 		views = append(views, presetView{
 			Name:          name,
 			Description:   preset.Description,
 			Extends:       preset.Extends,
 			Harness:       preset.Harness,
 			Model:         preset.Model,
+			RunsOn:        slices.Clone(preset.RunsOn),
 			TimeoutMillis: preset.Timeout.Milliseconds(),
+			Inputs:        inputs,
+			OnMerge:       onMerge,
 			Steps:         presetStepViews(loaded, preset),
 		})
 	}

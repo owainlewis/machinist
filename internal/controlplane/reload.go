@@ -17,6 +17,7 @@ import (
 	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/githubapp"
+	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/sources"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -111,6 +112,13 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	if nextLinear != nil {
 		nextLinear.Intake = s.intake
 	}
+	nextGitHubIssues, err := githubIssuesPoller(effectiveConfig, nextFactory, nextApp, candidateIntake, s.store, s.log)
+	if err != nil {
+		return ReloadResult{}, invalidReload(err)
+	}
+	if nextGitHubIssues != nil {
+		nextGitHubIssues.Intake = s.intake
+	}
 
 	var queuedTickets []tickets.Ticket
 	if s.store != nil {
@@ -122,6 +130,7 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 
 	changed := diffReload(prev.config, prev.appKeyHash, prev.factory, effectiveConfig, nextAppKeyHash, nextFactory)
 	linearChanged := linearPollerChanged(prev.config, prev.linear != nil, effectiveConfig, nextLinear != nil)
+	githubIssuesChanged := githubIssuesPollerChanged(prev.config, prev.appKeyHash, prev.githubIssues != nil, effectiveConfig, nextAppKeyHash, nextGitHubIssues != nil)
 
 	var tokens engine.TokenMinter
 	var identity engine.IdentityFinder
@@ -149,10 +158,7 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	s.intake.Update(
 		effectiveConfig.Server.DefaultPreset,
 		effectiveConfig.GitHub.Repositories,
-		func(name string) bool {
-			_, ok := nextFactory.Preset(name)
-			return ok
-		},
+		nextFactory.Preset,
 	)
 	s.schedule.SetAutomations(nextFactory.Automations)
 
@@ -170,11 +176,17 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	if linearChanged {
 		s.linear = nextLinear
 	}
+	if githubIssuesChanged {
+		s.githubIssues = nextGitHubIssues
+	}
 	s.githubCache.clear()
 	s.mu.Unlock()
 
 	if linearChanged {
 		s.notifyLinear()
+	}
+	if githubIssuesChanged {
+		s.notifyGitHubIssues()
 	}
 
 	warning := factory.WarningLine(nextFactory.Updates)
@@ -280,6 +292,9 @@ func diffReload(prevCfg config.Config, prevKeyHash [32]byte, prevFac *factory.Fa
 	}
 	if linearDiff := diffLinear(prevCfg, nextCfg); linearDiff != "" {
 		changed = append(changed, linearDiff)
+	}
+	if ghIssuesDiff := diffGitHubIssues(prevCfg, nextCfg); ghIssuesDiff != "" {
+		changed = append(changed, ghIssuesDiff)
 	}
 	changed = append(changed, diffFactory(prevFac, nextFac)...)
 	return changed
@@ -401,6 +416,80 @@ func diffLinear(prevCfg, nextCfg config.Config) string {
 	return "linear: updated (" + strings.Join(fields, ", ") + ")"
 }
 
+func effectiveGitHubIssuesPreset(cfg config.Config) string {
+	if cfg.GitHubIssues.Preset != "" {
+		return cfg.GitHubIssues.Preset
+	}
+	return cfg.Server.DefaultPreset
+}
+
+func effectiveGitHubIssuesRepositories(cfg config.Config) []string {
+	if len(cfg.GitHubIssues.Repositories) > 0 {
+		return cfg.GitHubIssues.Repositories
+	}
+	return cfg.GitHub.Repositories
+}
+
+func githubIssuesPollerChanged(prevCfg config.Config, prevAppHash [32]byte, prevActive bool, nextCfg config.Config, nextAppHash [32]byte, nextActive bool) bool {
+	if prevActive != nextActive {
+		return true
+	}
+	if !nextActive {
+		return false
+	}
+	if diffGitHubApp(prevCfg.GitHub.App, prevAppHash, nextCfg.GitHub.App, nextAppHash) != "" {
+		return true
+	}
+	prev, next := prevCfg.GitHubIssues, nextCfg.GitHubIssues
+	return prev.EffectiveLabel() != next.EffectiveLabel() ||
+		prev.InProgressLabel != next.InProgressLabel ||
+		!slices.Equal(prev.AllowedUsers, next.AllowedUsers) ||
+		effectiveGitHubIssuesPreset(prevCfg) != effectiveGitHubIssuesPreset(nextCfg) ||
+		!slices.Equal(effectiveGitHubIssuesRepositories(prevCfg), effectiveGitHubIssuesRepositories(nextCfg)) ||
+		prev.PollInterval() != next.PollInterval() ||
+		prev.EffectiveMaxJobsPerHour() != next.EffectiveMaxJobsPerHour() ||
+		prev.Token != next.Token
+}
+
+func diffGitHubIssues(prevCfg, nextCfg config.Config) string {
+	prevOn, nextOn := prevCfg.GitHubIssues.Enabled(), nextCfg.GitHubIssues.Enabled()
+	switch {
+	case !prevOn && !nextOn:
+		return ""
+	case !prevOn && nextOn:
+		return "github_issues: enabled"
+	case prevOn && !nextOn:
+		return "github_issues: disabled"
+	}
+	prev, next := prevCfg.GitHubIssues, nextCfg.GitHubIssues
+	var fields []string
+	if prev.EffectiveLabel() != next.EffectiveLabel() {
+		fields = append(fields, "label")
+	}
+	if prev.InProgressLabel != next.InProgressLabel {
+		fields = append(fields, "in_progress_label")
+	}
+	if !slices.Equal(prev.AllowedUsers, next.AllowedUsers) {
+		fields = append(fields, "allowed_users")
+	}
+	if !slices.Equal(prev.Repositories, next.Repositories) {
+		fields = append(fields, "repositories")
+	}
+	if prev.Preset != next.Preset {
+		fields = append(fields, "preset")
+	}
+	if prev.PollInterval() != next.PollInterval() {
+		fields = append(fields, "poll_seconds")
+	}
+	if prev.EffectiveMaxJobsPerHour() != next.EffectiveMaxJobsPerHour() {
+		fields = append(fields, "max_jobs_per_hour")
+	}
+	if len(fields) == 0 {
+		return ""
+	}
+	return "github_issues: updated (" + strings.Join(fields, ", ") + ")"
+}
+
 func diffFactory(prev, next *factory.Factory) []string {
 	var changed []string
 	if prev == nil {
@@ -475,6 +564,45 @@ func diffFactory(prev, next *factory.Factory) []string {
 	return changed
 }
 
+func inputsEqual(a, b factory.Input) bool {
+	if a.Description != b.Description {
+		return false
+	}
+	if (a.Default == nil) != (b.Default == nil) {
+		return false
+	}
+	return a.Default == nil || *a.Default == *b.Default
+}
+
+func gatesEqual(a, b *runner.Gate) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	return a == nil || *a == *b
+}
+
+func triggersEqual(a, b *runner.Trigger) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	return a == nil || (a.Preset == b.Preset && maps.Equal(a.Vars, b.Vars))
+}
+
+func triggerSpecsEqual(a, b factory.TriggerSpec) bool {
+	return a.Preset == b.Preset && maps.Equal(a.Vars, b.Vars)
+}
+
+func stepsEqual(a, b runner.Step) bool {
+	return a.Name == b.Name &&
+		a.Run == b.Run &&
+		gatesEqual(a.Gate, b.Gate) &&
+		triggersEqual(a.Trigger, b.Trigger) &&
+		a.TimeoutMillis == b.TimeoutMillis &&
+		a.IdleTimeoutMillis == b.IdleTimeoutMillis &&
+		a.Harness == b.Harness &&
+		a.Model == b.Model
+}
+
 func presetsEqual(a, b factory.Preset) bool {
 	return a.Name == b.Name &&
 		a.Description == b.Description &&
@@ -482,11 +610,14 @@ func presetsEqual(a, b factory.Preset) bool {
 		a.Timeout == b.Timeout &&
 		a.Harness == b.Harness &&
 		a.Model == b.Model &&
-		slices.Equal(a.Steps, b.Steps)
+		slices.Equal(a.RunsOn, b.RunsOn) &&
+		maps.EqualFunc(a.Inputs, b.Inputs, inputsEqual) &&
+		slices.EqualFunc(a.OnMerge, b.OnMerge, triggerSpecsEqual) &&
+		slices.EqualFunc(a.Steps, b.Steps, stepsEqual)
 }
 
 func automationsEqual(a, b factory.Automation) bool {
-	if a.Name != b.Name || a.Repo != b.Repo || a.Preset != b.Preset || a.Prompt != b.Prompt {
+	if a.Name != b.Name || a.Repo != b.Repo || a.Preset != b.Preset || a.Harness != b.Harness || a.Model != b.Model || a.Prompt != b.Prompt || !slices.Equal(a.RunsOn, b.RunsOn) || !maps.Equal(a.Vars, b.Vars) {
 		return false
 	}
 	if (a.Cron == nil) != (b.Cron == nil) {

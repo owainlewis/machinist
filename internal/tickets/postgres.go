@@ -259,6 +259,80 @@ var postgresMigrations = []postgresMigration{
   updated_at TEXT NOT NULL)`,
 		},
 	},
+	{
+		version: 3,
+		statements: []string{
+			`ALTER TABLE runners ADD COLUMN IF NOT EXISTS labels TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS runs_on TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE automations ADD COLUMN IF NOT EXISTS runs_on TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
+		version: 4,
+		statements: []string{
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS resume_from_step TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS resume_checkpoint_run TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE runs ADD COLUMN IF NOT EXISTS failed_step TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE runs ADD COLUMN IF NOT EXISTS resume_from_step TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE runs ADD COLUMN IF NOT EXISTS checkpoint_run_id TEXT NOT NULL DEFAULT ''`,
+			`CREATE TABLE IF NOT EXISTS run_checkpoints (
+  run TEXT PRIMARY KEY,
+  failed_step TEXT NOT NULL DEFAULT '',
+  head_sha TEXT NOT NULL DEFAULT '',
+  base_ref TEXT NOT NULL DEFAULT '',
+  patch BYTEA,
+  worktree BYTEA,
+  control_files TEXT NOT NULL DEFAULT '')`,
+		},
+	},
+	{
+		version: 5,
+		statements: []string{
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS vars TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE automations ADD COLUMN IF NOT EXISTS vars TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
+		version: 6,
+		statements: []string{
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS previous_pr_number INTEGER NOT NULL DEFAULT 0`,
+		},
+	},
+	{
+		version: 7,
+		statements: []string{
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS gate_step TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS gate_message TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS gate_details TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS gate_waiting_since TEXT`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS gate_timeout_at TEXT`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS gate_decided_by TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS gate_decided_at TEXT`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS gate_decision TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS gate_reason TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS remaining_timeout_ms BIGINT`,
+			`DROP INDEX IF EXISTS one_active_ticket_per_issue`,
+			`CREATE UNIQUE INDEX one_active_ticket_per_issue ON tickets(repo, issue_number)
+  WHERE issue_number IS NOT NULL AND state IN ('working','waiting','needs_you','pr_ready')`,
+			`DROP INDEX IF EXISTS one_active_ticket_per_schedule`,
+			`CREATE UNIQUE INDEX one_active_ticket_per_schedule ON tickets(source)
+  WHERE source LIKE 'schedule:%' AND state IN ('working','waiting')`,
+		},
+	},
+	{
+		version: 8,
+		statements: []string{
+			`ALTER TABLE run_checkpoints ADD COLUMN IF NOT EXISTS base_sha TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
+		version: 9,
+		statements: []string{
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS parent_ticket_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS merge_sha TEXT NOT NULL DEFAULT ''`,
+			`CREATE INDEX IF NOT EXISTS idx_tickets_parent ON tickets(parent_ticket_id) WHERE parent_ticket_id <> ''`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

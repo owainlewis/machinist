@@ -35,10 +35,20 @@ func TestFindPRPrefersOpenAndIgnoresForks(t *testing.T) {
 		t.Fatalf("found = %+v, err = %v", found, err)
 	}
 	github.SetBranchPRs("machinist/t_1", []map[string]any{
-		{"number": 4, "state": "MERGED", "isCrossRepository": false, "mergedAt": "2026-11-20T10:30:00Z", "closedAt": "2026-11-20T10:30:00Z", "createdAt": "2026-11-20T09:00:00Z"},
+		{"number": 4, "state": "MERGED", "isCrossRepository": false, "mergedAt": "2026-11-20T10:30:00Z", "closedAt": "2026-11-20T10:30:00Z", "createdAt": "2026-11-20T09:00:00Z", "mergeCommit": map[string]any{"oid": "deadbeef1234567890"}},
 	})
-	if found, err = client.FindPR(t.Context(), "owner/repo", "machinist/t_1"); err != nil || found.State != StateMerged || found.MergedAt.Format(time.RFC3339) != "2026-11-20T10:30:00Z" || found.CreatedAt.Format(time.RFC3339) != "2026-11-20T09:00:00Z" {
+	if found, err = client.FindPR(t.Context(), "owner/repo", "machinist/t_1"); err != nil || found.State != StateMerged || found.MergedAt.Format(time.RFC3339) != "2026-11-20T10:30:00Z" || found.CreatedAt.Format(time.RFC3339) != "2026-11-20T09:00:00Z" || found.MergeSHA != "deadbeef1234567890" {
 		t.Fatalf("found = %+v, err = %v", found, err)
+	}
+	if calls := github.Calls(); !strings.Contains(calls[len(calls)-1], "mergeCommit") {
+		t.Fatalf("FindPR call did not request mergeCommit: %s", calls[len(calls)-1])
+	}
+	// Non-merged PRs ignore any mergeCommit field and leave MergeSHA empty.
+	github.SetBranchPRs("machinist/t_1", []map[string]any{
+		{"number": 5, "state": "CLOSED", "isCrossRepository": false, "mergeCommit": map[string]any{"oid": "ignoredsha"}},
+	})
+	if found, err = client.FindPR(t.Context(), "owner/repo", "machinist/t_1"); err != nil || found.State != StateClosed || found.MergeSHA != "" {
+		t.Fatalf("closed PR found = %+v, err = %v", found, err)
 	}
 }
 
@@ -218,8 +228,13 @@ func TestWatchingAPullRequest(t *testing.T) {
 	if err := client.UpdateBranch(ctx, "owner/repo", 7); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.MergePR(ctx, "owner/repo", 7, "sha1"); err != nil {
+	github.SetMergeSHA(7, "mergedsha777")
+	mergeSHA, err := client.MergePR(ctx, "owner/repo", 7, "sha1")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if mergeSHA != "mergedsha777" {
+		t.Fatalf("mergeSHA = %q, want mergedsha777", mergeSHA)
 	}
 	if merged := github.Merged(); len(merged) != 1 || merged[0] != "7" {
 		t.Fatalf("merged = %v", merged)
@@ -231,6 +246,7 @@ func TestWatchingAPullRequest(t *testing.T) {
 		"pr update-branch 7 --repo owner/repo",
 		"api --method GET repos/owner/repo",
 		"pr merge 7 --repo owner/repo --merge --delete-branch --match-head-commit sha1",
+		"pr view 7 --repo owner/repo --json mergeCommit",
 	}
 	if calls := github.Calls(); strings.Join(calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("calls:\n%s", strings.Join(calls, "\n"))
@@ -244,13 +260,37 @@ func TestWatchingAPullRequest(t *testing.T) {
 func TestMergePRUsesAMethodTheRepositoryAllows(t *testing.T) {
 	github := fakegh.Install(t, "bot")
 	github.SetBranchPR("machinist/t_1", 7, "OPEN", false)
+	github.SetMergeSHA(7, "squashsha999")
 	github.SetRepository(map[string]any{"allow_merge_commit": false, "allow_squash_merge": true, "allow_rebase_merge": true})
-	if err := New().MergePR(t.Context(), "owner/repo", 7, "sha1"); err != nil {
+	mergeSHA, err := New().MergePR(t.Context(), "owner/repo", 7, "sha1")
+	if err != nil {
 		t.Fatal(err)
 	}
+	if mergeSHA != "squashsha999" {
+		t.Fatalf("mergeSHA = %q, want squashsha999", mergeSHA)
+	}
 	calls := github.Calls()
-	if last := calls[len(calls)-1]; !strings.Contains(last, "pr merge 7 --repo owner/repo --squash ") {
-		t.Fatalf("merge = %s", last)
+	if len(calls) < 2 || !strings.Contains(calls[len(calls)-2], "pr merge 7 --repo owner/repo --squash ") {
+		t.Fatalf("calls = %v", calls)
+	}
+	if calls[len(calls)-1] != "pr view 7 --repo owner/repo --json mergeCommit" {
+		t.Fatalf("last call = %s", calls[len(calls)-1])
+	}
+}
+
+func TestMergePRStillSucceedsWhenMergeCommitLookupFails(t *testing.T) {
+	github := fakegh.Install(t, "bot")
+	github.SetBranchPR("machinist/t_1", 7, "OPEN", false)
+	github.FailOn("pr view", "gh: Bad Gateway (HTTP 502)")
+	mergeSHA, err := New().MergePR(t.Context(), "owner/repo", 7, "sha1")
+	if err != nil {
+		t.Fatalf("MergePR err = %v, want nil when merge succeeded", err)
+	}
+	if mergeSHA != "" {
+		t.Fatalf("mergeSHA = %q, want empty when lookup failed", mergeSHA)
+	}
+	if merged := github.Merged(); len(merged) != 1 || merged[0] != "7" {
+		t.Fatalf("merged = %v", merged)
 	}
 }
 

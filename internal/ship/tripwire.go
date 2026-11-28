@@ -49,15 +49,15 @@ func CheckTripwire(ctx context.Context, git Git, base string) ([]string, error) 
 	diffRange := base + "...HEAD"
 	// Disable rename detection so renaming a protected file out of its folder
 	// (e.g. .github/workflows/ci.yml -> ci.yml.disabled) still surfaces the
-	// protected source path as a deletion.
-	namesOut, err := gitOutput(ctx, git, "diff", "--no-renames", "--name-only", diffRange)
+	// protected source path as a deletion, and use -z so non-ASCII paths are
+	// never quoted or escaped by core.quotePath.
+	namesOut, err := gitOutput(ctx, git, "diff", "--no-renames", "--name-only", "-z", diffRange)
 	if err != nil {
 		return nil, fmt.Errorf("tripwire could not inspect changed files: %w", err)
 	}
 	var findings []string
 	var testFiles []string
-	for raw := range strings.Lines(namesOut) {
-		path := strings.TrimSpace(raw)
+	for path := range strings.SplitSeq(namesOut, "\x00") {
 		if path == "" {
 			continue
 		}
@@ -156,7 +156,7 @@ func findSkippedTests(patch string) []string {
 		}
 		added := line[1:]
 		for _, marker := range skippedTestMarkers {
-			if strings.Contains(added, marker.needle) {
+			if containsSkippedMarker(added, marker.needle) {
 				entry := fmt.Sprintf("skips tests in %s (%s)", currentFile, marker.label)
 				if currentFile == "" {
 					entry = fmt.Sprintf("skips tests (%s)", marker.label)
@@ -168,4 +168,27 @@ func findSkippedTests(patch string) []string {
 		}
 	}
 	return findings
+}
+
+func containsSkippedMarker(line, needle string) bool {
+	if needle == "" {
+		return false
+	}
+	requireBoundary := isIdentByte(needle[0])
+	offset := 0
+	for {
+		idx := strings.Index(line[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		if !requireBoundary || pos == 0 || (!isIdentByte(line[pos-1]) && line[pos-1] != '.') {
+			return true
+		}
+		offset = pos + 1
+	}
+}
+
+func isIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
 }

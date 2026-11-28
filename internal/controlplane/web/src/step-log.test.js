@@ -65,6 +65,7 @@ test("a running step counts up from when it started, and an ended one shows how 
   const start = Date.parse("2026-11-19T15:00:00Z");
   assert.equal(stepTime({ state: "running", started_at: "2026-11-19T15:00:00Z" }, start + 192000), "3m 12s");
   assert.equal(stepTime({ state: "succeeded", started_at: "2026-11-19T15:00:00Z", duration_millis: 45000 }, start + 999999), "45s");
+  assert.equal(stepTime({ state: "waiting", duration_millis: 0 }, start + 999999), "");
   assert.equal(stepTime({ state: "pending" }), "");
 });
 

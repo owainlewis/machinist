@@ -1024,3 +1024,84 @@ func TestReloadGetTicketWaitingForHonorsPinnedFactory(t *testing.T) {
 		t.Fatalf("claimed %s, want %s", rerunClaimed.TicketID, tReview.ID)
 	}
 }
+
+func TestReloadDetectsRunsOnChanges(t *testing.T) {
+	rf := newReloadFixture(t)
+	autoPath := filepath.Join(rf.factoryDir, "automations", "nightly.md")
+	presetPath := filepath.Join(rf.factoryDir, "presets", "default.yaml")
+
+	writeFile(t, autoPath, "---\nschedule: \"0 9 * * *\"\ntimezone: UTC\nrepo: owner/alpha\npreset: default\nruns_on:\n  - linux\n---\nRun nightly checks.\n")
+	status, res, errMsg := rf.postReload(t, rf.token)
+	if status != http.StatusOK || !slices.Contains(res.Changed, "automation added: nightly") {
+		t.Fatalf("initial reload = %d %+v err=%q", status, res, errMsg)
+	}
+
+	// Change only runs_on on both the preset and the file automation.
+	writeFile(t, presetPath, "description: Default v1.\nruns_on:\n  - macos\nsteps:\n  - name: work\n    run: echo old-step\n")
+	writeFile(t, autoPath, "---\nschedule: \"0 9 * * *\"\ntimezone: UTC\nrepo: owner/alpha\npreset: default\nruns_on:\n  - gpu\n  - vpc\n---\nRun nightly checks.\n")
+
+	status, res, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusOK {
+		t.Fatalf("runs_on reload failed: %d %q", status, errMsg)
+	}
+	for _, want := range []string{"preset updated: default", "automation updated: nightly"} {
+		if !slices.Contains(res.Changed, want) {
+			t.Fatalf("changed = %q, missing %q", res.Changed, want)
+		}
+	}
+
+	resp, body := rf.call(t, http.MethodGet, "/api/v1/presets", rf.token, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"runs_on":["macos"]`) {
+		t.Fatalf("presets = %d %s", resp.StatusCode, body)
+	}
+	resp, body = rf.call(t, http.MethodGet, "/api/v1/automations", rf.token, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"runs_on":["gpu","vpc"]`) {
+		t.Fatalf("automations = %d %s", resp.StatusCode, body)
+	}
+
+	// Reloading again with identical runs_on reports no changes.
+	status, res, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusOK || len(res.Changed) != 0 {
+		t.Fatalf("no-op reload after runs_on update = %d %+v err=%q", status, res, errMsg)
+	}
+}
+
+func TestReloadDetectsPresetInputsAndAutomationVarsChanges(t *testing.T) {
+	rf := newReloadFixture(t)
+	deployPath := filepath.Join(rf.factoryDir, "presets", "deploy.yaml")
+	autoPath := filepath.Join(rf.factoryDir, "automations", "deploy-nightly.md")
+	writeFile(t, deployPath, "description: Deploy.\ninputs:\n  env:\n    description: Target env\n    default: staging\nsteps:\n  - name: deploy\n    run: echo deploy\n")
+	writeFile(t, autoPath, "---\nschedule: \"0 9 * * *\"\ntimezone: UTC\nrepo: owner/alpha\npreset: deploy\nvars:\n  env: staging\n---\nDeploy nightly.\n")
+
+	status, res, errMsg := rf.postReload(t, rf.token)
+	if status != http.StatusOK || !slices.Contains(res.Changed, "preset added: deploy") || !slices.Contains(res.Changed, "automation added: deploy-nightly") {
+		t.Fatalf("initial reload = %d %+v err=%q", status, res, errMsg)
+	}
+
+	// No-op reload with identical inputs/vars reports no changes.
+	status, res, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusOK || len(res.Changed) != 0 {
+		t.Fatalf("no-op reload = %d %+v err=%q", status, res, errMsg)
+	}
+
+	// Updating only preset input default and automation vars triggers preset & automation updated diffs.
+	writeFile(t, deployPath, "description: Deploy.\ninputs:\n  env:\n    description: Target env\n    default: prod\nsteps:\n  - name: deploy\n    run: echo deploy\n")
+	writeFile(t, autoPath, "---\nschedule: \"0 9 * * *\"\ntimezone: UTC\nrepo: owner/alpha\npreset: deploy\nvars:\n  env: prod\n---\nDeploy nightly.\n")
+	status, res, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusOK || !slices.Contains(res.Changed, "preset updated: deploy") || !slices.Contains(res.Changed, "automation updated: deploy-nightly") {
+		t.Fatalf("updated reload = %d %+v err=%q", status, res, errMsg)
+	}
+
+	// Making default_preset declare a required input rejects reload cleanly.
+	defaultPath := filepath.Join(rf.factoryDir, "presets", "default.yaml")
+	origDefault, err := os.ReadFile(defaultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, defaultPath, "description: Broken default.\ninputs:\n  target:\n    description: Required\nsteps:\n  - name: work\n    run: echo ok\n")
+	t.Cleanup(func() { writeFile(t, defaultPath, string(origDefault)) })
+	status, _, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusBadRequest || !strings.Contains(errMsg, "required inputs (target)") {
+		t.Fatalf("reload default_preset with required input = %d %q", status, errMsg)
+	}
+}

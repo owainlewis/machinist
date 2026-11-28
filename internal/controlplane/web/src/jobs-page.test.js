@@ -266,7 +266,8 @@ test("Board cards and List rows show Low, Medium, and High merge-gate risk badge
   assert.equal(highBadge.textContent, "High");
 
   const plainCard = cardByTitle("Plain queued job");
-  assert.equal(plainCard.querySelector(".board-card-foot"), null, "queued card without PR or risk keeps no footer");
+  assert.equal(plainCard.querySelector(".preset-badge")?.textContent, "default", "queued card shows its preset badge");
+  assert.equal(plainCard.querySelector(".pr-chip"), null);
   assert.equal(plainCard.querySelector(".risk-badge"), null);
 
   const legacyCard = cardByTitle("Legacy PR without merge gate");
@@ -285,4 +286,145 @@ test("Board cards and List rows show Low, Medium, and High merge-gate risk badge
   assert.equal(rowByTitle("Held high risk").querySelector('.job-risk .risk-badge[data-risk="high"]')?.textContent, "High");
   assert.equal(rowByTitle("Plain queued job").querySelector(".job-risk .risk-badge"), null);
   assert.equal(rowByTitle("Legacy PR without merge gate").querySelector(".job-risk .risk-badge"), null);
+});
+
+test("Board places auto-merging PRs waiting on CI in Running with Waiting for CI status, not Review", { timeout: 30000 }, async context => {
+  const { dom, cleanup } = setupDOM("board");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    cleanup();
+  });
+
+  const tickets = [
+    {
+      ...makeTicket(1, { state: "pr_ready", source: "linear", minutesAgo: 1 }),
+      title: "Approved PR waiting on CI",
+      pr_number: 201,
+      pr_state: "open",
+      shipping: '{"since":"2026-11-27T15:00:00Z","head":"abc"}',
+    },
+    {
+      ...makeTicket(2, { state: "pr_ready", source: "linear", minutesAgo: 2 }),
+      title: "Held PR needing review",
+      pr_number: 202,
+      pr_state: "open",
+      shipping: '{"hold":"merge gate requires human review"}',
+    },
+  ];
+
+  const { JobsPage } = await server.ssrLoadModule("/src/jobs-page.jsx");
+  await act(async () => root.render(React.createElement(JobsPage, { tickets, runners: [], loaded: true })));
+
+  const runningTitles = [...document.querySelectorAll('[aria-labelledby="board-running"] .board-card-title')].map(el => el.textContent);
+  const reviewTitles = [...document.querySelectorAll('[aria-labelledby="board-needs_you"] .board-card-title')].map(el => el.textContent);
+  assert.deepEqual(runningTitles, ["Approved PR waiting on CI"]);
+  assert.deepEqual(reviewTitles, ["Held PR needing review"]);
+
+  const ciCard = document.querySelector('[aria-labelledby="board-running"] .board-card[data-state="waiting_for_ci"]');
+  assert.ok(ciCard, "expected waiting_for_ci card in Running column");
+  assert.match(ciCard.querySelector(".pill.pill-info")?.textContent || "", /Waiting for CI/);
+
+  // Switch to List view and confirm the Status column distinguishes Waiting for CI from Needs you.
+  const listButton = [...document.querySelectorAll(".range button")].find(button => button.textContent.includes("List"));
+  await act(async () => listButton.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  const rowByTitle = title => [...document.querySelectorAll("table.jobs tbody tr")].find(row => row.querySelector(".job-title")?.textContent === title);
+  assert.match(rowByTitle("Approved PR waiting on CI").querySelector(".pill.pill-info")?.textContent || "", /Waiting for CI/);
+  assert.match(rowByTitle("Held PR needing review").querySelector(".pill.pill-warning")?.textContent || "", /Needs you/);
+});
+
+test("Board places waiting gate jobs in Review with a Gate badge and includes them in Needs a person", { timeout: 30000 }, async context => {
+  const { dom, cleanup } = setupDOM("board");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    cleanup();
+  });
+
+  const tickets = [
+    {
+      ...makeTicket(1, { state: "waiting", source: "linear", minutesAgo: 1 }),
+      title: "Approve production deploy",
+      gate: { step: "approve-prod", message: "Promote build to production?" },
+    },
+    {
+      ...makeTicket(2, { state: "pr_ready", source: "linear", minutesAgo: 2 }),
+      title: "Open PR needing review",
+      pr_number: 301,
+      pr_state: "open",
+    },
+    {
+      ...makeTicket(3, { state: "done", source: "api", minutesAgo: 3 }),
+      title: "Finished job",
+    },
+  ];
+
+  const { JobsPage } = await server.ssrLoadModule("/src/jobs-page.jsx");
+  await act(async () => root.render(React.createElement(JobsPage, { tickets, runners: [], loaded: true })));
+
+  const reviewTitles = [...document.querySelectorAll('[aria-labelledby="board-needs_you"] .board-card-title')].map(el => el.textContent);
+  assert.deepEqual(reviewTitles, ["Approve production deploy", "Open PR needing review"]);
+  assert.equal(document.querySelector("#board-needs_you .board-count")?.textContent, "2");
+
+  const gateCard = document.querySelector('[aria-labelledby="board-needs_you"] .board-card[data-state="waiting"]');
+  assert.ok(gateCard, "expected waiting card in Review column");
+  const gateBadge = gateCard.querySelector(".board-card-foot .gate-badge");
+  assert.ok(gateBadge, "expected Gate badge in waiting card footer");
+  assert.equal(gateBadge.textContent, "Gate");
+  assert.match(gateBadge.getAttribute("title") || "", /Promote build to production\?/);
+
+  // Needs a person filter counts and matches both waiting and pr_ready jobs.
+  const needsPersonChip = document.querySelector('.filter-chip[data-filter="needs_person"]');
+  assert.equal(needsPersonChip.querySelector(".filter-chip-count")?.textContent, "2");
+  await act(async () => needsPersonChip.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  const filteredTitles = [...document.querySelectorAll(".board-card-title")].map(el => el.textContent);
+  assert.deepEqual(filteredTitles, ["Approve production deploy", "Open PR needing review"]);
+
+  // Switch to List view and verify Waiting status pill renders cleanly.
+  const listButton = [...document.querySelectorAll(".range button")].find(button => button.textContent.includes("List"));
+  await act(async () => listButton.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  const rowByTitle = title => [...document.querySelectorAll("table.jobs tbody tr")].find(row => row.querySelector(".job-title")?.textContent === title);
+  assert.match(rowByTitle("Approve production deploy").querySelector(".pill.pill-warning")?.textContent || "", /Waiting/);
+});
+
+test("Board cards show preset badges and Trigger source icon so parent and child jobs are distinct", { timeout: 30000 }, async context => {
+  const { dom, cleanup } = setupDOM("board");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    cleanup();
+  });
+
+  const tickets = [
+    {
+      ...makeTicket(1, { state: "done", source: "linear", minutesAgo: 2 }),
+      title: "Ship billing v2",
+      agent: "feature",
+    },
+    {
+      ...makeTicket(2, { state: "working", source: "trigger", minutesAgo: 1 }),
+      title: "Ship billing v2",
+      agent: "deploy",
+      parent_ticket_id: "t_0001",
+    },
+  ];
+
+  const { JobsPage } = await server.ssrLoadModule("/src/jobs-page.jsx");
+  await act(async () => root.render(React.createElement(JobsPage, { tickets, runners: [], loaded: true })));
+
+  const doneCard = document.querySelector('[aria-labelledby="board-done"] .board-card');
+  const queuedCard = document.querySelector('[aria-labelledby="board-queued"] .board-card');
+  assert.equal(doneCard.querySelector(".preset-badge")?.textContent, "feature");
+  assert.equal(queuedCard.querySelector(".preset-badge")?.textContent, "deploy");
+  assert.ok(queuedCard.querySelector('.source[data-source="trigger"] svg'), "trigger source renders its icon");
+  assert.equal(queuedCard.querySelector('.source[data-source="trigger"]')?.getAttribute("title"), "Trigger");
 });

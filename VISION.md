@@ -24,20 +24,23 @@ file in your repository. It runs Codex on your VM every weekday at 9, and anyone
 - **One place for the team.** One control plane holds every job and run. Anyone signed in
   sees the dashboard, what is queued and running, what each running agent is doing right
   now, and the result.
-- **Headless runs.** A run never stops to ask a question. It does the work, lists its
-  assumptions, and ends with a result a person reviews: a pull request, comments or a
-  report.
+- **Headless runs.** Steps run headless and never stop mid-step to ask a question. An agent
+  does the work, lists its assumptions, and ends with a result a person reviews (a pull request,
+  comments or a report) — or pauses between steps at an explicit approval gate.
 - **Narrow credentials.** Each run gets GitHub tokens for its own repository that expire
   after an hour. Model and tracker keys stay on runners.
 
 ## Design rules
 
-- **Files in git are the source of truth.** `config.yaml`, saved jobs, presets, prompts
-  and scripts change by pull request. The web app runs them but never edits them.
+- **Files in git are the source of truth.** `config.yaml`, presets, agents, prompts, and
+  scripts change by pull request. Automations can live in `factory/automations/` or be created
+  in the web app.
 - **Ship no example jobs.** Machinist installs one preset, `default`, and no saved jobs.
   Each team writes the jobs it uses.
-- **A preset is a straight list of shell steps.** Steps run in order in one workspace, and
-  the first that fails ends the run. There are no loops, branches or gates inside a preset.
+- **A preset is a straight list of steps.** Steps run in order in one workspace, and the first
+  that fails ends the run. There are no loops, branches or parallel steps inside a preset; a
+  `gate` step can pause between steps for human approval, and a `trigger` step or `on_merge`
+  rule can start a downstream preset as a linked child job.
 - **Jobs ship themselves.** The default preset has a second agent review the change, opens
   a pull request, waits for its checks and merges it when the review is clean. A team that
   wants a person to merge sets `auto_merge: false`. How it ships is a prompt in the factory that a team edits. Branch
@@ -58,17 +61,31 @@ Built and merged:
   Kubernetes runners, schedules, and headless jobs.
 - YAML configuration in the repository, created by `machinist init`, with live reload via
   `machinist reload` (no control-plane restart needed for factory, repository, or Linear edits).
-- One-off jobs with only the `default` preset, the **New job** form, and **Automations** in
-  the web app (`Jobs → Automations`, each with its schedule, last result, **Run**, and **Run**
-  with an edited one-off prompt).
+- One-off jobs with the `default` preset, the **New job** form, and a top-level
+  **Automations** section (file-backed or database-backed, with optional cron schedules and
+  one-off prompt, harness, or model overrides).
+- PostgreSQL (`DATABASE_URL`), database-backed `leader_leases`, Cloud Run packaging, GitHub
+  OAuth sign-in, database invites, and 3-role RBAC (`admin`, `member`, `viewer`).
 - An **MCP server** (`POST /mcp`) so bots and team assistants can list jobs and automations,
-  run jobs, follow status and output, and cancel jobs using scoped bearer tokens (`read` and
-  `run`), each revocable on its own.
-- The web app: a dashboard, jobs as a 4-column board (**Queued**, **Running**, **Review**,
-  **Done**) or paginated list with Merge Gate risk badges (`Low`, `Medium`, `High`), each job
-  drawn as a pipeline (with a Merge Gate panel, `Held` state on `merge`, and **Run again**),
-  runners, and a Settings area with one page per topic where repositories can be added as
-  projects.
+  run jobs (with optional preset `vars`), follow status and output, approve or deny gates, and
+  cancel jobs using scoped bearer tokens (`read` and `run`), each revocable on its own.
+- The web app: Dashboard (including waiting gate count), Jobs (4-column board or paginated list
+  with `Waiting for CI`, `Needs you`, `Gate`, preset, and merge-gate risk badges), Automations,
+  each job's step view (with the Gate panel, parent/child job links, merge-gate verdict, `Held`
+  state on `merge`, and **Run again** / rerun from a step), Runners, and Settings (projects,
+  GitHub App, Linear, tokens, team, presets, agents, and account).
+- Preset inputs (`inputs:` exposed as `MACHINIST_INPUT_<NAME>` across the Run API, New job form,
+  file and UI automations, MCP, and triggers) and `extends` step placement (`before:` / `after:`).
+- Workspace checkpoints (`run_checkpoints`) for resuming failed runs from a specific step and for
+  pausing and resuming cleanly across human approval gates without holding a runner slot.
+- Human approval gates (`gate:` steps with `message`, optional `timeout`, and `$MACHINIST_DIR`
+  `details`), deciding gates from the web UI, Run API, or MCP, gate webhook alerts, and Linear
+  gate comments.
+- Linked job triggers (`trigger:` steps and top-level `on_merge:` passing `MACHINIST_PARENT_JOB_ID`
+  and `MACHINIST_MERGE_SHA`) with load-time cycle detection, parent/child job links, and sandbox-safe
+  runner handoff across local, Docker, and Kubernetes runners.
+- Runner labels and `runs_on:` routing so jobs (and triggered downstream presets such as deploys)
+  run only on runners advertising the required labels.
 - Live runs across local, Docker, and Kubernetes runners. Each step's agent messages and
   actions stream to the job page as they happen. The board shows the current step and elapsed
   time, and each step records its agent, harness, model, tokens and cost. A failed job says
@@ -90,7 +107,7 @@ Built and merged:
   or team maps to. Machinist moves the issue as the job goes, and stops the job when the
   issue is unassigned or leaves In Progress.
 - Webhook notifications (`notify.webhook` and `server.public_url`) posting concise
-  Slack-compatible alerts when a job needs a person or fails.
+  Slack-compatible alerts when a job pauses at an approval gate, needs a person, or fails.
 - Runs that stall stop. A step that prints nothing for its `idle_timeout` is stopped, and a
   run whose runner is lost is retried, at most three times in all.
 
@@ -99,9 +116,5 @@ Built and merged:
 In this order. Each ships on its own.
 
 1.  **An OpenCode harness.**
-2.  **Pick the host.** Runner labels and `runs_on:` on a job. A job with no label runs on
-    any runner.
-3.  **Retry a failed run.** Retry a run that failed with backoff, not only one whose runner
+2.  **Retry a failed run.** Retry a run that failed with backoff, not only one whose runner
     was lost.
-4.  **Rerun from a step.** Save each step's workspace so a failed run can start again at
-    the step that failed instead of from the clone.

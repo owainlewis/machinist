@@ -21,16 +21,17 @@ const (
 	maxNotifyInFlight    = 16
 )
 
-// Notifier tells someone when a job needs a person: when its pull request waits
-// for a person or the job fails. Implementations must not block the caller or
-// fail the ticket.
+// Notifier tells someone when a job needs a person: when it pauses at an
+// approval gate, its pull request waits for a person, or the job fails.
+// Implementations must not block the caller or fail the ticket.
 type Notifier interface {
 	Notify(ticket tickets.Ticket)
 }
 
 // Notification is the JSON message posted to notify.webhook when a job needs a
-// person. Only job metadata is included; question text, prompts and agent
-// output are never sent.
+// person. Only job metadata (and the static gate message from the preset) is
+// included; question text, prompts, gate details and agent output are never
+// sent.
 type Notification struct {
 	Text      string `json:"text"`
 	TicketID  string `json:"ticket_id"`
@@ -64,6 +65,8 @@ func notificationText(ticket tickets.Ticket, ticketURL string) string {
 	switch ticket.State {
 	case tickets.StatePRReady:
 		action = "PR ready"
+	case tickets.StateWaiting:
+		action = "waiting for approval"
 	case tickets.StateFailed:
 		action = "failed"
 	}
@@ -77,6 +80,12 @@ func notificationText(ticket tickets.Ticket, ticketURL string) string {
 	if title := strings.TrimSpace(ticket.Title); title != "" {
 		b.WriteString(": ")
 		b.WriteString(title)
+	}
+	if ticket.State == tickets.StateWaiting && ticket.Gate != nil {
+		if message := strings.TrimSpace(ticket.Gate.Message); message != "" {
+			b.WriteString(" — ")
+			b.WriteString(message)
+		}
 	}
 	meta := []string{ticket.ID}
 	if by := strings.TrimSpace(ticket.CreatedBy); by != "" {
@@ -92,10 +101,13 @@ func notificationText(ticket tickets.Ticket, ticketURL string) string {
 	return b.String()
 }
 
-// needsPerson reports whether ticket is now waiting on a person: failed, or
-// pr_ready with no control-plane auto-merge / check watch still running.
+// needsPerson reports whether ticket is now waiting on a person: paused at an
+// approval gate, failed, or pr_ready with no control-plane auto-merge / check
+// watch still running.
 func needsPerson(ticket tickets.Ticket) bool {
-	return ticket.State == tickets.StateFailed || (ticket.State == tickets.StatePRReady && ticket.Shipping == "")
+	return ticket.State == tickets.StateWaiting ||
+		ticket.State == tickets.StateFailed ||
+		(ticket.State == tickets.StatePRReady && ticket.Shipping == "")
 }
 
 // WebhookNotifier posts one JSON message per qualifying transition to a webhook

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Columns3, List, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight, CirclePause, Columns3, List, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { AgentBadges } from "./agent-badge.jsx";
@@ -73,8 +73,21 @@ function NowDoing({ job, now }) {
   </div>;
 }
 
+function GateBadge({ ticket }) {
+  const gate = ticket?.gate;
+  const title = gate?.message
+    ? (gate.step ? `Gate (${gate.step}): ${gate.message}` : `Gate: ${gate.message}`)
+    : (gate?.step ? `Gate: ${gate.step}` : "Waiting for gate approval");
+  return <span className="gate-badge" title={title}>
+    <CirclePause className="size-3" aria-hidden="true" />
+    <span>Gate</span>
+  </span>;
+}
+
 function JobCard({ ticket, state, showState, progress, now }) {
-  const hasFooter = showState || Boolean(ticket.pr_number) || Boolean(mergeGateRisk(ticket));
+  const isGate = state === "waiting";
+  const hasPreset = Boolean(ticket.agent);
+  const hasFooter = showState || isGate || hasPreset || Boolean(ticket.pr_number) || Boolean(mergeGateRisk(ticket));
   return <li className="board-card" data-state={state}>
     <div className="board-card-top">
       <span className="board-card-repo"><Source source={ticket.source} compact /><span>{ticket.repo}</span></span>
@@ -84,6 +97,8 @@ function JobCard({ ticket, state, showState, progress, now }) {
     {state === "running" && progress && (progress.step || progress.action) && <NowDoing job={progress} now={now} />}
     {hasFooter && <div className="board-card-foot">
       {showState && <State value={state} />}
+      {isGate && <GateBadge ticket={ticket} />}
+      {hasPreset && <span className="preset-badge" title={`Preset: ${ticket.agent}`}>{ticket.agent}</span>}
       <PRChip ticket={ticket} />
       <RiskBadge ticket={ticket} />
     </div>}
@@ -104,7 +119,7 @@ function JobBoard({ tickets, running, progress, doneTotal, onViewList }) {
       return <section key={column.key} className="board-column" aria-labelledby={`board-${column.key}`}>
         <h2 id={`board-${column.key}`} className="board-column-head"><span className="board-column-name"><span className="board-dot" data-column={column.key} aria-hidden="true" />{column.label}</span><span className="board-count">{count}</span></h2>
         {cards.length
-          ? <ul className="board-cards">{cards.map(job => <JobCard key={job.ticket.id} {...job} showState={column.key === "done"} progress={progress.get(job.ticket.id)} now={now} />)}</ul>
+          ? <ul className="board-cards">{cards.map(job => <JobCard key={job.ticket.id} {...job} showState={column.key === "done" || job.state === "waiting_for_ci"} progress={progress.get(job.ticket.id)} now={now} />)}</ul>
           : <p className="board-empty">None</p>}
         {column.key === "done" && cappedDone && <div className="board-column-foot">
           <span className="board-column-summary">Showing {cards.length} of {totalDone}</span>

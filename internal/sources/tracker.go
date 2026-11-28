@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -40,6 +41,9 @@ type Assignment struct {
 	// has none.
 	Project   string
 	ProjectID string
+	// Repo names the repository directly (owner/name) for trackers that live
+	// inside a repository, such as GitHub Issues.
+	Repo string
 	// Actor is the user who made the assignment. Empty means it could not be
 	// found, and the assignment is ignored.
 	Actor string
@@ -103,7 +107,13 @@ type Tracker interface {
 type TrackerRules struct {
 	// AllowedUsers may send work. An assignment by anyone else is ignored.
 	AllowedUsers []string
-	Preset       string
+	// CaseInsensitiveUsers compares AllowedUsers case-insensitively (e.g. for
+	// GitHub logins).
+	CaseInsensitiveUsers bool
+	Preset               string
+	// Repositories are allowed direct repositories for trackers whose issues
+	// already belong to a repository (Assignment.Repo), such as GitHub Issues.
+	Repositories []string
 	// Projects maps a project name or ID to a repository. A project's mapping
 	// wins over its team's.
 	Projects map[string]string
@@ -112,9 +122,32 @@ type TrackerRules struct {
 	Teams map[string]string
 }
 
+func (rules TrackerRules) isAllowed(user string) bool {
+	if user == "" {
+		return false
+	}
+	if !rules.CaseInsensitiveUsers {
+		return slices.Contains(rules.AllowedUsers, user)
+	}
+	for _, allowed := range rules.AllowedUsers {
+		if strings.EqualFold(allowed, user) {
+			return true
+		}
+	}
+	return false
+}
+
 // Route returns the repository an assignment runs in, or the reason it has
 // none.
 func (rules TrackerRules) Route(assignment Assignment) (string, string) {
+	if assignment.Repo != "" {
+		for _, repository := range rules.Repositories {
+			if strings.EqualFold(repository, assignment.Repo) {
+				return repository, ""
+			}
+		}
+		return "", fmt.Sprintf("repository %q is not connected", assignment.Repo)
+	}
 	// An ID is exact. A name matches in any case.
 	if repository, ok := rules.Projects[assignment.ProjectID]; ok && assignment.ProjectID != "" {
 		return repository, ""
@@ -144,7 +177,7 @@ func (rules TrackerRules) Decide(assignment Assignment) (start, string) {
 	if assignment.Actor == "" {
 		return start{}, "who assigned it is not known"
 	}
-	if !slices.Contains(rules.AllowedUsers, assignment.Actor) {
+	if !rules.isAllowed(assignment.Actor) {
 		return start{}, fmt.Sprintf("user %q may not start jobs", assignment.Actor)
 	}
 	return start{key: assignment.Key, link: assignment.URL, preset: rules.Preset, repo: repository, prompt: trackerPrompt(assignment)}, ""
@@ -172,9 +205,12 @@ type Poller struct {
 	Interval time.Duration
 	// MaxJobsPerHour caps the jobs the tracker can start in any hour.
 	MaxJobsPerHour int
-	Log            io.Writer
-	now            func() time.Time
-	sleep          func(context.Context, time.Duration) bool
+	// PublicURL is the control plane's base URL, used to link to jobs in
+	// tracker comments (such as gate approval alerts).
+	PublicURL string
+	Log       io.Writer
+	now       func() time.Time
+	sleep     func(context.Context, time.Duration) bool
 
 	mu      sync.Mutex
 	started []time.Time
@@ -230,8 +266,9 @@ func (p *Poller) clock() time.Time {
 }
 
 // Poll starts a job for each new assignment, then tells the tracker what
-// happened to each job. The cursor moves past an assignment only once it is
-// handled, so a restart neither misses nor repeats one.
+// happened to each job. The cursor moves past a timestamp only once every
+// assignment at that timestamp has been handled, so a mid-batch cap, error or
+// restart neither misses nor repeats one.
 func (p *Poller) Poll(ctx context.Context) error {
 	name := p.Tracker.Name()
 	since, found, err := p.Store.Cursor(ctx, name, "")
@@ -251,7 +288,8 @@ func (p *Poller) Poll(ctx context.Context) error {
 		return err
 	}
 	started := 0
-	for _, assignment := range assignments {
+	advanced := since
+	for i, assignment := range assignments {
 		outcome, err := p.handle(ctx, assignment)
 		if err != nil {
 			return err
@@ -262,8 +300,12 @@ func (p *Poller) Poll(ctx context.Context) error {
 		if outcome == handledStarted {
 			started++
 		}
-		if assignment.UpdatedAt.After(since) {
-			since = assignment.UpdatedAt
+		advanced = maxTime(advanced, assignment.UpdatedAt)
+		if i+1 < len(assignments) && !assignments[i+1].UpdatedAt.After(advanced) {
+			continue
+		}
+		if advanced.After(since) {
+			since = advanced
 			if err := p.Store.SetCursor(ctx, name, "", since); err != nil {
 				return err
 			}
@@ -329,9 +371,9 @@ func (p *Poller) replies(ctx context.Context) error {
 		switch {
 		case !reply.CreatedAt.After(ticket.CreatedAt):
 			// Discussion from before Machinist had the issue.
-		case !slices.Contains(p.Rules.AllowedUsers, reply.Author):
+		case !p.Rules.isAllowed(reply.Author):
 			fmt.Fprintf(p.log(), "machinist: %s reply on job %s ignored: user %q may not start jobs\n", name, ticket.ID, reply.Author)
-		case ticket.State == tickets.StateWorking:
+		case ticket.State == tickets.StateWorking || ticket.State == tickets.StateWaiting:
 			cursor = minTime(cursor, reply.CreatedAt.Add(-time.Nanosecond))
 			return p.runReplies(ctx, order, batches, first, cursor)
 		default:
@@ -402,7 +444,7 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 	name := p.Tracker.Name()
 	// Only an allowed person hears that an issue maps to no repository, so
 	// anyone else who can hand Machinist an issue learns nothing of its config.
-	if _, reason := p.Rules.Route(assignment); reason != "" && slices.Contains(p.Rules.AllowedUsers, assignment.Actor) {
+	if _, reason := p.Rules.Route(assignment); reason != "" && p.Rules.isAllowed(assignment.Actor) {
 		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, reason)
 		return handledSkipped, p.unrouted(ctx, assignment, reason)
 	}
@@ -423,13 +465,19 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 	// A tracker's jobs take its name as their source, so a new tracker shows
 	// in the jobs list, its filter and the dashboard with no other change.
 	job.source, job.origin, job.by = name, name, name
-	ticket, _, err := p.Intake.start(ctx, job)
+	ticket, created, err := p.Intake.start(ctx, job)
 	if errors.Is(err, ErrInvalidRequest) {
+		p.unallow()
 		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %v\n", name, assignment.Identifier, err)
 		return handledSkipped, nil
 	}
 	if err != nil {
+		p.unallow()
 		return handledLater, err
+	}
+	if !created {
+		p.unallow()
+		return handledSkipped, nil
 	}
 	fmt.Fprintf(p.log(), "machinist: %s issue %s started job %s\n", name, assignment.Identifier, ticket.ID)
 	return handledStarted, nil
@@ -453,8 +501,12 @@ func (p *Poller) unrouted(ctx context.Context, assignment Assignment, reason str
 	if found && !assignment.GivenAt.After(told) {
 		return nil
 	}
-	comment := "Machinist cannot start a job for this issue: its " + reason + " to a repository.\n\n" +
-		"Map the project in `linear.projects` or the team in `linear.teams` in Machinist's config, then hand the issue to Machinist again."
+	comment := "Machinist cannot start a job for this issue: " + reason + ".\n\n" +
+		"Add the repository to Machinist's config, then hand the issue to Machinist again."
+	if name == "linear" {
+		comment = "Machinist cannot start a job for this issue: its " + reason + " to a repository.\n\n" +
+			"Map the project in `linear.projects` or the team in `linear.teams` in Machinist's config, then hand the issue to Machinist again."
+	}
 	if err := p.Tracker.Comment(ctx, assignment.Issue, comment); err != nil {
 		fmt.Fprintf(p.log(), "machinist: %s issue %s: comment failed: %v\n", name, assignment.Identifier, err)
 		return nil
@@ -515,7 +567,7 @@ func (p *Poller) sync(ctx context.Context) error {
 		}
 		// Only a job whose issue Machinist moved to In Progress on an
 		// earlier poll is watched, so a slow write is never read as a move.
-		if job.State == tickets.StateWorking && job.Reported[tickets.ReportStarted] {
+		if (job.State == tickets.StateWorking || job.State == tickets.StateWaiting) && job.Reported[tickets.ReportStarted] {
 			watched[issue] = job
 		}
 	}
@@ -535,9 +587,15 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 		}
 		return p.Store.MarkReported(ctx, job.TicketID, kind)
 	}
-	if job.State == tickets.StateWorking {
+	if job.State == tickets.StateWorking || job.State == tickets.StateWaiting {
 		if err := report(tickets.ReportStarted, func() error { return p.Tracker.Start(ctx, issue) }); err != nil {
 			return fmt.Errorf("move to In Progress: %w", err)
+		}
+	}
+	if job.State == tickets.StateWaiting {
+		comment := gateComment(job.TicketID, job.GateMessage, p.PublicURL)
+		if err := report(tickets.ReportGate, func() error { return p.Tracker.Comment(ctx, issue, comment) }); err != nil {
+			return fmt.Errorf("comment the gate: %w", err)
 		}
 	}
 	if job.PRNumber > 0 {
@@ -592,6 +650,18 @@ func clip(text, fallback string) string {
 		return string(runes[:maxReason-1]) + "…"
 	}
 	return text
+}
+
+// gateComment builds the comment posted to a tracker when a job pauses at an
+// approval gate. Only the static gate message and job link are included; gate
+// details are never posted to external trackers.
+func gateComment(ticketID, message, publicURL string) string {
+	msg := clip(message, "Approval required.")
+	if base := strings.TrimRight(strings.TrimSpace(publicURL), "/"); base != "" {
+		link := base + "/#/jobs/" + url.PathEscape(ticketID)
+		return "Machinist is waiting for approval: " + msg + "\n\nApprove or deny this job in Machinist: " + link
+	}
+	return "Machinist is waiting for approval: " + msg + "\n\nApprove or deny job " + ticketID + " in Machinist."
 }
 
 // cancelMoved cancels each job whose issue was unassigned from Machinist or

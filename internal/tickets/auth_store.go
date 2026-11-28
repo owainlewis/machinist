@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var (
@@ -174,10 +175,20 @@ type SessionAuth struct {
 
 func truncateField(s string, maxBytes int) string {
 	s = strings.TrimSpace(s)
+	if maxBytes <= 0 {
+		return ""
+	}
+	if !utf8.ValidString(s) {
+		s = strings.TrimSpace(strings.ToValidUTF8(s, ""))
+	}
 	if len(s) <= maxBytes {
 		return s
 	}
-	return s[:maxBytes]
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // sanitizeAvatarURL keeps only https:// URLs <= 512 bytes.
@@ -409,25 +420,6 @@ func (s *Store) RevokeSessionForOwner(ctx context.Context, sessionID, userID, to
 	default:
 		return ErrNotFound
 	}
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-// RevokeSessionBySecret marks the session matching secret as revoked.
-func (s *Store) RevokeSessionBySecret(ctx context.Context, secret string) error {
-	if !strings.HasPrefix(secret, SessionPrefix) {
-		return ErrNotFound
-	}
-	res, err := s.q().ExecContext(ctx, `UPDATE sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL`, stamp(s.now()), hashToken(secret))
 	if err != nil {
 		return err
 	}

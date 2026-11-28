@@ -57,9 +57,12 @@ type Server struct {
 	// linear takes work from Linear, when it is on.
 	linear        *sources.Poller
 	linearChanged chan struct{}
-	now           func() time.Time
-	presets       []presetView
-	factory       *factory.Factory
+	// githubIssues takes work from GitHub Issues, when it is on.
+	githubIssues        *sources.Poller
+	githubIssuesChanged chan struct{}
+	now                 func() time.Time
+	presets             []presetView
+	factory             *factory.Factory
 	// app is the GitHub App, or nil when there is none.
 	app             githubApp
 	appKeyHash      [32]byte
@@ -76,24 +79,26 @@ type Server struct {
 }
 
 type serverState struct {
-	config     config.Config
-	factory    *factory.Factory
-	presets    []presetView
-	app        githubApp
-	appKeyHash [32]byte
-	linear     *sources.Poller
+	config       config.Config
+	factory      *factory.Factory
+	presets      []presetView
+	app          githubApp
+	appKeyHash   [32]byte
+	linear       *sources.Poller
+	githubIssues *sources.Poller
 }
 
 func (s *Server) state() serverState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return serverState{
-		config:     s.config,
-		factory:    s.factory,
-		presets:    s.presets,
-		app:        s.app,
-		appKeyHash: s.appKeyHash,
-		linear:     s.linear,
+		config:       s.config,
+		factory:      s.factory,
+		presets:      s.presets,
+		app:          s.app,
+		appKeyHash:   s.appKeyHash,
+		linear:       s.linear,
+		githubIssues: s.githubIssues,
 	}
 }
 
@@ -107,14 +112,24 @@ func (s *Server) notifyLinear() {
 	}
 }
 
-func (s *Server) runLinear(ctx context.Context) {
+func (s *Server) notifyGitHubIssues() {
+	if s.githubIssuesChanged == nil {
+		return
+	}
+	select {
+	case s.githubIssuesChanged <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) runPoller(ctx context.Context, current func() *sources.Poller, changed <-chan struct{}) {
 	for {
-		poller := s.state().linear
+		poller := current()
 		if poller == nil {
 			select {
 			case <-ctx.Done():
 				return
-			case <-s.linearChanged:
+			case <-changed:
 				continue
 			}
 		}
@@ -129,11 +144,19 @@ func (s *Server) runLinear(ctx context.Context) {
 			cancelPoll()
 			<-done
 			return
-		case <-s.linearChanged:
+		case <-changed:
 			cancelPoll()
 			<-done
 		}
 	}
+}
+
+func (s *Server) runLinear(ctx context.Context) {
+	s.runPoller(ctx, func() *sources.Poller { return s.state().linear }, s.linearChanged)
+}
+
+func (s *Server) runGitHubIssues(ctx context.Context) {
+	s.runPoller(ctx, func() *sources.Poller { return s.state().githubIssues }, s.githubIssuesChanged)
 }
 
 func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Factory, version string, log io.Writer) (*Server, error) {
@@ -165,6 +188,13 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	if machinistConfig.Notify.Webhook != "" {
 		notifier = engine.NewWebhookNotifier(machinistConfig.Notify.Webhook, machinistConfig.Server.PublicURL, log)
 	}
+	intake := &sources.Intake{
+		Client:        client,
+		Store:         store,
+		DefaultPreset: machinistConfig.Server.DefaultPreset,
+		Repositories:  machinistConfig.GitHub.Repositories,
+		Presets:       loaded.Preset,
+	}
 	ticketEngine := engine.New(engine.Options{
 		Store:          store,
 		Factory:        loaded,
@@ -176,51 +206,61 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		PullRequests: func(repository string, number int) ship.GitHub {
 			return pullRequest{client: client, repository: repository, number: number}
 		},
-		Reviews:     humanReviews(client),
-		Post:        client.PostComment,
-		Notify:      notifier,
+		Reviews: humanReviews(client),
+		Post:    client.PostComment,
+		Notify:  notifier,
+		Trigger: func(ctx context.Context, req engine.TriggerRequest) (tickets.Ticket, bool, error) {
+			return intake.Trigger(ctx, sources.TriggerRequest{
+				Key:            req.Key,
+				Preset:         req.Preset,
+				Repo:           req.Repo,
+				Prompt:         req.Prompt,
+				Vars:           req.Vars,
+				ParentTicketID: req.ParentTicketID,
+				MergeSHA:       req.MergeSHA,
+				SourceURL:      req.SourceURL,
+				By:             req.By,
+			})
+		},
+		PublicURL:   machinistConfig.Server.PublicURL,
 		GitHubToken: tokens,
 		Identity:    identity,
 		Log:         log,
 	})
-	intake := &sources.Intake{
-		Client:        client,
-		Store:         store,
-		DefaultPreset: machinistConfig.Server.DefaultPreset,
-		Repositories:  machinistConfig.GitHub.Repositories,
-		Presets: func(name string) bool {
-			_, ok := loaded.Preset(name)
-			return ok
-		},
-	}
 	linear, err := linearPoller(context.Background(), machinistConfig, loaded, intake, store, log)
+	if err != nil {
+		return nil, err
+	}
+	ghIssues, err := githubIssuesPoller(machinistConfig, loaded, app, intake, store, log)
 	if err != nil {
 		return nil, err
 	}
 	schedule := sources.NewSchedule(store, loaded.Automations, log)
 	schedule.Intake = intake
 	server := &Server{
-		linear:          linear,
-		linearChanged:   make(chan struct{}, 1),
-		now:             time.Now,
-		config:          machinistConfig,
-		store:           store,
-		engine:          ticketEngine,
-		client:          client,
-		intake:          intake,
-		schedule:        schedule,
-		version:         version,
-		presets:         presetViews(loaded),
-		factory:         loaded,
-		appKeyHash:      appKeyHash,
-		log:             log,
-		csrf:            http.NewCrossOriginProtection(),
-		authLimiter:     newIPRateLimiter(authRateLimitMaxEntries, authRateLimitPerSec, authRateLimitBurst, time.Now),
-		auditLog:        newAuditLogger(log),
-		githubOAuthBase: defaultGitHubOAuthBase,
-		githubAPIBase:   defaultGitHubAPIBase,
-		oauthHTTPClient: &http.Client{Timeout: 10 * time.Second},
-		githubSem:       make(chan struct{}, maxConcurrentGitHubLookups),
+		linear:              linear,
+		linearChanged:       make(chan struct{}, 1),
+		githubIssues:        ghIssues,
+		githubIssuesChanged: make(chan struct{}, 1),
+		now:                 time.Now,
+		config:              machinistConfig,
+		store:               store,
+		engine:              ticketEngine,
+		client:              client,
+		intake:              intake,
+		schedule:            schedule,
+		version:             version,
+		presets:             presetViews(loaded),
+		factory:             loaded,
+		appKeyHash:          appKeyHash,
+		log:                 log,
+		csrf:                http.NewCrossOriginProtection(),
+		authLimiter:         newIPRateLimiter(authRateLimitMaxEntries, authRateLimitPerSec, authRateLimitBurst, time.Now),
+		auditLog:            newAuditLogger(log),
+		githubOAuthBase:     defaultGitHubOAuthBase,
+		githubAPIBase:       defaultGitHubAPIBase,
+		oauthHTTPClient:     &http.Client{Timeout: 10 * time.Second},
+		githubSem:           make(chan struct{}, maxConcurrentGitHubLookups),
 	}
 	if app != nil {
 		server.app = app
@@ -286,8 +326,12 @@ func linearPoller(ctx context.Context, machinistConfig config.Config, loaded *fa
 	if preset == "" {
 		preset = machinistConfig.Server.DefaultPreset
 	}
-	if _, ok := loaded.Preset(preset); !ok {
+	loadedPreset, ok := loaded.Preset(preset)
+	if !ok {
 		return nil, fmt.Errorf("linear.preset %q is not in the factory", preset)
+	}
+	if required := loadedPreset.RequiredInputs(); len(required) > 0 {
+		return nil, fmt.Errorf("linear.preset %q declares required inputs (%s) and cannot be used with Linear", preset, strings.Join(required, ", "))
 	}
 	connected, err := intake.Connected(ctx)
 	if err != nil {
@@ -317,6 +361,83 @@ func linearPoller(ctx context.Context, machinistConfig config.Config, loaded *fa
 		Store:          store,
 		Interval:       linear.Poll,
 		MaxJobsPerHour: linear.MaxJobsPerHour,
+		PublicURL:      machinistConfig.Server.PublicURL,
+		Log:            log,
+	}, nil
+}
+
+// githubIssuesPoller validates the github_issues section against the factory
+// and github.repositories, and builds a sources.Poller backed by either the
+// GitHub App installation token or GH_TOKEN.
+func githubIssuesPoller(machinistConfig config.Config, loaded *factory.Factory, app *githubapp.App, intake *sources.Intake, store *tickets.Store, log io.Writer) (*sources.Poller, error) {
+	ghIssues := machinistConfig.GitHubIssues
+	if !ghIssues.Enabled() {
+		return nil, nil
+	}
+	token := ghIssues.Token
+	if app == nil && token == "" {
+		token = strings.TrimSpace(os.Getenv(config.GitHubTokenEnv))
+		if token == "" {
+			token = strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+		}
+	}
+	if app == nil && token == "" {
+		return nil, fmt.Errorf("github_issues: configure github.app or set %s in the environment", config.GitHubTokenEnv)
+	}
+	preset := ghIssues.Preset
+	if preset == "" {
+		preset = machinistConfig.Server.DefaultPreset
+	}
+	loadedPreset, ok := loaded.Preset(preset)
+	if !ok {
+		return nil, fmt.Errorf("github_issues.preset %q is not in the factory", preset)
+	}
+	if required := loadedPreset.RequiredInputs(); len(required) > 0 {
+		return nil, fmt.Errorf("github_issues.preset %q declares required inputs (%s) and cannot be used with GitHub Issues", preset, strings.Join(required, ", "))
+	}
+	repos := ghIssues.Repositories
+	if len(repos) == 0 {
+		repos = machinistConfig.GitHub.Repositories
+	}
+	if len(repos) == 0 {
+		return nil, errors.New("github_issues: set at least one repository in github.repositories")
+	}
+	watched := make([]string, 0, len(repos))
+	for _, repo := range repos {
+		idx := slices.IndexFunc(machinistConfig.GitHub.Repositories, func(listed string) bool {
+			return strings.EqualFold(listed, repo)
+		})
+		if idx < 0 {
+			return nil, fmt.Errorf("github_issues.repositories: %s must also be listed in github.repositories", repo)
+		}
+		canonical := machinistConfig.GitHub.Repositories[idx]
+		if !slices.ContainsFunc(watched, func(seen string) bool { return strings.EqualFold(seen, canonical) }) {
+			watched = append(watched, canonical)
+		}
+	}
+	tracker := &sources.GitHubIssues{
+		Token:           token,
+		Repositories:    watched,
+		Label:           ghIssues.EffectiveLabel(),
+		InProgressLabel: ghIssues.InProgressLabel,
+	}
+	if app != nil {
+		tracker.TokenFor = app.CachedToken
+		tracker.Token = ""
+	}
+	return &sources.Poller{
+		Tracker: tracker,
+		Rules: sources.TrackerRules{
+			AllowedUsers:         slices.Clone(ghIssues.AllowedUsers),
+			CaseInsensitiveUsers: true,
+			Preset:               preset,
+			Repositories:         watched,
+		},
+		Intake:         intake,
+		Store:          store,
+		Interval:       ghIssues.PollInterval(),
+		MaxJobsPerHour: ghIssues.EffectiveMaxJobsPerHour(),
+		PublicURL:      machinistConfig.Server.PublicURL,
 		Log:            log,
 	}, nil
 }
@@ -348,6 +469,9 @@ func stepsFitInAToken(name string, preset factory.Preset, runDeadline time.Durat
 		run, source, fix = runDeadline, "run_timeout", "set run_timeout"
 	}
 	for _, step := range preset.Steps {
+		if step.Gate != nil || step.Trigger != nil {
+			continue
+		}
 		limit, from, change := run, source, fix+" or the step's timeout"
 		if own := time.Duration(step.TimeoutMillis) * time.Millisecond; own > 0 && own < run {
 			limit, from, change = own, "its own timeout", "set its timeout"
@@ -368,6 +492,7 @@ func findPR(client *ghclient.Client) engine.PRFinder {
 		pr := &engine.PR{Number: found.Number, Closed: found.State == ghclient.StateClosed, Merged: found.State == ghclient.StateMerged, OpenedAt: found.CreatedAt}
 		if pr.Merged {
 			pr.ChangedAt = found.MergedAt
+			pr.MergeSHA = found.MergeSHA
 		} else if pr.Closed {
 			pr.ChangedAt = found.ClosedAt
 		}
@@ -396,8 +521,9 @@ func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
 	return checks, err
 }
 
-func (p pullRequest) Merge(ctx context.Context, head string) error {
-	return githubAnswer(p.client.MergePR(ctx, p.repository, p.number, head))
+func (p pullRequest) Merge(ctx context.Context, head string) (string, error) {
+	sha, err := p.client.MergePR(ctx, p.repository, p.number, head)
+	return sha, githubAnswer(err)
 }
 
 func (p pullRequest) UpdateBranch(ctx context.Context) error {
@@ -478,8 +604,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tickets", s.requireScope(tickets.ScopeRun, s.createTicket))
 	mux.HandleFunc("GET /api/v1/tickets", s.requireScope(tickets.ScopeRead, s.listTickets))
 	mux.HandleFunc("GET /api/v1/tickets/{id}", s.requireScope(tickets.ScopeRead, s.getTicket))
+	mux.HandleFunc("DELETE /api/v1/tickets/{id}", s.requireToken(s.deleteTicket))
 	mux.HandleFunc("POST /api/v1/tickets/{id}/cancel", s.requireScope(tickets.ScopeRun, s.cancelTicket))
 	mux.HandleFunc("POST /api/v1/tickets/{id}/rerun", s.requireScope(tickets.ScopeRun, s.rerunTicket))
+	mux.HandleFunc("POST /api/v1/tickets/{id}/approve", s.requireScope(tickets.ScopeRun, s.approveTicket))
+	mux.HandleFunc("POST /api/v1/tickets/{id}/deny", s.requireScope(tickets.ScopeRun, s.denyTicket))
 	mux.HandleFunc("GET /api/v1/runs/{id}/events", s.requireScope(tickets.ScopeRead, s.runEvents))
 	mux.HandleFunc("GET /api/v1/runs/{id}/patch", s.requireScope(tickets.ScopeRead, s.runPatch))
 	mux.HandleFunc("GET /api/v1/ledger", s.requireScope(tickets.ScopeRead, s.ledger))
@@ -488,8 +617,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /machinist/run", s.requireScope(tickets.ScopeRun, s.runJob))
 	mux.HandleFunc("GET /machinist/jobs", s.requireScope(tickets.ScopeRead, s.listJobs))
 	mux.HandleFunc("GET /machinist/jobs/{id}", s.requireScope(tickets.ScopeRead, s.getJob))
+	mux.HandleFunc("DELETE /machinist/jobs/{id}", s.requireToken(s.deleteJob))
 	mux.HandleFunc("POST /machinist/jobs/{id}/cancel", s.requireScope(tickets.ScopeRun, s.cancelJob))
 	mux.HandleFunc("POST /machinist/jobs/{id}/rerun", s.requireScope(tickets.ScopeRun, s.rerunJob))
+	mux.HandleFunc("POST /machinist/jobs/{id}/approve", s.requireScope(tickets.ScopeRun, s.approveJob))
+	mux.HandleFunc("POST /machinist/jobs/{id}/deny", s.requireScope(tickets.ScopeRun, s.denyJob))
 	mux.HandleFunc("POST /api/v1/runners/poll", s.requireRunner(s.poll))
 	mux.HandleFunc("GET /api/v1/runners", s.requireScope(tickets.ScopeRead, s.listRunners))
 	mux.HandleFunc("DELETE /api/v1/runners/{name}", s.requireToken(s.removeRunner))

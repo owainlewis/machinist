@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/protocol"
+	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -412,7 +414,7 @@ func TestWebhookNotifiesOnEngineFailurePaths(t *testing.T) {
 		if err := e.Tick(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if run, err := e.Assign(t.Context(), "runner-1", []string{"steps"}, false); err != nil || run != nil {
+		if run, err := e.Assign(t.Context(), "runner-1", []string{"steps"}, nil, false); err != nil || run != nil {
 			t.Fatalf("run = %v, err = %v", run, err)
 		}
 		notifier.Wait()
@@ -544,4 +546,116 @@ func TestNoWebhookConfigured(t *testing.T) {
 	if got := state(t, e, failTicket.ID); got != tickets.StateFailed {
 		t.Fatalf("state = %s, want failed", got)
 	}
+}
+
+func TestWebhookNotifiesOnWaitingGateWithoutDetails(t *testing.T) {
+	gateFactory := func() *factory.Factory {
+		return &factory.Factory{
+			Presets: map[string]factory.Preset{
+				"default": {
+					Name: "default",
+					Steps: []runner.Step{
+						{Name: "checkout", Run: "true"},
+						{Name: "smoke", Run: "true"},
+						{Name: "approve-prod", Gate: &runner.Gate{Message: "Promote to production?", Details: "smoke.md"}},
+						{Name: "deploy", Run: "true"},
+					},
+				},
+			},
+			Files: map[string]string{},
+		}
+	}
+
+	t.Run("waiting gate notifies with static message and URL, never gate details", func(t *testing.T) {
+		spy := newWebhookSpy(t, http.StatusOK)
+		notifier := NewWebhookNotifier(spy.server.URL, "https://machinist.example.com/", io.Discard)
+		e := newEngine(t)
+		e.Factory = gateFactory()
+		e.Notify = notifier
+
+		ticket := newPrivateTicket(t, e, "Deploy release v2")
+		run := assignRun(t, e)
+		err := e.Complete(t.Context(), run.RunID, protocol.Completion{
+			State:       tickets.RunWaiting,
+			GateStep:    "approve-prod",
+			GateDetails: "PRIVATE_SMOKE_TEST_OUTPUT_DO_NOT_LEAK\ntoken=ghs_secret123",
+			Checkpoint:  &protocol.Checkpoint{FailedStep: "approve-prod", HeadSHA: "abc", Patch: []byte("p")},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		notifier.Wait()
+
+		posts := spy.snapshot()
+		if len(posts) != 1 {
+			t.Fatalf("posts = %d, want 1", len(posts))
+		}
+		post := posts[0]
+		wantURL := "https://machinist.example.com/#/jobs/" + ticket.ID
+		got := post.Payload
+		if got.TicketID != ticket.ID || got.Title != "Deploy release v2" || got.Repo != "owner/repo" || got.State != tickets.StateWaiting || got.CreatedBy != "alice" || got.URL != wantURL {
+			t.Fatalf("payload = %+v", got)
+		}
+		for _, want := range []string{"owner/repo", "waiting for approval", "Deploy release v2", "Promote to production?", ticket.ID, "alice", wantURL} {
+			if !strings.Contains(got.Text, want) {
+				t.Fatalf("text = %q, missing %q", got.Text, want)
+			}
+		}
+		for _, secret := range []string{"PRIVATE_SMOKE_TEST_OUTPUT_DO_NOT_LEAK", "ghs_secret123", "SECRET_PROMPT_QUESTION_TEXT", "private_code_snippet"} {
+			if strings.Contains(post.Raw, secret) {
+				t.Fatalf("webhook payload leaked private text %q: %s", secret, post.Raw)
+			}
+		}
+
+		// Approving and finishing done does not send another webhook notification.
+		if _, err := e.Store.ApproveGate(t.Context(), ticket.ID, "alice", "ship it", "deploy"); err != nil {
+			t.Fatal(err)
+		}
+		run2 := assignRun(t, e)
+		if err := e.Complete(t.Context(), run2.RunID, succeed(protocol.OutcomeNoChange, "Deployed")); err != nil {
+			t.Fatal(err)
+		}
+		notifier.Wait()
+		if len(spy.snapshot()) != 1 {
+			t.Fatalf("expected still 1 notification after approve+done, got %d", len(spy.snapshot()))
+		}
+	})
+
+	t.Run("waiting gate without public_url omits link but keeps static message and omits details", func(t *testing.T) {
+		spy := newWebhookSpy(t, http.StatusOK)
+		notifier := NewWebhookNotifier(spy.server.URL, "", io.Discard)
+		e := newEngine(t)
+		e.Factory = gateFactory()
+		e.Notify = notifier
+
+		ticket := newPrivateTicket(t, e, "Deploy staging")
+		run := assignRun(t, e)
+		err := e.Complete(t.Context(), run.RunID, protocol.Completion{
+			State:       tickets.RunWaiting,
+			GateStep:    "approve-prod",
+			GateDetails: "SECRET_STAGING_DETAILS",
+			Checkpoint:  &protocol.Checkpoint{FailedStep: "approve-prod", HeadSHA: "abc", Patch: []byte("p")},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		notifier.Wait()
+
+		posts := spy.snapshot()
+		if len(posts) != 1 {
+			t.Fatalf("posts = %d, want 1", len(posts))
+		}
+		if _, hasURL := posts[0].Fields["url"]; hasURL {
+			t.Fatalf("expected url omitted without public_url: %s", posts[0].Raw)
+		}
+		if !strings.Contains(posts[0].Payload.Text, "Promote to production?") {
+			t.Fatalf("text = %q, missing static gate message", posts[0].Payload.Text)
+		}
+		if strings.Contains(posts[0].Payload.Text, "#/jobs/") || strings.Contains(posts[0].Raw, "SECRET_STAGING_DETAILS") {
+			t.Fatalf("unexpected url or leaked details in %s", posts[0].Raw)
+		}
+		if posts[0].Payload.TicketID != ticket.ID || posts[0].Payload.State != tickets.StateWaiting {
+			t.Fatalf("payload = %+v", posts[0].Payload)
+		}
+	})
 }

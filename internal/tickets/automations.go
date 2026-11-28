@@ -4,34 +4,45 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
+
+	"github.com/owainlewis/machinist/internal/config"
 )
 
 // Automation is an automation created in the web app or API. Automations in
 // factory/automations/*.md live on disk, not here.
 type Automation struct {
-	Name      string    `json:"name"`
-	Repo      string    `json:"repo"`
-	Preset    string    `json:"preset"`
-	Prompt    string    `json:"prompt"`
-	Schedule  string    `json:"schedule,omitempty"`
-	Timezone  string    `json:"timezone,omitempty"`
-	Harness   string    `json:"harness,omitempty"`
-	Model     string    `json:"model,omitempty"`
-	CreatedBy string    `json:"created_by,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Name      string            `json:"name"`
+	Repo      string            `json:"repo"`
+	Preset    string            `json:"preset"`
+	Prompt    string            `json:"prompt"`
+	Schedule  string            `json:"schedule,omitempty"`
+	Timezone  string            `json:"timezone,omitempty"`
+	Harness   string            `json:"harness,omitempty"`
+	Model     string            `json:"model,omitempty"`
+	RunsOn    []string          `json:"runs_on,omitempty"`
+	Vars      map[string]string `json:"vars,omitempty"`
+	CreatedBy string            `json:"created_by,omitempty"`
+	CreatedAt time.Time         `json:"created_at"`
+	UpdatedAt time.Time         `json:"updated_at"`
 }
 
-const automationColumns = `name,repo,preset,prompt,schedule,timezone,harness,model,created_by,created_at,updated_at`
+const automationColumns = `name,repo,preset,prompt,schedule,timezone,harness,model,COALESCE(runs_on,''),COALESCE(vars,''),created_by,created_at,updated_at`
 
 func scanAutomation(row scanner) (Automation, error) {
 	var a Automation
-	var created, updated string
-	if err := row.Scan(&a.Name, &a.Repo, &a.Preset, &a.Prompt, &a.Schedule, &a.Timezone, &a.Harness, &a.Model, &a.CreatedBy, &created, &updated); err != nil {
+	var runsOn, rawVars, created, updated string
+	if err := row.Scan(&a.Name, &a.Repo, &a.Preset, &a.Prompt, &a.Schedule, &a.Timezone, &a.Harness, &a.Model, &runsOn, &rawVars, &a.CreatedBy, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Automation{}, ErrNotFound
 		}
+		return Automation{}, err
+	}
+	a.RunsOn = splitLabels(runsOn)
+	var err error
+	if a.Vars, err = decodeVars(rawVars); err != nil {
 		return Automation{}, err
 	}
 	if at, err := time.Parse(time.RFC3339Nano, created); err == nil {
@@ -69,10 +80,18 @@ func (s *Store) Automation(ctx context.Context, name string) (Automation, error)
 // CreateAutomation saves a new UI-managed automation. It returns
 // ErrAutomationExists when an automation with the same name already exists.
 func (s *Store) CreateAutomation(ctx context.Context, a Automation) (Automation, error) {
+	runsOn, err := config.NormalizeLabels(a.RunsOn)
+	if err != nil {
+		return Automation{}, fmt.Errorf("runs_on: %w", err)
+	}
+	encodedVars, err := encodeVars(a.Vars)
+	if err != nil {
+		return Automation{}, err
+	}
 	now := stamp(s.now())
-	_, err := s.q().ExecContext(ctx,
-		`INSERT INTO automations(name,repo,preset,prompt,schedule,timezone,harness,model,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		a.Name, a.Repo, a.Preset, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, a.CreatedBy, now, now)
+	_, err = s.q().ExecContext(ctx,
+		`INSERT INTO automations(name,repo,preset,prompt,schedule,timezone,harness,model,runs_on,vars,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		a.Name, a.Repo, a.Preset, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, a.CreatedBy, now, now)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return Automation{}, ErrAutomationExists
@@ -84,10 +103,18 @@ func (s *Store) CreateAutomation(ctx context.Context, a Automation) (Automation,
 
 // UpdateAutomation updates an existing UI-managed automation by name.
 func (s *Store) UpdateAutomation(ctx context.Context, a Automation) (Automation, error) {
+	runsOn, err := config.NormalizeLabels(a.RunsOn)
+	if err != nil {
+		return Automation{}, fmt.Errorf("runs_on: %w", err)
+	}
+	encodedVars, err := encodeVars(a.Vars)
+	if err != nil {
+		return Automation{}, err
+	}
 	now := stamp(s.now())
 	result, err := s.q().ExecContext(ctx,
-		`UPDATE automations SET repo=?,preset=?,prompt=?,schedule=?,timezone=?,harness=?,model=?,updated_at=? WHERE name=?`,
-		a.Repo, a.Preset, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, now, a.Name)
+		`UPDATE automations SET repo=?,preset=?,prompt=?,schedule=?,timezone=?,harness=?,model=?,runs_on=?,vars=?,updated_at=? WHERE name=?`,
+		a.Repo, a.Preset, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, now, a.Name)
 	if err != nil {
 		return Automation{}, err
 	}

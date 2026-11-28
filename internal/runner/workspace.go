@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +21,7 @@ import (
 )
 
 const (
-	maxControlFile = 64 << 10
+	maxControlFile = protocol.MaxControlFileBytes
 	defaultSummary = "Every step passed."
 )
 
@@ -139,12 +141,28 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 		"MACHINIST_BRANCH="+request.Branch,
 		"MACHINIST_DIR="+control,
 	)
+	if request.ParentTicketID != "" {
+		environment = append(environment, "MACHINIST_PARENT_JOB_ID="+request.ParentTicketID)
+	}
+	if request.MergeSHA != "" {
+		environment = append(environment, "MACHINIST_MERGE_SHA="+request.MergeSHA)
+	}
 	environment = withScriptsOnPath(environment, control)
-	for name, value := range request.Vars {
+	for _, name := range slices.Sorted(maps.Keys(request.Vars)) {
 		if !varName.MatchString(name) {
 			return nil, fmt.Errorf("invalid var name %q", name)
 		}
-		environment = append(environment, "MACHINIST_"+strings.ToUpper(name)+"="+value)
+		environment = append(environment, "MACHINIST_"+strings.ToUpper(name)+"="+request.Vars[name])
+	}
+	for _, name := range slices.Sorted(maps.Keys(request.Inputs)) {
+		if !varName.MatchString(name) || name == "repo" {
+			return nil, fmt.Errorf("invalid input name %q", name)
+		}
+		value := request.Inputs[name]
+		if strings.ContainsRune(value, '\x00') {
+			return nil, fmt.Errorf("invalid input value for %q: contains NUL byte", name)
+		}
+		environment = append(environment, "MACHINIST_INPUT_"+strings.ToUpper(name)+"="+value)
 	}
 	if request.Repository != "" {
 		github, err := githubauth.GitHubEnvironment(options.GitHubToken, request.Repository)
@@ -173,7 +191,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 	}
 	// Every step appends to one event log, so the sequence numbers stay
 	// continuous for the whole run.
-	log, err := newEventLog(filepath.Join(runDirectory, "events.jsonl"))
+	log, err := newEventLogForSteps(filepath.Join(runDirectory, "events.jsonl"), len(request.Steps))
 	if err != nil {
 		return RunResult{State: StateFailed, Error: err.Error()}
 	}
@@ -181,10 +199,128 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 	output := RunResult{State: StateSucceeded}
 	results := make([]protocol.StageResult, len(request.Steps))
 	for index, step := range request.Steps {
-		results[index] = protocol.StageResult{Name: step.Name, Kind: "step", State: protocol.StageSkipped}
+		kind := "step"
+		switch {
+		case step.Gate != nil:
+			kind = "gate"
+		case step.Trigger != nil:
+			kind = "trigger"
+		}
+		results[index] = protocol.StageResult{Name: step.Name, Kind: kind, State: protocol.StageSkipped}
 	}
+	resumeIdx := -1
+	checkoutIdx := -1
+	if request.ResumeFromStep != "" {
+		resumeIdx = stepIndex(request.Steps, request.ResumeFromStep)
+		if resumeIdx < 0 {
+			_ = log.close()
+			return RunResult{State: StateFailed, Error: fmt.Sprintf("resume step %q is not in the preset", request.ResumeFromStep), Stages: results}
+		}
+		checkoutIdx = stepIndex(request.Steps, "checkout")
+	}
+	restored := false
 	deadline := time.Now().Add(time.Duration(request.TimeoutMillis) * time.Millisecond)
 	for index, step := range request.Steps {
+		if resumeIdx >= 0 && index < resumeIdx && index != checkoutIdx {
+			results[index].Outcome = protocol.StageOutcomeResumed
+			continue
+		}
+		if resumeIdx >= 0 && index == resumeIdx && !restored {
+			if restoreErr := restoreCheckpoint(ctx, workspace, request.Checkpoint, log); restoreErr != nil {
+				output.State = StateFailed
+				output.FailedStep = step.Name
+				output.Error = fmt.Sprintf("restore checkpoint: %v", restoreErr)
+				break
+			}
+			restored = true
+		}
+		if step.Gate != nil {
+			entry := &results[index]
+			if errors.Is(ctx.Err(), context.Canceled) {
+				entry.State = string(StateCancelled)
+				entry.Error = "run cancelled"
+				output.State = StateCancelled
+				output.FailedStep = step.Name
+				output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
+				break
+			}
+			_ = log.append("step.started", "", "name="+step.Name)
+			var details string
+			var extraFiles []string
+			if step.Gate.Details != "" {
+				if !protocol.ValidControlFileName(step.Gate.Details) {
+					entry.State = string(StateFailed)
+					entry.Error = fmt.Sprintf("invalid gate details filename %q", step.Gate.Details)
+					output.State = StateFailed
+					output.FailedStep = step.Name
+					output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
+					break
+				}
+				var readErr error
+				details, readErr = readControlFile(workspace.Control, step.Gate.Details)
+				if readErr != nil {
+					entry.State = string(StateFailed)
+					entry.Error = fmt.Sprintf("read gate details %s: %v", step.Gate.Details, readErr)
+					output.State = StateFailed
+					output.FailedStep = step.Name
+					output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
+					break
+				}
+				extraFiles = append(extraFiles, step.Gate.Details)
+			}
+			cp, cpErr := captureCheckpoint(workspace, request.Branch, step.Name, extraFiles...)
+			if cpErr != nil {
+				entry.State = string(StateFailed)
+				if errors.Is(cpErr, errCheckpointTooLarge) {
+					entry.Error = fmt.Sprintf("cannot pause at gate %s: workspace checkpoint exceeds the %d MiB limit (%v)", step.Name, protocol.MaxPatchBytes>>20, cpErr)
+				} else {
+					entry.Error = fmt.Sprintf("cannot pause at gate %s: capture workspace checkpoint: %v", step.Name, cpErr)
+				}
+				output.State = StateFailed
+				output.FailedStep = step.Name
+				output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
+				break
+			}
+			entry.State = protocol.StageWaiting
+			output.State = StateWaiting
+			output.GateStep = step.Name
+			output.GateDetails = details
+			output.Checkpoint = cp
+			break
+		}
+		if step.Trigger != nil {
+			entry := &results[index]
+			if errors.Is(ctx.Err(), context.Canceled) {
+				entry.State = string(StateCancelled)
+				entry.Error = "run cancelled"
+				output.State = StateCancelled
+				output.FailedStep = step.Name
+				output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
+				break
+			}
+			_ = log.append("step.started", "", "name="+step.Name)
+			intent := fmt.Sprintf("Trigger preset %s", step.Trigger.Preset)
+			if len(step.Trigger.Vars) > 0 {
+				parts := make([]string, 0, len(step.Trigger.Vars))
+				for _, k := range slices.Sorted(maps.Keys(step.Trigger.Vars)) {
+					parts = append(parts, fmt.Sprintf("%s=%s", k, step.Trigger.Vars[k]))
+				}
+				intent += " (" + strings.Join(parts, ", ") + ")"
+			}
+			_ = log.appendOutput("stdout", []byte(intent+"\n"))
+			_ = log.append("step.trigger", "", intent)
+			var vars map[string]string
+			if len(step.Trigger.Vars) > 0 {
+				vars = maps.Clone(step.Trigger.Vars)
+			}
+			output.Triggers = append(output.Triggers, protocol.TriggerRequest{
+				Step:   step.Name,
+				Preset: step.Trigger.Preset,
+				Vars:   vars,
+			})
+			entry.State = string(StateSucceeded)
+			continue
+		}
 		workspace.Environment = freshToken(ctx, request, workspace.Environment)
 		beforeResult, _ := readControlFile(workspace.Control, "result.md")
 		stderr := &lastLine{}
@@ -198,6 +334,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		stepUsage(workspace.Control, entry)
 		if result.State != StateSucceeded {
 			output.State = result.State
+			output.FailedStep = step.Name
 			if err != nil {
 				entry.Error = err.Error()
 			}
@@ -209,10 +346,24 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			// Keep an explanation the failing step left in result.md.
 			if result.State == StateFailed || result.State == StateTimedOut {
 				if summary, readErr := readControlFile(workspace.Control, "result.md"); readErr == nil && summary != "" && summary != beforeResult {
-					output.Report = &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: summary}
+					output.Report = &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: summary, FailedStep: step.Name}
+				}
+				if canCheckpointStep(request.Steps, index) {
+					if cp, cpErr := captureCheckpoint(workspace, request.Branch, step.Name); cpErr == nil {
+						output.Checkpoint = cp
+					}
 				}
 			}
 			break
+		}
+		if resumeIdx >= 0 && index == checkoutIdx && index < resumeIdx && !restored {
+			if restoreErr := restoreCheckpoint(ctx, workspace, request.Checkpoint, log); restoreErr != nil {
+				output.State = StateFailed
+				output.FailedStep = request.Steps[resumeIdx].Name
+				output.Error = fmt.Sprintf("restore checkpoint: %v", restoreErr)
+				break
+			}
+			restored = true
 		}
 	}
 	if output.State == StateSucceeded && output.Report == nil {

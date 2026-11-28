@@ -34,6 +34,7 @@ const (
 	StateFailed    State = "failed"
 	StateCancelled State = "cancelled"
 	StateTimedOut  State = "timed_out"
+	StateWaiting   State = "waiting"
 )
 
 // Command is one process to start: a step's shell command, or a test's program.
