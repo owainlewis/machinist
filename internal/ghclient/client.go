@@ -356,6 +356,8 @@ type PRRef struct {
 	MergedAt  time.Time
 	ClosedAt  time.Time
 	CreatedAt time.Time
+	// MergeSHA is the commit SHA landed on the base branch when State is StateMerged.
+	MergeSHA string
 }
 
 // FindPR returns the open PR for a branch, or otherwise the newest. PRs from
@@ -364,7 +366,7 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 	if err := validRepository(repository); err != nil {
 		return nil, err
 	}
-	output, err := c.run(ctx, repository, "find PR", nil, "pr", "list", "--repo", repository, "--head", branch, "--state", "all", "--limit", "100", "--json", "number,state,isCrossRepository,mergedAt,closedAt,createdAt")
+	output, err := c.run(ctx, repository, "find PR", nil, "pr", "list", "--repo", repository, "--head", branch, "--state", "all", "--limit", "100", "--json", "number,state,isCrossRepository,mergedAt,closedAt,createdAt,mergeCommit")
 	if err != nil {
 		return nil, err
 	}
@@ -375,6 +377,9 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 		MergedAt          *time.Time `json:"mergedAt"`
 		ClosedAt          *time.Time `json:"closedAt"`
 		CreatedAt         *time.Time `json:"createdAt"`
+		MergeCommit       *struct {
+			OID string `json:"oid"`
+		} `json:"mergeCommit"`
 	}
 	if err := decode("find PR", output, &candidates); err != nil {
 		return nil, err
@@ -393,6 +398,9 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 		}
 		if candidate.CreatedAt != nil {
 			reference.CreatedAt = *candidate.CreatedAt
+		}
+		if reference.State == StateMerged && candidate.MergeCommit != nil {
+			reference.MergeSHA = strings.TrimSpace(candidate.MergeCommit.OID)
 		}
 		if reference.State == StateOpen {
 			return reference, nil
@@ -460,13 +468,33 @@ func (c *Client) Checks(ctx context.Context, repository string, number int) ([]C
 // MergePR merges a pull request and deletes its branch, only if its head is
 // still head. It uses the first of a merge commit, a squash and a rebase that
 // the repository allows, or a merge commit when the settings cannot be read,
-// so GitHub's answer says what is wrong.
-func (c *Client) MergePR(ctx context.Context, repository string, number int, head string) error {
+// so GitHub's answer says what is wrong. It returns the commit SHA landed on
+// the base branch when GitHub reports it.
+func (c *Client) MergePR(ctx context.Context, repository string, number int, head string) (string, error) {
 	if err := validRepository(repository); err != nil {
-		return err
+		return "", err
 	}
 	_, err := c.run(ctx, repository, "merge pull request", nil, "pr", "merge", strconv.Itoa(number), "--repo", repository, "--"+c.mergeMethod(ctx, repository), "--delete-branch", "--match-head-commit", head)
-	return err
+	if err != nil {
+		return "", err
+	}
+	return c.mergeCommitSHA(ctx, repository, number), nil
+}
+
+func (c *Client) mergeCommitSHA(ctx context.Context, repository string, number int) string {
+	output, err := c.run(ctx, repository, "read merge commit", nil, "pr", "view", strconv.Itoa(number), "--repo", repository, "--json", "mergeCommit")
+	if err != nil {
+		return ""
+	}
+	var pr struct {
+		MergeCommit *struct {
+			OID string `json:"oid"`
+		} `json:"mergeCommit"`
+	}
+	if json.Unmarshal(output, &pr) != nil || pr.MergeCommit == nil {
+		return ""
+	}
+	return strings.TrimSpace(pr.MergeCommit.OID)
 }
 
 func (c *Client) mergeMethod(ctx context.Context, repository string) string {

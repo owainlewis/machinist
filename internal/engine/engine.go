@@ -36,6 +36,8 @@ type PR struct {
 	// Closed means closed without merging.
 	Closed bool
 	Merged bool
+	// MergeSHA is the commit SHA landed on the base branch when Merged is true.
+	MergeSHA string
 	// ChangedAt is when it merged or closed, if GitHub said.
 	ChangedAt time.Time
 	// OpenedAt is when it was opened, if GitHub said.
@@ -615,7 +617,9 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			}
 		}
 	}
+	var mergedOnComplete bool
 	ticket, transitioned, err := e.completeRunWithResult(ctx, tickets.RunCompletion{RunID: runID, Status: runStatus, Report: runReport, Tokens: completion.Tokens, Cost: completion.Cost, Stages: completion.Stages, Patch: completion.Patch, FailedStep: failedStep, Checkpoint: checkpoint}, func(ticket tickets.Ticket, status string) tickets.Transition {
+		mergedOnComplete = false
 		if automationNoTimeout {
 			return tickets.Transition{
 				State:   tickets.StateFailed,
@@ -657,6 +661,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		}
 		if transition.MergedAt != nil {
 			transition.Reviews = reviews
+			mergedOnComplete = true
 		}
 		return transition
 	})
@@ -667,6 +672,10 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		(runStatus == tickets.RunSucceeded || runStatus == tickets.RunWaiting) &&
 		ticket.State != tickets.StateFailed && ticket.State != tickets.StateCancelled {
 		e.fireTriggers(ctx, ticket, runID, runStatus, gateStepName, completion.Triggers)
+	}
+	if transitioned && mergedOnComplete && pr != nil && pr.Merged &&
+		ticket.State != tickets.StateFailed && ticket.State != tickets.StateCancelled {
+		e.fireOnMerge(ctx, ticket, pr.MergeSHA)
 	}
 	return nil
 }
@@ -736,10 +745,7 @@ func (e *Engine) fireTriggers(ctx context.Context, parent tickets.Ticket, runID,
 
 	var promptLoaded bool
 	prompt := parent.Title
-	parentURL := ""
-	if base := strings.TrimRight(strings.TrimSpace(e.PublicURL), "/"); base != "" {
-		parentURL = base + "/#/jobs/" + url.PathEscape(parent.ID)
-	}
+	parentURL := e.parentJobURL(parent.ID)
 	seen := make(map[string]struct{}, len(triggers))
 	for _, trig := range triggers {
 		if _, dup := seen[trig.Step]; dup {
@@ -761,26 +767,10 @@ func (e *Engine) fireTriggers(ctx context.Context, parent tickets.Ticket, runID,
 			continue
 		}
 		if !promptLoaded {
-			if entries, err := e.Store.Entries(ctx, parent.ID); err == nil {
-				for _, entry := range entries {
-					if entry.Kind == tickets.EntryRequest && strings.TrimSpace(entry.Body) != "" {
-						prompt = entry.Body
-						break
-					}
-				}
-			}
+			prompt = e.parentPrompt(ctx, parent)
 			promptLoaded = true
 		}
-		childVars := make(map[string]string)
-		for name, value := range parent.Vars {
-			if _, hasInput := targetPreset.Inputs[name]; hasInput {
-				childVars[name] = value
-			}
-		}
-		maps.Copy(childVars, declared.Vars)
-		if len(childVars) == 0 {
-			childVars = nil
-		}
+		childVars := buildChildVars(parent.Vars, targetPreset, declared.Vars)
 		if _, _, err := e.Trigger(ctx, TriggerRequest{
 			Key:            "trigger:" + runID + ":" + trig.Step,
 			Preset:         declared.Preset,
@@ -794,6 +784,90 @@ func (e *Engine) fireTriggers(ctx context.Context, parent tickets.Ticket, runID,
 			fmt.Fprintf(e.Log, "machinist: trigger step %s -> preset %s for job %s: %v\n", trig.Step, declared.Preset, parent.ID, err)
 		}
 	}
+}
+
+func (e *Engine) hasOnMerge(presetName string) bool {
+	e.mu.RLock()
+	fac := e.Factory
+	e.mu.RUnlock()
+	if fac == nil {
+		return false
+	}
+	preset, ok := fac.Preset(presetName)
+	return ok && len(preset.OnMerge) > 0
+}
+
+func (e *Engine) fireOnMerge(ctx context.Context, parent tickets.Ticket, mergeSHA string) {
+	if e.Trigger == nil || parent.State == tickets.StateCancelled {
+		return
+	}
+	e.mu.RLock()
+	fac := e.Factory
+	e.mu.RUnlock()
+	if fac == nil {
+		return
+	}
+	parentPreset, ok := fac.Preset(parent.Agent)
+	if !ok || len(parentPreset.OnMerge) == 0 {
+		return
+	}
+	prompt := e.parentPrompt(ctx, parent)
+	parentURL := e.parentJobURL(parent.ID)
+	sha := strings.TrimSpace(mergeSHA)
+	for idx, spec := range parentPreset.OnMerge {
+		targetPreset, ok := fac.Preset(spec.Preset)
+		if !ok {
+			fmt.Fprintf(e.Log, "machinist: ignoring on_merge[%d] for job %s: target preset %q not found\n", idx, parent.ID, spec.Preset)
+			continue
+		}
+		childVars := buildChildVars(parent.Vars, targetPreset, spec.Vars)
+		if _, _, err := e.Trigger(ctx, TriggerRequest{
+			Key:            fmt.Sprintf("on_merge:%s:%d:%s", parent.ID, idx, spec.Preset),
+			Preset:         spec.Preset,
+			Repo:           parent.Repo,
+			Prompt:         prompt,
+			Vars:           childVars,
+			ParentTicketID: parent.ID,
+			MergeSHA:       sha,
+			SourceURL:      parentURL,
+			By:             tickets.OriginTrigger,
+		}); err != nil {
+			fmt.Fprintf(e.Log, "machinist: on_merge[%d] -> preset %s for job %s: %v\n", idx, spec.Preset, parent.ID, err)
+		}
+	}
+}
+
+func (e *Engine) parentPrompt(ctx context.Context, parent tickets.Ticket) string {
+	prompt := parent.Title
+	if entries, err := e.Store.Entries(ctx, parent.ID); err == nil {
+		for _, entry := range entries {
+			if entry.Kind == tickets.EntryRequest && strings.TrimSpace(entry.Body) != "" {
+				return entry.Body
+			}
+		}
+	}
+	return prompt
+}
+
+func (e *Engine) parentJobURL(ticketID string) string {
+	if base := strings.TrimRight(strings.TrimSpace(e.PublicURL), "/"); base != "" {
+		return base + "/#/jobs/" + url.PathEscape(ticketID)
+	}
+	return ""
+}
+
+func buildChildVars(parentVars map[string]string, targetPreset factory.Preset, overrideVars map[string]string) map[string]string {
+	childVars := make(map[string]string)
+	for name, value := range parentVars {
+		if _, hasInput := targetPreset.Inputs[name]; hasInput {
+			childVars[name] = value
+		}
+	}
+	maps.Copy(childVars, overrideVars)
+	if len(childVars) == 0 {
+		return nil
+	}
+	return childVars
 }
 
 func (e *Engine) lookupGate(presetName, stepName string) *runner.Gate {
@@ -882,11 +956,16 @@ func (e *Engine) completeRunWithResult(ctx context.Context, completion tickets.R
 }
 
 func (e *Engine) setShipping(ctx context.Context, listed tickets.Ticket, shipped tickets.Shipped) error {
+	_, _, err := e.setShippingWithResult(ctx, listed, shipped)
+	return err
+}
+
+func (e *Engine) setShippingWithResult(ctx context.Context, listed tickets.Ticket, shipped tickets.Shipped) (tickets.Ticket, bool, error) {
 	ticket, changed, err := e.Store.SetShipping(ctx, listed, shipped)
 	if err == nil && changed {
 		e.notifyIfNeeded(ticket)
 	}
-	return err
+	return ticket, changed, err
 }
 
 func (e *Engine) notifyIfNeeded(ticket tickets.Ticket) {

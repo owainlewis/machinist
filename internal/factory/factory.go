@@ -88,6 +88,31 @@ func cloneInputs(inputs map[string]Input) map[string]Input {
 	return copied
 }
 
+// TriggerSpec describes a downstream preset triggered automatically (such as on_merge).
+type TriggerSpec struct {
+	Preset string            `json:"preset"`
+	Vars   map[string]string `json:"vars,omitempty"`
+}
+
+func cloneTriggerSpec(spec TriggerSpec) TriggerSpec {
+	copied := TriggerSpec{Preset: spec.Preset}
+	if len(spec.Vars) > 0 {
+		copied.Vars = maps.Clone(spec.Vars)
+	}
+	return copied
+}
+
+func cloneTriggerSpecs(specs []TriggerSpec) []TriggerSpec {
+	if len(specs) == 0 {
+		return nil
+	}
+	copied := make([]TriggerSpec, len(specs))
+	for i, spec := range specs {
+		copied[i] = cloneTriggerSpec(spec)
+	}
+	return copied
+}
+
 // Preset is a straight list of steps. Every job of a preset runs the same
 // steps, in order, in one empty workspace.
 type Preset struct {
@@ -109,7 +134,10 @@ type Preset struct {
 	// Inputs are the named parameters this preset accepts, injected into steps
 	// as MACHINIST_INPUT_<UPPER(NAME)>.
 	Inputs map[string]Input
-	Steps  []runner.Step
+	// OnMerge lists downstream presets started automatically once a job's pull
+	// request merges.
+	OnMerge []TriggerSpec
+	Steps   []runner.Step
 }
 
 // RequiredInputs returns the sorted names of inputs that have no default.
@@ -213,6 +241,7 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 	// preset-level defaults so subsequent EffectiveStep calls do not reapply a
 	// preset model onto a step whose model was cleared by a harness switch.
 	overridden.Harness, overridden.Model = "", ""
+	overridden.OnMerge = cloneTriggerSpecs(p.OnMerge)
 	overridden.Steps = make([]runner.Step, len(p.Steps))
 	for index, step := range p.Steps {
 		effective := p.EffectiveStep(step)
@@ -365,6 +394,8 @@ type rawPreset struct {
 	runsOn      []string
 	hasRunsOn   bool
 	inputs      map[string]Input
+	onMerge     []TriggerSpec
+	hasOnMerge  bool
 	steps       []rawStep
 }
 
@@ -472,6 +503,59 @@ type rawTriggerYAML struct {
 	hasVars   bool
 }
 
+func unmarshalTriggerMapping(value *yaml.Node, fieldName string) (preset string, hasPreset bool, vars map[string]string, hasVars bool, err error) {
+	for i := 0; i < len(value.Content); i += 2 {
+		keyNode := value.Content[i]
+		valNode := value.Content[i+1]
+		if keyNode.Kind != yaml.ScalarNode {
+			return "", false, nil, false, fmt.Errorf("line %d: %s key must be a string", keyNode.Line, fieldName)
+		}
+		switch keyNode.Value {
+		case "preset":
+			if hasPreset {
+				return "", false, nil, false, fmt.Errorf("line %d: duplicate %s key %q", keyNode.Line, fieldName, keyNode.Value)
+			}
+			if valNode.Kind != yaml.ScalarNode || valNode.Tag != "!!str" {
+				return "", false, nil, false, fmt.Errorf("line %d: %s preset must be a string", valNode.Line, fieldName)
+			}
+			preset = valNode.Value
+			hasPreset = true
+		case "vars":
+			if hasVars {
+				return "", false, nil, false, fmt.Errorf("line %d: duplicate %s key %q", keyNode.Line, fieldName, keyNode.Value)
+			}
+			if valNode.Kind == yaml.ScalarNode && valNode.Tag == "!!null" {
+				hasVars = true
+				vars = nil
+				continue
+			}
+			if valNode.Kind != yaml.MappingNode {
+				return "", false, nil, false, fmt.Errorf("line %d: %s vars must be a mapping of string values", valNode.Line, fieldName)
+			}
+			parsed := make(map[string]string, len(valNode.Content)/2)
+			for j := 0; j < len(valNode.Content); j += 2 {
+				varKey := valNode.Content[j]
+				varVal := valNode.Content[j+1]
+				if varKey.Kind != yaml.ScalarNode || varKey.Tag != "!!str" {
+					return "", false, nil, false, fmt.Errorf("line %d: %s var name must be a string", varKey.Line, fieldName)
+				}
+				if _, dup := parsed[varKey.Value]; dup {
+					return "", false, nil, false, fmt.Errorf("line %d: duplicate %s var %q", varKey.Line, fieldName, varKey.Value)
+				}
+				if varVal.Kind != yaml.ScalarNode || varVal.Tag != "!!str" {
+					return "", false, nil, false, fmt.Errorf("line %d: %s var %q must be a string", varVal.Line, fieldName, varKey.Value)
+				}
+				parsed[varKey.Value] = varVal.Value
+			}
+			vars = parsed
+			hasVars = true
+		default:
+			return "", false, nil, false, fmt.Errorf("unknown key %s.%s on line %d", fieldName, keyNode.Value, keyNode.Line)
+		}
+	}
+	return preset, hasPreset, vars, hasVars, nil
+}
+
 func (t *rawTriggerYAML) UnmarshalYAML(value *yaml.Node) error {
 	t.set = true
 	switch value.Kind {
@@ -483,58 +567,69 @@ func (t *rawTriggerYAML) UnmarshalYAML(value *yaml.Node) error {
 		t.hasPreset = true
 		return nil
 	case yaml.MappingNode:
-		for i := 0; i < len(value.Content); i += 2 {
-			keyNode := value.Content[i]
-			valNode := value.Content[i+1]
-			if keyNode.Kind != yaml.ScalarNode {
-				return fmt.Errorf("line %d: trigger key must be a string", keyNode.Line)
-			}
-			switch keyNode.Value {
-			case "preset":
-				if t.hasPreset {
-					return fmt.Errorf("line %d: duplicate trigger key %q", keyNode.Line, keyNode.Value)
-				}
-				if valNode.Kind != yaml.ScalarNode || valNode.Tag != "!!str" {
-					return fmt.Errorf("line %d: trigger preset must be a string", valNode.Line)
-				}
-				t.preset = valNode.Value
-				t.hasPreset = true
-			case "vars":
-				if t.hasVars {
-					return fmt.Errorf("line %d: duplicate trigger key %q", keyNode.Line, keyNode.Value)
-				}
-				if valNode.Kind == yaml.ScalarNode && valNode.Tag == "!!null" {
-					t.hasVars = true
-					t.vars = nil
-					continue
-				}
-				if valNode.Kind != yaml.MappingNode {
-					return fmt.Errorf("line %d: trigger vars must be a mapping of string values", valNode.Line)
-				}
-				vars := make(map[string]string, len(valNode.Content)/2)
-				for j := 0; j < len(valNode.Content); j += 2 {
-					varKey := valNode.Content[j]
-					varVal := valNode.Content[j+1]
-					if varKey.Kind != yaml.ScalarNode || varKey.Tag != "!!str" {
-						return fmt.Errorf("line %d: trigger var name must be a string", varKey.Line)
-					}
-					if _, dup := vars[varKey.Value]; dup {
-						return fmt.Errorf("line %d: duplicate trigger var %q", varKey.Line, varKey.Value)
-					}
-					if varVal.Kind != yaml.ScalarNode || varVal.Tag != "!!str" {
-						return fmt.Errorf("line %d: trigger var %q must be a string", varVal.Line, varKey.Value)
-					}
-					vars[varKey.Value] = varVal.Value
-				}
-				t.vars = vars
-				t.hasVars = true
-			default:
-				return fmt.Errorf("unknown key trigger.%s on line %d", keyNode.Value, keyNode.Line)
-			}
+		preset, hasPreset, vars, hasVars, err := unmarshalTriggerMapping(value, "trigger")
+		if err != nil {
+			return err
 		}
+		t.preset = preset
+		t.hasPreset = hasPreset
+		t.vars = vars
+		t.hasVars = hasVars
 		return nil
 	default:
 		return fmt.Errorf("line %d: trigger must be a preset name or mapping", value.Line)
+	}
+}
+
+func parseOnMerge(value *yaml.Node) ([]TriggerSpec, bool, error) {
+	if value == nil || value.Kind == 0 {
+		return nil, false, nil
+	}
+	decodeItem := func(node *yaml.Node) (TriggerSpec, error) {
+		if node.Kind != yaml.MappingNode {
+			return TriggerSpec{}, fmt.Errorf("line %d: on_merge entry must be a mapping", node.Line)
+		}
+		preset, _, vars, _, err := unmarshalTriggerMapping(node, "on_merge")
+		if err != nil {
+			return TriggerSpec{}, err
+		}
+		preset = strings.TrimSpace(preset)
+		if preset == "" {
+			return TriggerSpec{}, fmt.Errorf("line %d: on_merge preset is required", node.Line)
+		}
+		var copiedVars map[string]string
+		if len(vars) > 0 {
+			copiedVars = maps.Clone(vars)
+		}
+		return TriggerSpec{Preset: preset, Vars: copiedVars}, nil
+	}
+	switch value.Kind {
+	case yaml.ScalarNode:
+		if value.Tag == "!!null" {
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("line %d: on_merge must be a mapping or list of mappings", value.Line)
+	case yaml.MappingNode:
+		spec, err := decodeItem(value)
+		if err != nil {
+			return nil, false, err
+		}
+		return []TriggerSpec{spec}, true, nil
+	case yaml.SequenceNode:
+		if len(value.Content) == 0 {
+			return nil, true, nil
+		}
+		specs := make([]TriggerSpec, 0, len(value.Content))
+		for _, item := range value.Content {
+			spec, err := decodeItem(item)
+			if err != nil {
+				return nil, false, err
+			}
+			specs = append(specs, spec)
+		}
+		return specs, true, nil
+	default:
+		return nil, false, fmt.Errorf("line %d: on_merge must be a mapping or list of mappings", value.Line)
 	}
 }
 
@@ -577,7 +672,8 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 			Description string  `yaml:"description"`
 			Default     *string `yaml:"default"`
 		} `yaml:"inputs"`
-		Steps []struct {
+		OnMerge yaml.Node `yaml:"on_merge"`
+		Steps   []struct {
 			Name        string         `yaml:"name"`
 			Before      string         `yaml:"before"`
 			After       string         `yaml:"after"`
@@ -633,6 +729,10 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 			inputs[inputName] = in
 		}
 	}
+	onMerge, hasOnMerge, err := parseOnMerge(&settings.OnMerge)
+	if err != nil {
+		return rawPreset{}, err
+	}
 	preset := rawPreset{
 		name:        name,
 		extends:     settings.Extends,
@@ -643,6 +743,8 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		runsOn:      runsOn,
 		hasRunsOn:   hasRunsOn,
 		inputs:      inputs,
+		onMerge:     onMerge,
+		hasOnMerge:  hasOnMerge,
 	}
 	if preset.extends == "" && len(settings.Steps) == 0 {
 		return rawPreset{}, errors.New("a preset needs at least one step")
@@ -790,6 +892,8 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			runsOn:      slices.Clone(base.runsOn),
 			hasRunsOn:   base.hasRunsOn,
 			inputs:      cloneInputs(base.inputs),
+			onMerge:     cloneTriggerSpecs(base.onMerge),
+			hasOnMerge:  base.hasOnMerge,
 			steps:       append([]rawStep(nil), base.steps...),
 		}
 		if current.description != "" {
@@ -801,6 +905,10 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		if current.hasRunsOn {
 			merged.runsOn = slices.Clone(current.runsOn)
 			merged.hasRunsOn = true
+		}
+		if current.hasOnMerge {
+			merged.onMerge = cloneTriggerSpecs(current.onMerge)
+			merged.hasOnMerge = true
 		}
 		if len(current.inputs) > 0 {
 			if merged.inputs == nil {
@@ -1074,6 +1182,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			Model:       done.model,
 			RunsOn:      slices.Clone(done.runsOn),
 			Inputs:      cloneInputs(done.inputs),
+			OnMerge:     cloneTriggerSpecs(done.onMerge),
 			Steps:       steps,
 		}
 	}
@@ -1083,42 +1192,59 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 	return presets, nil
 }
 
-// validateTriggers checks every trigger step after extends resolution:
-// target presets exist, trigger vars match declared child inputs (without repo)
-// and satisfy value limits, every required child input is provided via trigger
-// vars or a same-named input on the parent preset, and the trigger graph is acyclic.
+// validateTriggers checks every trigger step and on_merge entry after extends
+// resolution: target presets exist, trigger vars match declared child inputs
+// (without repo) and satisfy value limits, every required child input is
+// provided via trigger vars or a same-named input on the parent preset, and the
+// combined trigger + on_merge graph is acyclic.
 func validateTriggers(presets map[string]Preset, names []string) error {
+	validateTarget := func(parent Preset, label, varSource, targetName string, vars map[string]string) error {
+		target, ok := presets[targetName]
+		if !ok {
+			return fmt.Errorf("%s: %s references unknown preset %q", parent.Name, label, targetName)
+		}
+		for _, varName := range slices.Sorted(maps.Keys(vars)) {
+			if varName == ReservedInputRepo {
+				return fmt.Errorf("%s: %s var %q is reserved", parent.Name, label, varName)
+			}
+			if _, declared := target.Inputs[varName]; !declared {
+				return fmt.Errorf("%s: %s var %q is not an input of preset %q", parent.Name, label, varName, target.Name)
+			}
+			if err := ValidateInputValue(varName, vars[varName]); err != nil {
+				return fmt.Errorf("%s: %s %w", parent.Name, label, err)
+			}
+		}
+		for _, req := range target.RequiredInputs() {
+			if val, provided := vars[req]; provided {
+				if val == "" {
+					return fmt.Errorf("%s: %s preset %q requires non-empty input %q", parent.Name, label, target.Name, req)
+				}
+				continue
+			}
+			if _, inherited := parent.Inputs[req]; !inherited {
+				return fmt.Errorf("%s: %s preset %q requires input %q, which is not provided in %s.vars or declared on preset %q", parent.Name, label, target.Name, req, varSource, parent.Name)
+			}
+		}
+		return nil
+	}
+
 	for _, name := range names {
 		preset := presets[name]
 		for _, step := range preset.Steps {
 			if step.Trigger == nil {
 				continue
 			}
-			target, ok := presets[step.Trigger.Preset]
-			if !ok {
-				return fmt.Errorf("%s: step %s: trigger references unknown preset %q", name, step.Name, step.Trigger.Preset)
+			if err := validateTarget(preset, "step "+step.Name+": trigger", "trigger", step.Trigger.Preset, step.Trigger.Vars); err != nil {
+				return err
 			}
-			for _, varName := range slices.Sorted(maps.Keys(step.Trigger.Vars)) {
-				if varName == ReservedInputRepo {
-					return fmt.Errorf("%s: step %s: trigger var %q is reserved", name, step.Name, varName)
-				}
-				if _, declared := target.Inputs[varName]; !declared {
-					return fmt.Errorf("%s: step %s: trigger var %q is not an input of preset %q", name, step.Name, varName, target.Name)
-				}
-				if err := ValidateInputValue(varName, step.Trigger.Vars[varName]); err != nil {
-					return fmt.Errorf("%s: step %s: trigger %w", name, step.Name, err)
-				}
+		}
+		for idx, spec := range preset.OnMerge {
+			label := "on_merge"
+			if len(preset.OnMerge) > 1 {
+				label = fmt.Sprintf("on_merge[%d]", idx)
 			}
-			for _, req := range target.RequiredInputs() {
-				if val, provided := step.Trigger.Vars[req]; provided {
-					if val == "" {
-						return fmt.Errorf("%s: step %s: trigger preset %q requires non-empty input %q", name, step.Name, target.Name, req)
-					}
-					continue
-				}
-				if _, inherited := preset.Inputs[req]; !inherited {
-					return fmt.Errorf("%s: step %s: trigger preset %q requires input %q, which is not provided in trigger.vars or declared on preset %q", name, step.Name, target.Name, req, name)
-				}
+			if err := validateTarget(preset, label, "on_merge", spec.Preset, spec.Vars); err != nil {
+				return err
 			}
 		}
 	}
@@ -1133,11 +1259,7 @@ func validateTriggers(presets map[string]Preset, names []string) error {
 	visit = func(name string, path []string) error {
 		state[name] = visiting
 		nextPath := append(path, name)
-		for _, step := range presets[name].Steps {
-			if step.Trigger == nil {
-				continue
-			}
-			target := step.Trigger.Preset
+		checkTarget := func(target string) error {
 			switch state[target] {
 			case visiting:
 				idx := slices.Index(nextPath, target)
@@ -1147,6 +1269,20 @@ func validateTriggers(presets map[string]Preset, names []string) error {
 				if err := visit(target, nextPath); err != nil {
 					return err
 				}
+			}
+			return nil
+		}
+		for _, step := range presets[name].Steps {
+			if step.Trigger == nil {
+				continue
+			}
+			if err := checkTarget(step.Trigger.Preset); err != nil {
+				return err
+			}
+		}
+		for _, spec := range presets[name].OnMerge {
+			if err := checkTarget(spec.Preset); err != nil {
+				return err
 			}
 		}
 		state[name] = visited

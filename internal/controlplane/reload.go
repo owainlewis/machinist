@@ -588,6 +588,10 @@ func triggersEqual(a, b *runner.Trigger) bool {
 	return a == nil || (a.Preset == b.Preset && maps.Equal(a.Vars, b.Vars))
 }
 
+func triggerSpecsEqual(a, b factory.TriggerSpec) bool {
+	return a.Preset == b.Preset && maps.Equal(a.Vars, b.Vars)
+}
+
 func stepsEqual(a, b runner.Step) bool {
 	return a.Name == b.Name &&
 		a.Run == b.Run &&
@@ -608,6 +612,7 @@ func presetsEqual(a, b factory.Preset) bool {
 		a.Model == b.Model &&
 		slices.Equal(a.RunsOn, b.RunsOn) &&
 		maps.EqualFunc(a.Inputs, b.Inputs, inputsEqual) &&
+		slices.EqualFunc(a.OnMerge, b.OnMerge, triggerSpecsEqual) &&
 		slices.EqualFunc(a.Steps, b.Steps, stepsEqual)
 }
 

@@ -51,9 +51,9 @@ func (g *guardedPull) checkStillShipping(ctx context.Context) error {
 	return nil
 }
 
-func (g *guardedPull) Merge(ctx context.Context, head string) error {
+func (g *guardedPull) Merge(ctx context.Context, head string) (string, error) {
 	if err := g.checkStillShipping(ctx); err != nil {
-		return err
+		return "", err
 	}
 	return g.inner.Merge(ctx, head)
 }
@@ -175,6 +175,9 @@ func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
 	}
 	if state != tickets.PROpen {
 		fmt.Fprintf(e.Log, "machinist: job %s: pull request #%d %s\n", ticket.ID, pr.Number, state)
+		if state == tickets.PRMerged && ticket.State != tickets.StateCancelled {
+			e.fireOnMerge(ctx, ticket, pr.MergeSHA)
+		}
 		return nil
 	}
 	// The job as it now stands, so a cancel or rerun is seen and a look
@@ -278,6 +281,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		fmt.Fprintf(e.Log, "machinist: job %s: pull request #%d: %s\n", ticket.ID, number, look.Log)
 	}
 	shipped := tickets.Shipped{Message: look.Message, At: e.now()}
+	mergeSHA := ""
 	switch look.Outcome {
 	case ship.Settled:
 		// A person merged or closed it, which the next look records.
@@ -297,6 +301,12 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		}
 	case ship.Merged:
 		shipped.Merged = true
+		mergeSHA = look.MergeSHA
+		if mergeSHA == "" && e.FindPR != nil && e.hasOnMerge(ticket.Agent) {
+			if found, findErr := e.FindPR(ctx, ticket.Repo, ticket.Branch()); findErr == nil && found != nil && found.Merged {
+				mergeSHA = found.MergeSHA
+			}
+		}
 		if e.Reviews != nil {
 			if reviews, err := e.Reviews(ctx, ticket.Repo, number, shipped.At); err != nil {
 				fmt.Fprintf(e.Log, "machinist: job %s: pull request #%d: reviews: %v\n", ticket.ID, number, err)
@@ -307,7 +317,14 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	case ship.CheckFailed:
 		shipped.Failed = true
 	}
-	return e.setShipping(ctx, ticket, shipped)
+	updated, changed, err := e.setShippingWithResult(ctx, ticket, shipped)
+	if err != nil {
+		return err
+	}
+	if changed && shipped.Merged && updated.State != tickets.StateCancelled {
+		e.fireOnMerge(ctx, updated, mergeSHA)
+	}
+	return nil
 }
 
 func sameTime(a, b *time.Time) bool {

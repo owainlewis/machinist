@@ -918,6 +918,7 @@ type presetView struct {
 	RunsOn        []string                 `json:"runs_on,omitempty"`
 	TimeoutMillis int64                    `json:"timeout_millis,omitempty"`
 	Inputs        map[string]factory.Input `json:"inputs,omitempty"`
+	OnMerge       []factory.TriggerSpec    `json:"on_merge,omitempty"`
 	Steps         []presetStepView         `json:"steps"`
 }
 
@@ -981,6 +982,17 @@ func presetViews(loaded *factory.Factory) []presetView {
 				inputs[inputName] = copied
 			}
 		}
+		var onMerge []factory.TriggerSpec
+		if len(preset.OnMerge) > 0 {
+			onMerge = make([]factory.TriggerSpec, len(preset.OnMerge))
+			for i, spec := range preset.OnMerge {
+				copied := factory.TriggerSpec{Preset: spec.Preset}
+				if len(spec.Vars) > 0 {
+					copied.Vars = maps.Clone(spec.Vars)
+				}
+				onMerge[i] = copied
+			}
+		}
 		views = append(views, presetView{
 			Name:          name,
 			Description:   preset.Description,
@@ -990,6 +1002,7 @@ func presetViews(loaded *factory.Factory) []presetView {
 			RunsOn:        slices.Clone(preset.RunsOn),
 			TimeoutMillis: preset.Timeout.Milliseconds(),
 			Inputs:        inputs,
+			OnMerge:       onMerge,
 			Steps:         presetStepViews(loaded, preset),
 		})
 	}

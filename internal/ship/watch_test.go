@@ -16,6 +16,7 @@ type fakeGitHub struct {
 	checks [][]Check
 	// refuse is what GitHub answers to each merge; "" merges.
 	refuse     []string
+	mergeSHA   string
 	mergeErr   error
 	updateErr  error
 	readErr    error
@@ -46,18 +47,18 @@ func (f *fakeGitHub) Checks(context.Context) ([]Check, error) {
 	return checks, nil
 }
 
-func (f *fakeGitHub) Merge(_ context.Context, head string) error {
+func (f *fakeGitHub) Merge(_ context.Context, head string) (string, error) {
 	attempt := len(f.merged)
 	f.merged = append(f.merged, head)
 	if f.mergeErr != nil {
-		return f.mergeErr
+		return "", f.mergeErr
 	}
 	if len(f.refuse) > 0 {
 		if answer := f.refuse[min(attempt, len(f.refuse)-1)]; answer != "" {
-			return errors.New(answer)
+			return "", errors.New(answer)
 		}
 	}
-	return nil
+	return f.mergeSHA, nil
 }
 
 func (f *fakeGitHub) UpdateBranch(context.Context) error {
@@ -85,14 +86,14 @@ func look(t *testing.T, github *fakeGitHub, watch Watch, now time.Time) Look {
 }
 
 func TestLookMergesTheCheckedHeadOnceEveryCheckPassed(t *testing.T) {
-	github := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{running, passed}}
+	github := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{running, passed}, mergeSHA: "landedsha123"}
 	watch := Watch{Since: start}
 	first := look(t, github, watch, start.Add(time.Minute))
 	if first.Outcome != Waiting || len(github.merged) != 0 {
 		t.Fatalf("first look = %+v, merged %v", first, github.merged)
 	}
 	second := look(t, github, first.Watch, start.Add(2*time.Minute))
-	if second.Outcome != Merged || second.Message != "Merged: https://github.com/o/r/pull/7" || !slices.Equal(github.merged, []string{"sha1"}) {
+	if second.Outcome != Merged || second.MergeSHA != "landedsha123" || second.Message != "Merged: https://github.com/o/r/pull/7" || !slices.Equal(github.merged, []string{"sha1"}) {
 		t.Fatalf("second look = %+v, merged %v", second, github.merged)
 	}
 }
