@@ -302,3 +302,440 @@ func TestFailedRunDoesNotFireTriggers(t *testing.T) {
 		t.Fatalf("failed run should not fire triggers, got %+v (err=%v)", children, err)
 	}
 }
+
+func TestTriggerAuthorizationRejectsForgedUnknownMismatchedAndPostGateTriggers(t *testing.T) {
+	store, err := tickets.Open(filepath.Join(t.TempDir(), "machinist.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	fac := &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"unprivileged": {
+				Name:        "unprivileged",
+				Description: "Preset without triggers.",
+				Steps: []runner.Step{
+					{Name: "work", Run: "true"},
+				},
+			},
+			"privileged-deploy": {
+				Name:        "privileged-deploy",
+				Description: "Privileged deploy preset.",
+				RunsOn:      []string{"deploy"},
+				Inputs: map[string]factory.Input{
+					"environment": {Description: "Env", Default: strPtr("production")},
+				},
+				Steps: []runner.Step{
+					{Name: "deploy", Run: "true"},
+				},
+			},
+			"gated": {
+				Name:        "gated",
+				Description: "Preset with triggers before and after a gate.",
+				Inputs: map[string]factory.Input{
+					"region": {Description: "Region", Default: strPtr("us-east-1")},
+				},
+				Steps: []runner.Step{
+					{Name: "checkout", Run: "true"},
+					{Name: "pre-trigger", Trigger: &runner.Trigger{Preset: "deploy", Vars: map[string]string{"environment": "staging"}}},
+					{Name: "approve", Gate: &runner.Gate{Message: "Promote?", TimeoutMillis: (time.Hour).Milliseconds()}},
+					{Name: "post-trigger", Trigger: &runner.Trigger{Preset: "deploy", Vars: map[string]string{"environment": "production"}}},
+					{Name: "finish", Run: "true"},
+				},
+			},
+			"two-gates": {
+				Name:        "two-gates",
+				Description: "Preset with two approval gates.",
+				Steps: []runner.Step{
+					{Name: "checkout", Run: "true"},
+					{Name: "pre-trigger", Trigger: &runner.Trigger{Preset: "deploy", Vars: map[string]string{"environment": "staging"}}},
+					{Name: "gate-1", Gate: &runner.Gate{Message: "Gate 1?", TimeoutMillis: (time.Hour).Milliseconds()}},
+					{Name: "mid-trigger", Trigger: &runner.Trigger{Preset: "deploy", Vars: map[string]string{"environment": "qa"}}},
+					{Name: "gate-2", Gate: &runner.Gate{Message: "Gate 2?", TimeoutMillis: (time.Hour).Milliseconds()}},
+					{Name: "finish", Run: "true"},
+				},
+			},
+			"deploy": {
+				Name:        "deploy",
+				Description: "Deploy preset.",
+				Inputs: map[string]factory.Input{
+					"environment": {Description: "Target env"},
+					"region":      {Description: "Region", Default: strPtr("eu-west-1")},
+				},
+				Steps: []runner.Step{
+					{Name: "deploy", Run: "true"},
+				},
+			},
+		},
+		Files: map[string]string{},
+	}
+
+	intake := &sources.Intake{
+		Store:         store,
+		DefaultPreset: "gated",
+		Repositories:  []string{"owner/repo"},
+		Presets:       fac.Preset,
+	}
+
+	var triggerCalls int
+	eng := engine.New(engine.Options{
+		Store:      store,
+		Factory:    fac,
+		RunTimeout: 30 * time.Minute,
+		Handle:     "machinist-bot",
+		Trigger: func(ctx context.Context, req engine.TriggerRequest) (tickets.Ticket, bool, error) {
+			triggerCalls++
+			return intake.Trigger(ctx, sources.TriggerRequest{
+				Key:            req.Key,
+				Preset:         req.Preset,
+				Repo:           req.Repo,
+				Prompt:         req.Prompt,
+				Vars:           req.Vars,
+				ParentTicketID: req.ParentTicketID,
+				MergeSHA:       req.MergeSHA,
+				SourceURL:      req.SourceURL,
+				By:             req.By,
+			})
+		},
+	})
+
+	startAndAssign := func(t *testing.T, key, preset string) (tickets.Ticket, *runner.RunRequest) {
+		t.Helper()
+		ctx := t.Context()
+		parent, created, err := intake.Run(ctx, sources.RunRequest{
+			Key:    key,
+			Preset: preset,
+			Vars:   map[string]string{"repo": "owner/repo"},
+			Prompt: "Test " + key,
+		}, "alice")
+		if err != nil || !created {
+			t.Fatalf("intake.Run(%s): created=%v err=%v", key, created, err)
+		}
+		if err := eng.Tick(ctx); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		for {
+			req, err := eng.Assign(ctx, "runner-1", []string{protocol.StepsHarness}, []string{"deploy"}, false)
+			if err != nil {
+				t.Fatalf("Assign: %v", err)
+			}
+			if req == nil {
+				t.Fatalf("no run assigned for %s", parent.ID)
+			}
+			if req.TicketID == parent.ID {
+				return parent, req
+			}
+		}
+	}
+
+	t.Run("forged trigger from preset without triggers", func(t *testing.T) {
+		parent, req := startAndAssign(t, "forged-no-trigger", "unprivileged")
+		if err := eng.Complete(t.Context(), req.RunID, protocol.Completion{
+			State:  tickets.RunSucceeded,
+			Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Done."},
+			Triggers: []protocol.TriggerRequest{
+				{Step: "work", Preset: "privileged-deploy", Vars: map[string]string{"environment": "production"}},
+				{Step: "fabricated", Preset: "privileged-deploy"},
+			},
+		}); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		children, err := store.ChildTickets(t.Context(), parent.ID)
+		if err != nil || len(children) != 0 {
+			t.Fatalf("forged triggers should be rejected, got %+v (err=%v)", children, err)
+		}
+	})
+
+	t.Run("unknown step and non-trigger step", func(t *testing.T) {
+		parent, req := startAndAssign(t, "unknown-step", "gated")
+		if err := eng.Complete(t.Context(), req.RunID, protocol.Completion{
+			State:    tickets.RunWaiting,
+			GateStep: "approve",
+			Checkpoint: &protocol.Checkpoint{
+				FailedStep: "approve",
+				HeadSHA:    "1111111",
+				BaseRef:    "origin/main",
+			},
+			Triggers: []protocol.TriggerRequest{
+				{Step: "nonexistent", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+				{Step: "checkout", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+				{Step: "approve", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+			},
+		}); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		children, err := store.ChildTickets(t.Context(), parent.ID)
+		if err != nil || len(children) != 0 {
+			t.Fatalf("unknown/non-trigger steps should be rejected, got %+v (err=%v)", children, err)
+		}
+	})
+
+	t.Run("mismatched preset and mismatched vars", func(t *testing.T) {
+		cases := []struct {
+			name string
+			trig protocol.TriggerRequest
+		}{
+			{
+				name: "mismatched-preset",
+				trig: protocol.TriggerRequest{Step: "pre-trigger", Preset: "privileged-deploy", Vars: map[string]string{"environment": "staging"}},
+			},
+			{
+				name: "mismatched-var-value",
+				trig: protocol.TriggerRequest{Step: "pre-trigger", Preset: "deploy", Vars: map[string]string{"environment": "production"}},
+			},
+			{
+				name: "extra-var",
+				trig: protocol.TriggerRequest{Step: "pre-trigger", Preset: "deploy", Vars: map[string]string{"environment": "staging", "region": "ap-south-1"}},
+			},
+			{
+				name: "missing-vars",
+				trig: protocol.TriggerRequest{Step: "pre-trigger", Preset: "deploy"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				parent, req := startAndAssign(t, "mismatch-"+tc.name, "gated")
+				if err := eng.Complete(t.Context(), req.RunID, protocol.Completion{
+					State:    tickets.RunWaiting,
+					GateStep: "approve",
+					Checkpoint: &protocol.Checkpoint{
+						FailedStep: "approve",
+						HeadSHA:    "1111111",
+						BaseRef:    "origin/main",
+					},
+					Triggers: []protocol.TriggerRequest{tc.trig},
+				}); err != nil {
+					t.Fatalf("Complete: %v", err)
+				}
+				children, err := store.ChildTickets(t.Context(), parent.ID)
+				if err != nil || len(children) != 0 {
+					t.Fatalf("mismatched trigger %+v should be rejected, got %+v (err=%v)", tc.trig, children, err)
+				}
+			})
+		}
+	})
+
+	t.Run("post-gate trigger blocked on RunWaiting and pre-resume trigger blocked after approval", func(t *testing.T) {
+		ctx := t.Context()
+		parent, req1 := startAndAssign(t, "post-gate-wait", "gated")
+		if err := eng.Complete(ctx, req1.RunID, protocol.Completion{
+			State:    tickets.RunWaiting,
+			GateStep: "approve",
+			Checkpoint: &protocol.Checkpoint{
+				FailedStep: "approve",
+				HeadSHA:    "1111111",
+				BaseRef:    "origin/main",
+			},
+			Triggers: []protocol.TriggerRequest{
+				{Step: "pre-trigger", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+				{Step: "post-trigger", Preset: "deploy", Vars: map[string]string{"environment": "production"}},
+			},
+		}); err != nil {
+			t.Fatalf("Complete RunWaiting: %v", err)
+		}
+		children, err := store.ChildTickets(ctx, parent.ID)
+		if err != nil || len(children) != 1 {
+			t.Fatalf("children after RunWaiting = %+v (err=%v), want 1 (pre-trigger only)", children, err)
+		}
+		if children[0].Vars["environment"] != "staging" {
+			t.Fatalf("child environment = %q, want staging", children[0].Vars["environment"])
+		}
+
+		// Approve gate -> resume at post-trigger. Sending both pre-trigger and post-trigger
+		// must reject pre-trigger (< ResumeFromStep) and allow post-trigger (>= ResumeFromStep).
+		if _, err := store.ApproveGate(ctx, parent.ID, "alice", "approved", "post-trigger"); err != nil {
+			t.Fatalf("ApproveGate: %v", err)
+		}
+		if err := eng.Tick(ctx); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		var req2 *runner.RunRequest
+		for {
+			assigned, err := eng.Assign(ctx, "runner-1", []string{protocol.StepsHarness}, []string{"deploy"}, false)
+			if err != nil || assigned == nil {
+				t.Fatalf("Assign resumed run = %+v, err = %v", assigned, err)
+			}
+			if assigned.TicketID == parent.ID {
+				req2 = assigned
+				break
+			}
+		}
+		if req2.ResumeFromStep != "post-trigger" {
+			t.Fatalf("ResumeFromStep = %q, want post-trigger", req2.ResumeFromStep)
+		}
+		if err := eng.Complete(ctx, req2.RunID, protocol.Completion{
+			State:  tickets.RunSucceeded,
+			Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Promoted."},
+			Triggers: []protocol.TriggerRequest{
+				{Step: "pre-trigger", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+				{Step: "post-trigger", Preset: "deploy", Vars: map[string]string{"environment": "production"}},
+			},
+		}); err != nil {
+			t.Fatalf("Complete resumed run: %v", err)
+		}
+		children, err = store.ChildTickets(ctx, parent.ID)
+		if err != nil || len(children) != 2 {
+			t.Fatalf("children after resumed run = %+v (err=%v), want 2", children, err)
+		}
+		if children[1].Vars["environment"] != "production" {
+			t.Fatalf("second child environment = %q, want production", children[1].Vars["environment"])
+		}
+	})
+
+	t.Run("post-gate trigger blocked when RunSucceeded skips unapproved gate", func(t *testing.T) {
+		parent, req := startAndAssign(t, "forged-skip-gate", "gated")
+		if err := eng.Complete(t.Context(), req.RunID, protocol.Completion{
+			State:  tickets.RunSucceeded,
+			Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Done."},
+			Triggers: []protocol.TriggerRequest{
+				{Step: "post-trigger", Preset: "deploy", Vars: map[string]string{"environment": "production"}},
+			},
+		}); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		children, err := store.ChildTickets(t.Context(), parent.ID)
+		if err != nil || len(children) != 0 {
+			t.Fatalf("post-gate trigger on unresumed RunSucceeded should be rejected, got %+v (err=%v)", children, err)
+		}
+	})
+
+	t.Run("RunWaiting with forged later gate or non-gate step rejects triggers", func(t *testing.T) {
+		parent1, req1 := startAndAssign(t, "forged-later-gate", "two-gates")
+		if err := eng.Complete(t.Context(), req1.RunID, protocol.Completion{
+			State:    tickets.RunWaiting,
+			GateStep: "gate-2",
+			Checkpoint: &protocol.Checkpoint{
+				FailedStep: "gate-2",
+				HeadSHA:    "1111111",
+				BaseRef:    "origin/main",
+			},
+			Triggers: []protocol.TriggerRequest{
+				{Step: "pre-trigger", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+				{Step: "mid-trigger", Preset: "deploy", Vars: map[string]string{"environment": "qa"}},
+			},
+		}); err != nil {
+			t.Fatalf("Complete two-gates: %v", err)
+		}
+		children1, err := store.ChildTickets(t.Context(), parent1.ID)
+		if err != nil || len(children1) != 0 {
+			t.Fatalf("skipped-gate RunWaiting should reject triggers, got %+v (err=%v)", children1, err)
+		}
+
+		parent2, req2 := startAndAssign(t, "forged-non-gate", "gated")
+		if err := eng.Complete(t.Context(), req2.RunID, protocol.Completion{
+			State:    tickets.RunWaiting,
+			GateStep: "finish",
+			Checkpoint: &protocol.Checkpoint{
+				FailedStep: "finish",
+				HeadSHA:    "1111111",
+				BaseRef:    "origin/main",
+			},
+			Triggers: []protocol.TriggerRequest{
+				{Step: "pre-trigger", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+			},
+		}); err != nil {
+			t.Fatalf("Complete non-gate: %v", err)
+		}
+		children2, err := store.ChildTickets(t.Context(), parent2.ID)
+		if err != nil || len(children2) != 0 {
+			t.Fatalf("non-gate RunWaiting should reject triggers, got %+v (err=%v)", children2, err)
+		}
+	})
+
+	t.Run("deduplicates repeated trigger step in single completion", func(t *testing.T) {
+		parent, req := startAndAssign(t, "dedup-trigger", "gated")
+		callsBefore := triggerCalls
+		if err := eng.Complete(t.Context(), req.RunID, protocol.Completion{
+			State:    tickets.RunWaiting,
+			GateStep: "approve",
+			Checkpoint: &protocol.Checkpoint{
+				FailedStep: "approve",
+				HeadSHA:    "1111111",
+				BaseRef:    "origin/main",
+			},
+			Triggers: []protocol.TriggerRequest{
+				{Step: "pre-trigger", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+				{Step: "pre-trigger", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+			},
+		}); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		if got := triggerCalls - callsBefore; got != 1 {
+			t.Fatalf("Trigger callback calls = %d, want 1", got)
+		}
+		children, err := store.ChildTickets(t.Context(), parent.ID)
+		if err != nil || len(children) != 1 {
+			t.Fatalf("children = %+v (err=%v), want 1", children, err)
+		}
+	})
+}
+
+func TestRunSucceededTransitioningToFailedDoesNotFireTriggers(t *testing.T) {
+	cases := []struct {
+		name   string
+		report *protocol.Report
+	}{
+		{
+			name:   "nil report",
+			report: nil,
+		},
+		{
+			name:   "invalid report",
+			report: &protocol.Report{Outcome: "invalid_outcome", Summary: "bad"},
+		},
+		{
+			name:   "failed outcome",
+			report: &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "Checks failed."},
+		},
+		{
+			name:   "pr_ready without open PR",
+			report: &protocol.Report{Outcome: protocol.OutcomePRReady, Summary: "Opened PR."},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store, intake, eng := newTriggerTestSetup(t)
+			ctx := t.Context()
+
+			parent, _, err := intake.Run(ctx, sources.RunRequest{
+				Key:    "parent-succeed-fail-" + tc.name,
+				Preset: "parent",
+				Vars:   map[string]string{"repo": "owner/repo"},
+				Prompt: "Run succeeds but ticket fails",
+			}, "alice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := eng.Tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+			req, err := eng.Assign(ctx, "runner-1", []string{protocol.StepsHarness}, nil, false)
+			if err != nil || req == nil {
+				t.Fatalf("Assign = %+v, %v", req, err)
+			}
+			if err := eng.Complete(ctx, req.RunID, protocol.Completion{
+				State:  tickets.RunSucceeded,
+				Report: tc.report,
+				Triggers: []protocol.TriggerRequest{
+					{Step: "start-deploy", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+				},
+			}); err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+
+			got, err := store.Ticket(ctx, parent.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.State != tickets.StateFailed {
+				t.Fatalf("ticket state = %q, want failed", got.State)
+			}
+			children, err := store.ChildTickets(ctx, parent.ID)
+			if err != nil || len(children) != 0 {
+				t.Fatalf("RunSucceeded transitioning to failed must not fire triggers, got %+v (err=%v)", children, err)
+			}
+		})
+	}
+}

@@ -663,50 +663,127 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	if err != nil {
 		return err
 	}
-	if transitioned && len(completion.Triggers) > 0 && (runStatus == tickets.RunSucceeded || runStatus == tickets.RunWaiting) {
-		e.fireTriggers(ctx, ticket, runID, completion.Triggers)
+	if transitioned && len(completion.Triggers) > 0 &&
+		(runStatus == tickets.RunSucceeded || runStatus == tickets.RunWaiting) &&
+		ticket.State != tickets.StateFailed && ticket.State != tickets.StateCancelled {
+		e.fireTriggers(ctx, ticket, runID, runStatus, gateStepName, completion.Triggers)
 	}
 	return nil
 }
 
-func (e *Engine) fireTriggers(ctx context.Context, parent tickets.Ticket, runID string, triggers []protocol.TriggerRequest) {
-	if e.Trigger == nil {
-		return
-	}
-	prompt := parent.Title
-	if entries, err := e.Store.Entries(ctx, parent.ID); err == nil {
-		for _, entry := range entries {
-			if entry.Kind == tickets.EntryRequest && strings.TrimSpace(entry.Body) != "" {
-				prompt = entry.Body
-				break
-			}
+func presetStepIndex(steps []runner.Step, name string) int {
+	for i, step := range steps {
+		if step.Name == name {
+			return i
 		}
 	}
-	parentURL := ""
-	if base := strings.TrimRight(strings.TrimSpace(e.PublicURL), "/"); base != "" {
-		parentURL = base + "/#/jobs/" + url.PathEscape(parent.ID)
+	return -1
+}
+
+func (e *Engine) fireTriggers(ctx context.Context, parent tickets.Ticket, runID, runStatus, gateStepName string, triggers []protocol.TriggerRequest) {
+	if e.Trigger == nil {
+		return
 	}
 	e.mu.RLock()
 	fac := e.Factory
 	e.mu.RUnlock()
+	if fac == nil {
+		fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: factory is not configured\n", parent.ID, runID)
+		return
+	}
+	parentPreset, ok := fac.Preset(parent.Agent)
+	if !ok {
+		fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: parent preset %q not found\n", parent.ID, runID, parent.Agent)
+		return
+	}
+	run, err := e.Store.Run(ctx, runID)
+	if err != nil {
+		fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: load run: %v\n", parent.ID, runID, err)
+		return
+	}
+	minStepIdx := 0
+	if run.ResumeFromStep != "" {
+		minStepIdx = presetStepIndex(parentPreset.Steps, run.ResumeFromStep)
+		if minStepIdx < 0 {
+			fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: resume step %q not in preset %q\n", parent.ID, runID, run.ResumeFromStep, parent.Agent)
+			return
+		}
+	}
+	maxStepIdx := len(parentPreset.Steps)
+	for i := minStepIdx; i < len(parentPreset.Steps); i++ {
+		if parentPreset.Steps[i].Gate != nil {
+			maxStepIdx = i
+			break
+		}
+	}
+	if runStatus == tickets.RunWaiting {
+		gateIdx := presetStepIndex(parentPreset.Steps, gateStepName)
+		if gateStepName == "" || gateIdx < minStepIdx || gateIdx >= len(parentPreset.Steps) || parentPreset.Steps[gateIdx].Gate == nil {
+			fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: waiting gate step %q not declared in preset %q\n", parent.ID, runID, gateStepName, parent.Agent)
+			return
+		}
+		if gateIdx != maxStepIdx {
+			fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: waiting gate step %q skipped earlier gate %q in preset %q\n", parent.ID, runID, gateStepName, parentPreset.Steps[maxStepIdx].Name, parent.Agent)
+			return
+		}
+	}
+	allowed := make(map[string]*runner.Trigger)
+	for _, step := range parentPreset.Steps[minStepIdx:maxStepIdx] {
+		if step.Trigger != nil {
+			allowed[step.Name] = step.Trigger
+		}
+	}
+
+	var promptLoaded bool
+	prompt := parent.Title
+	parentURL := ""
+	if base := strings.TrimRight(strings.TrimSpace(e.PublicURL), "/"); base != "" {
+		parentURL = base + "/#/jobs/" + url.PathEscape(parent.ID)
+	}
+	seen := make(map[string]struct{}, len(triggers))
 	for _, trig := range triggers {
-		childVars := make(map[string]string)
-		if fac != nil {
-			if targetPreset, ok := fac.Preset(trig.Preset); ok {
-				for name, value := range parent.Vars {
-					if _, declared := targetPreset.Inputs[name]; declared {
-						childVars[name] = value
+		if _, dup := seen[trig.Step]; dup {
+			continue
+		}
+		seen[trig.Step] = struct{}{}
+		declared, ok := allowed[trig.Step]
+		if !ok {
+			fmt.Fprintf(e.Log, "machinist: ignoring unauthorized trigger step %q for job %s run %s (preset %q)\n", trig.Step, parent.ID, runID, parent.Agent)
+			continue
+		}
+		if trig.Preset != declared.Preset || !maps.Equal(trig.Vars, declared.Vars) {
+			fmt.Fprintf(e.Log, "machinist: ignoring mismatched trigger step %q for job %s run %s (got preset %q, want %q)\n", trig.Step, parent.ID, runID, trig.Preset, declared.Preset)
+			continue
+		}
+		targetPreset, ok := fac.Preset(declared.Preset)
+		if !ok {
+			fmt.Fprintf(e.Log, "machinist: ignoring trigger step %q for job %s run %s: target preset %q not found\n", trig.Step, parent.ID, runID, declared.Preset)
+			continue
+		}
+		if !promptLoaded {
+			if entries, err := e.Store.Entries(ctx, parent.ID); err == nil {
+				for _, entry := range entries {
+					if entry.Kind == tickets.EntryRequest && strings.TrimSpace(entry.Body) != "" {
+						prompt = entry.Body
+						break
 					}
 				}
 			}
+			promptLoaded = true
 		}
-		maps.Copy(childVars, trig.Vars)
+		childVars := make(map[string]string)
+		for name, value := range parent.Vars {
+			if _, hasInput := targetPreset.Inputs[name]; hasInput {
+				childVars[name] = value
+			}
+		}
+		maps.Copy(childVars, declared.Vars)
 		if len(childVars) == 0 {
 			childVars = nil
 		}
 		if _, _, err := e.Trigger(ctx, TriggerRequest{
 			Key:            "trigger:" + runID + ":" + trig.Step,
-			Preset:         trig.Preset,
+			Preset:         declared.Preset,
 			Repo:           parent.Repo,
 			Prompt:         prompt,
 			Vars:           childVars,
@@ -714,7 +791,7 @@ func (e *Engine) fireTriggers(ctx context.Context, parent tickets.Ticket, runID 
 			SourceURL:      parentURL,
 			By:             tickets.OriginTrigger,
 		}); err != nil {
-			fmt.Fprintf(e.Log, "machinist: trigger step %s -> preset %s for job %s: %v\n", trig.Step, trig.Preset, parent.ID, err)
+			fmt.Fprintf(e.Log, "machinist: trigger step %s -> preset %s for job %s: %v\n", trig.Step, declared.Preset, parent.ID, err)
 		}
 	}
 }
