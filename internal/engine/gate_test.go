@@ -159,6 +159,228 @@ func TestCompleteRunWaitingAndAssignUsesRemainingTimeoutBudget(t *testing.T) {
 	}
 }
 
+func TestPostGateRunSucceededWithQueuedInputGetsFullTimeout(t *testing.T) {
+	t.Run("preset timeout", func(t *testing.T) {
+		e := newEngine(t)
+		e.Factory = &factory.Factory{Presets: map[string]factory.Preset{
+			"default": {
+				Name:    "default",
+				Timeout: 60 * time.Minute,
+				Steps: []runner.Step{
+					{Name: "checkout", Run: "checkout.sh"},
+					{Name: "spec", Run: "spec.sh"},
+					{Name: "approve-spec", Gate: &runner.Gate{Message: "Build this spec?"}},
+					{Name: "implement", Run: "implement.sh"},
+				},
+			},
+		}}
+		e.FindPR = func(context.Context, string, string) (*PR, error) {
+			return &PR{Number: 7}, nil
+		}
+		now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+		e.now = func() time.Time { return now }
+		e.Store.SetClock(func() time.Time { return now })
+
+		ticket := newTicket(t, e, "api")
+
+		// Run 1 runs for 45 minutes and pauses at approve-spec -> 15m remaining.
+		req1 := assignRun(t, e)
+		if req1.TimeoutMillis != (60 * time.Minute).Milliseconds() {
+			t.Fatalf("req1.TimeoutMillis = %d, want %d", req1.TimeoutMillis, (60 * time.Minute).Milliseconds())
+		}
+		now = now.Add(45 * time.Minute)
+		if err := e.Complete(t.Context(), req1.RunID, protocol.Completion{
+			State:      tickets.RunWaiting,
+			GateStep:   "approve-spec",
+			Checkpoint: &protocol.Checkpoint{FailedStep: "approve-spec", HeadSHA: "abc123", BaseRef: "origin/main"},
+		}); err != nil {
+			t.Fatalf("Complete(RunWaiting): %v", err)
+		}
+
+		// Approve gate -> Run 2 resumes at implement with 15m remaining budget.
+		if _, err := e.Store.ApproveGate(t.Context(), ticket.ID, "alice", "ship it", "implement"); err != nil {
+			t.Fatalf("ApproveGate: %v", err)
+		}
+		req2 := assignRun(t, e)
+		wantRemaining := (15 * time.Minute).Milliseconds()
+		if req2.TimeoutMillis != wantRemaining {
+			t.Fatalf("req2.TimeoutMillis = %d, want %d", req2.TimeoutMillis, wantRemaining)
+		}
+		if req2.ResumeFromStep != "implement" {
+			t.Fatalf("req2.ResumeFromStep = %q, want %q", req2.ResumeFromStep, "implement")
+		}
+
+		// Review feedback arrives while Run 2 is executing, and Run 2 succeeds with an open PR.
+		if _, added, err := e.Store.AddInput(t.Context(), ticket.ID, tickets.Input{
+			Kind:      tickets.EntryReview,
+			Author:    "bob",
+			Body:      "Please add a regression test",
+			SourceKey: "review:post-gate-followup",
+		}); err != nil || !added {
+			t.Fatalf("AddInput = (added=%v, err=%v)", added, err)
+		}
+		now = now.Add(5 * time.Minute)
+		if err := e.Complete(t.Context(), req2.RunID, succeed(protocol.OutcomePRReady, "Opened PR #7.")); err != nil {
+			t.Fatalf("Complete(RunSucceeded): %v", err)
+		}
+
+		got, err := e.Store.Ticket(t.Context(), ticket.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State != tickets.StateWorking {
+			t.Fatalf("state = %q, want %q", got.State, tickets.StateWorking)
+		}
+		if got.RemainingTimeoutMillis != nil {
+			t.Fatalf("RemainingTimeoutMillis = %d, want nil", *got.RemainingTimeoutMillis)
+		}
+		if got.Gate == nil || got.Gate.Decision != tickets.GateDecisionApproved || got.Gate.DecidedBy != "alice" || got.Gate.Reason != "ship it" {
+			t.Fatalf("gate history = %+v, want preserved approval", got.Gate)
+		}
+
+		// Run 3 is a brand-new full follow-up run and receives the full 60m preset timeout.
+		req3 := assignRun(t, e)
+		wantFull := (60 * time.Minute).Milliseconds()
+		if req3.TimeoutMillis != wantFull {
+			t.Fatalf("req3.TimeoutMillis = %d, want full preset timeout %d", req3.TimeoutMillis, wantFull)
+		}
+		if req3.ResumeFromStep != "" || req3.Checkpoint != nil {
+			t.Fatalf("req3 resume = (%q, %+v), want empty", req3.ResumeFromStep, req3.Checkpoint)
+		}
+
+		// If Run 3 pauses at a gate after 20m, remaining budget is computed from full 60m (40m), not stale 15m.
+		now = now.Add(20 * time.Minute)
+		if err := e.Complete(t.Context(), req3.RunID, protocol.Completion{
+			State:      tickets.RunWaiting,
+			GateStep:   "approve-spec",
+			Checkpoint: &protocol.Checkpoint{FailedStep: "approve-spec", HeadSHA: "def456", BaseRef: "origin/main"},
+		}); err != nil {
+			t.Fatalf("Complete(Run 3 RunWaiting): %v", err)
+		}
+		paused3, err := e.Store.Ticket(t.Context(), ticket.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantAfterRun3 := (40 * time.Minute).Milliseconds()
+		if paused3.RemainingTimeoutMillis == nil || *paused3.RemainingTimeoutMillis != wantAfterRun3 {
+			t.Fatalf("paused3.RemainingTimeoutMillis = %v, want %d", paused3.RemainingTimeoutMillis, wantAfterRun3)
+		}
+	})
+
+	t.Run("control-plane default timeout", func(t *testing.T) {
+		e := newEngine(t)
+		e.RunTimeout = 40 * time.Minute
+		e.Factory = &factory.Factory{Presets: map[string]factory.Preset{
+			"default": {
+				Name: "default",
+				Steps: []runner.Step{
+					{Name: "checkout", Run: "checkout.sh"},
+					{Name: "approve-spec", Gate: &runner.Gate{Message: "Build?"}},
+					{Name: "implement", Run: "implement.sh"},
+				},
+			},
+		}}
+		e.FindPR = func(context.Context, string, string) (*PR, error) {
+			return &PR{Number: 9}, nil
+		}
+		now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+		e.now = func() time.Time { return now }
+		e.Store.SetClock(func() time.Time { return now })
+
+		ticket := newTicket(t, e, "api")
+		req1 := assignRun(t, e)
+		now = now.Add(30 * time.Minute)
+		if err := e.Complete(t.Context(), req1.RunID, protocol.Completion{
+			State:      tickets.RunWaiting,
+			GateStep:   "approve-spec",
+			Checkpoint: &protocol.Checkpoint{FailedStep: "approve-spec", HeadSHA: "abc123"},
+		}); err != nil {
+			t.Fatalf("Complete(RunWaiting): %v", err)
+		}
+		if _, err := e.Store.ApproveGate(t.Context(), ticket.ID, "alice", "", "implement"); err != nil {
+			t.Fatalf("ApproveGate: %v", err)
+		}
+		req2 := assignRun(t, e)
+		if req2.TimeoutMillis != (10 * time.Minute).Milliseconds() {
+			t.Fatalf("req2.TimeoutMillis = %d, want %d", req2.TimeoutMillis, (10 * time.Minute).Milliseconds())
+		}
+		if _, added, err := e.Store.AddInput(t.Context(), ticket.ID, tickets.Input{
+			Kind:      tickets.EntryComment,
+			Author:    "bob",
+			Body:      "Follow up",
+			SourceKey: "comment:default-timeout",
+		}); err != nil || !added {
+			t.Fatalf("AddInput = (added=%v, err=%v)", added, err)
+		}
+		if err := e.Complete(t.Context(), req2.RunID, succeed(protocol.OutcomePRReady, "Opened PR #9.")); err != nil {
+			t.Fatalf("Complete(RunSucceeded): %v", err)
+		}
+
+		req3 := assignRun(t, e)
+		wantDefault := (40 * time.Minute).Milliseconds()
+		if req3.TimeoutMillis != wantDefault {
+			t.Fatalf("req3.TimeoutMillis = %d, want default timeout %d", req3.TimeoutMillis, wantDefault)
+		}
+		if req3.ResumeFromStep != "" {
+			t.Fatalf("req3.ResumeFromStep = %q, want empty", req3.ResumeFromStep)
+		}
+	})
+
+	t.Run("interrupted post-gate run preserves remaining timeout", func(t *testing.T) {
+		e := newEngine(t)
+		e.Factory = &factory.Factory{Presets: map[string]factory.Preset{
+			"default": {
+				Name:    "default",
+				Timeout: 60 * time.Minute,
+				Steps: []runner.Step{
+					{Name: "checkout", Run: "checkout.sh"},
+					{Name: "approve-spec", Gate: &runner.Gate{Message: "Build?"}},
+					{Name: "implement", Run: "implement.sh"},
+				},
+			},
+		}}
+		now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+		e.now = func() time.Time { return now }
+		e.Store.SetClock(func() time.Time { return now })
+
+		ticket := newTicket(t, e, "api")
+		req1 := assignRun(t, e)
+		now = now.Add(45 * time.Minute)
+		if err := e.Complete(t.Context(), req1.RunID, protocol.Completion{
+			State:      tickets.RunWaiting,
+			GateStep:   "approve-spec",
+			Checkpoint: &protocol.Checkpoint{FailedStep: "approve-spec", HeadSHA: "abc123"},
+		}); err != nil {
+			t.Fatalf("Complete(RunWaiting): %v", err)
+		}
+		if _, err := e.Store.ApproveGate(t.Context(), ticket.ID, "alice", "", "implement"); err != nil {
+			t.Fatalf("ApproveGate: %v", err)
+		}
+
+		wantRemaining := (15 * time.Minute).Milliseconds()
+		req2 := assignRun(t, e)
+		if req2.TimeoutMillis != wantRemaining || req2.ResumeFromStep != "implement" {
+			t.Fatalf("req2 = (timeout=%d, resume=%q), want (%d, implement)", req2.TimeoutMillis, req2.ResumeFromStep, wantRemaining)
+		}
+
+		// Runner shutdown reports RunCancelled on a working ticket -> RunInterrupted.
+		if err := e.Complete(t.Context(), req2.RunID, protocol.Completion{State: tickets.RunCancelled}); err != nil {
+			t.Fatalf("Complete(RunCancelled): %v", err)
+		}
+		req3 := assignRun(t, e)
+		if req3.TimeoutMillis != wantRemaining || req3.ResumeFromStep != "implement" || req3.Checkpoint == nil || req3.Checkpoint.HeadSHA != "abc123" {
+			t.Fatalf("req3 after runner shutdown = (timeout=%d, resume=%q, cp=%+v), want (%d, implement, abc123)", req3.TimeoutMillis, req3.ResumeFromStep, req3.Checkpoint, wantRemaining)
+		}
+
+		// Lease expiry marks Run 3 as RunInterrupted -> replacement Run 4 still keeps remaining budget.
+		now = now.Add(LeaseDuration + time.Second)
+		req4 := assignRun(t, e)
+		if req4.TimeoutMillis != wantRemaining || req4.ResumeFromStep != "implement" || req4.Checkpoint == nil || req4.Checkpoint.HeadSHA != "abc123" {
+			t.Fatalf("req4 after lease expiry = (timeout=%d, resume=%q, cp=%+v), want (%d, implement, abc123)", req4.TimeoutMillis, req4.ResumeFromStep, req4.Checkpoint, wantRemaining)
+		}
+	})
+}
+
 func TestAssignFailsRunWhenRemainingTimeoutBudgetExhausted(t *testing.T) {
 	e := newEngine(t)
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
