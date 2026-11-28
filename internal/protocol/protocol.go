@@ -1,5 +1,13 @@
 package protocol
 
+import "regexp"
+
+var validControlFileName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// ValidControlFileName reports whether name is a safe single-segment filename
+// inside $MACHINIST_DIR (no slashes, no leading dot, no path traversal).
+func ValidControlFileName(name string) bool { return validControlFileName.MatchString(name) }
+
 // StepsHarness is the one kind of run: a preset's steps. A runner that does not
 // offer it is an older runner that cannot run steps.
 const StepsHarness = "steps"
@@ -41,9 +49,13 @@ type Completion struct {
 	Ship *Ship `json:"ship,omitempty"`
 	// FailedStep names the step that failed or timed out, when any.
 	FailedStep string `json:"failed_step,omitempty"`
+	// GateStep names the gate step that paused the run, when State is waiting.
+	GateStep string `json:"gate_step,omitempty"`
+	// GateDetails holds the optional details file body read at a gate step.
+	GateDetails string `json:"gate_details,omitempty"`
 	// Checkpoint carries workspace commits, uncommitted changes and control
-	// files saved when a step after checkout fails, so the job can retry from
-	// the failed step.
+	// files saved when a step after checkout fails or pauses at a gate, so the
+	// job can resume from a later step.
 	Checkpoint *Checkpoint `json:"checkpoint,omitempty"`
 }
 
@@ -56,12 +68,13 @@ var CheckpointControlFiles = []string{
 	"merge-gate.json",
 }
 
-// Checkpoint is the workspace state saved when a step after checkout fails,
-// bounded to MaxPatchBytes in total payload size.
+// Checkpoint is the workspace state saved when a step after checkout fails or
+// pauses at a gate, bounded to MaxPatchBytes in total payload size.
 type Checkpoint struct {
 	FailedStep   string            `json:"failed_step"`
 	HeadSHA      string            `json:"head_sha,omitempty"`
 	BaseRef      string            `json:"base_ref,omitempty"`
+	BaseSHA      string            `json:"base_sha,omitempty"`
 	Patch        []byte            `json:"patch,omitempty"`
 	Worktree     []byte            `json:"worktree,omitempty"`
 	ControlFiles map[string]string `json:"control_files,omitempty"`
@@ -72,7 +85,7 @@ func (c *Checkpoint) SizeBytes() int {
 	if c == nil {
 		return 0
 	}
-	total := len(c.FailedStep) + len(c.HeadSHA) + len(c.BaseRef) + len(c.Patch) + len(c.Worktree)
+	total := len(c.FailedStep) + len(c.HeadSHA) + len(c.BaseRef) + len(c.BaseSHA) + len(c.Patch) + len(c.Worktree)
 	for name, body := range c.ControlFiles {
 		total += len(name) + len(body)
 	}
@@ -112,6 +125,9 @@ const (
 	PatchFile = "change.patch"
 	// MaxPatchBytes caps a saved patch. A larger one is not kept.
 	MaxPatchBytes = 4 << 20
+	// MaxControlFileBytes caps a single control file read from $MACHINIST_DIR
+	// (such as result.md or a gate's details file).
+	MaxControlFileBytes = 64 << 10
 )
 
 // GitHubToken is a new token for a run's repository, for a runner whose run
@@ -122,8 +138,10 @@ type GitHubToken struct {
 
 // StageSkipped is the state of a stage that never ran, because an earlier
 // stage ended the run or was skipped when resuming from a checkpoint.
+// StageWaiting is the state of a gate stage that paused the run for approval.
 const (
 	StageSkipped        = "skipped"
+	StageWaiting        = "waiting"
 	StageOutcomeResumed = "resumed"
 )
 

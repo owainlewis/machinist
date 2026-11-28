@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	maxControlFile = 64 << 10
+	maxControlFile = protocol.MaxControlFileBytes
 	defaultSummary = "Every step passed."
 )
 
@@ -193,7 +193,11 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 	output := RunResult{State: StateSucceeded}
 	results := make([]protocol.StageResult, len(request.Steps))
 	for index, step := range request.Steps {
-		results[index] = protocol.StageResult{Name: step.Name, Kind: "step", State: protocol.StageSkipped}
+		kind := "step"
+		if step.Gate != nil {
+			kind = "gate"
+		}
+		results[index] = protocol.StageResult{Name: step.Name, Kind: kind, State: protocol.StageSkipped}
 	}
 	resumeIdx := -1
 	checkoutIdx := -1
@@ -220,6 +224,60 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 				break
 			}
 			restored = true
+		}
+		if step.Gate != nil {
+			entry := &results[index]
+			if errors.Is(ctx.Err(), context.Canceled) {
+				entry.State = string(StateCancelled)
+				entry.Error = "run cancelled"
+				output.State = StateCancelled
+				output.FailedStep = step.Name
+				output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
+				break
+			}
+			_ = log.append("step.started", "", "name="+step.Name)
+			var details string
+			var extraFiles []string
+			if step.Gate.Details != "" {
+				if !protocol.ValidControlFileName(step.Gate.Details) {
+					entry.State = string(StateFailed)
+					entry.Error = fmt.Sprintf("invalid gate details filename %q", step.Gate.Details)
+					output.State = StateFailed
+					output.FailedStep = step.Name
+					output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
+					break
+				}
+				var readErr error
+				details, readErr = readControlFile(workspace.Control, step.Gate.Details)
+				if readErr != nil {
+					entry.State = string(StateFailed)
+					entry.Error = fmt.Sprintf("read gate details %s: %v", step.Gate.Details, readErr)
+					output.State = StateFailed
+					output.FailedStep = step.Name
+					output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
+					break
+				}
+				extraFiles = append(extraFiles, step.Gate.Details)
+			}
+			cp, cpErr := captureCheckpoint(workspace, request.Branch, step.Name, extraFiles...)
+			if cpErr != nil {
+				entry.State = string(StateFailed)
+				if errors.Is(cpErr, errCheckpointTooLarge) {
+					entry.Error = fmt.Sprintf("cannot pause at gate %s: workspace checkpoint exceeds the %d MiB limit (%v)", step.Name, protocol.MaxPatchBytes>>20, cpErr)
+				} else {
+					entry.Error = fmt.Sprintf("cannot pause at gate %s: capture workspace checkpoint: %v", step.Name, cpErr)
+				}
+				output.State = StateFailed
+				output.FailedStep = step.Name
+				output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
+				break
+			}
+			entry.State = protocol.StageWaiting
+			output.State = StateWaiting
+			output.GateStep = step.Name
+			output.GateDetails = details
+			output.Checkpoint = cp
+			break
 		}
 		workspace.Environment = freshToken(ctx, request, workspace.Environment)
 		beforeResult, _ := readControlFile(workspace.Control, "result.md")
@@ -249,7 +307,9 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 					output.Report = &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: summary, FailedStep: step.Name}
 				}
 				if canCheckpointStep(request.Steps, index) {
-					output.Checkpoint = captureCheckpoint(workspace, request.Branch, step.Name)
+					if cp, cpErr := captureCheckpoint(workspace, request.Branch, step.Name); cpErr == nil {
+						output.Checkpoint = cp
+					}
 				}
 			}
 			break

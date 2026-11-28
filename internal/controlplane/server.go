@@ -451,6 +451,9 @@ func stepsFitInAToken(name string, preset factory.Preset, runDeadline time.Durat
 		run, source, fix = runDeadline, "run_timeout", "set run_timeout"
 	}
 	for _, step := range preset.Steps {
+		if step.Gate != nil {
+			continue
+		}
 		limit, from, change := run, source, fix+" or the step's timeout"
 		if own := time.Duration(step.TimeoutMillis) * time.Millisecond; own > 0 && own < run {
 			limit, from, change = own, "its own timeout", "set its timeout"

@@ -319,6 +319,12 @@ var postgresMigrations = []postgresMigration{
   WHERE source LIKE 'schedule:%' AND state IN ('working','waiting')`,
 		},
 	},
+	{
+		version: 8,
+		statements: []string{
+			`ALTER TABLE run_checkpoints ADD COLUMN IF NOT EXISTS base_sha TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

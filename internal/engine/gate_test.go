@@ -1,6 +1,10 @@
 package engine
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,5 +197,394 @@ func TestAssignFailsRunWhenRemainingTimeoutBudgetExhausted(t *testing.T) {
 	}
 	if msg := lastMessage(t, e, ticket.ID); msg == "" {
 		t.Fatal("expected failure message when budget exhausted")
+	}
+}
+
+func TestCompleteGatePopulatesMetadataAndFreesRunner(t *testing.T) {
+	e := newEngine(t)
+	e.Factory = &factory.Factory{Presets: map[string]factory.Preset{
+		"default": {
+			Name:    "default",
+			Timeout: time.Hour,
+			Steps: []runner.Step{
+				{Name: "checkout", Run: "checkout.sh"},
+				{Name: "spec", Run: "spec.sh"},
+				{
+					Name: "approve-spec",
+					Gate: &runner.Gate{
+						Message:       "Build this spec?",
+						TimeoutMillis: (24 * time.Hour).Milliseconds(),
+						Details:       "spec.md",
+					},
+				},
+				{Name: "implement", Run: "implement.sh"},
+			},
+		},
+	}}
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	e.now = func() time.Time { return now }
+	e.Store.SetClock(func() time.Time { return now })
+
+	ticket := newTicket(t, e, "api")
+	req := assignRun(t, e)
+
+	now = now.Add(10 * time.Minute)
+	if err := e.Complete(t.Context(), req.RunID, protocol.Completion{
+		State:       tickets.RunWaiting,
+		GateStep:    "approve-spec",
+		GateDetails: "# Spec\nBuild it.",
+		Checkpoint: &protocol.Checkpoint{
+			FailedStep:   "approve-spec",
+			HeadSHA:      "2222222222222222222222222222222222222222",
+			BaseRef:      "origin/HEAD",
+			BaseSHA:      "1111111111111111111111111111111111111111",
+			ControlFiles: map[string]string{"spec.md": "# Spec\nBuild it.\n"},
+		},
+		Stages: []protocol.StageResult{
+			{Name: "checkout", Kind: "step", State: tickets.RunSucceeded},
+			{Name: "spec", Kind: "step", State: tickets.RunSucceeded},
+			{Name: "approve-spec", Kind: "gate", State: protocol.StageWaiting},
+			{Name: "implement", Kind: "step", State: protocol.StageSkipped},
+		},
+	}); err != nil {
+		t.Fatalf("Complete(RunWaiting): %v", err)
+	}
+
+	// Runner slot is immediately free: no active run remains and Tick does not re-queue.
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	next, err := e.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || next != nil {
+		t.Fatalf("Assign while waiting = (%+v, %v), want nil", next, err)
+	}
+
+	got, err := e.Store.Ticket(t.Context(), ticket.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != tickets.StateWaiting || got.Gate == nil {
+		t.Fatalf("ticket = %+v", got)
+	}
+	if got.Gate.Step != "approve-spec" || got.Gate.Message != "Build this spec?" || got.Gate.Details != "# Spec\nBuild it." {
+		t.Fatalf("gate = %+v", got.Gate)
+	}
+	if got.Gate.WaitingSince == nil || !got.Gate.WaitingSince.Equal(now) {
+		t.Fatalf("WaitingSince = %v, want %v", got.Gate.WaitingSince, now)
+	}
+	wantTimeoutAt := now.Add(24 * time.Hour)
+	if got.Gate.TimeoutAt == nil || !got.Gate.TimeoutAt.Equal(wantTimeoutAt) {
+		t.Fatalf("TimeoutAt = %v, want %v", got.Gate.TimeoutAt, wantTimeoutAt)
+	}
+	if got.RemainingTimeoutMillis == nil || *got.RemainingTimeoutMillis != (50*time.Minute).Milliseconds() {
+		t.Fatalf("RemainingTimeoutMillis = %v, want 50m", got.RemainingTimeoutMillis)
+	}
+}
+
+func TestAutomationGateRequiresTimeout(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+
+	t.Run("automation without gate timeout fails immediately", func(t *testing.T) {
+		e := newEngine(t)
+		e.Factory = &factory.Factory{Presets: map[string]factory.Preset{
+			"deploy": {
+				Name:    "deploy",
+				Timeout: time.Hour,
+				Steps: []runner.Step{
+					{Name: "checkout", Run: "checkout.sh"},
+					{Name: "staging", Run: "deploy.sh staging"},
+					{Name: "approve-prod", Gate: &runner.Gate{Message: "Promote?"}},
+					{Name: "prod", Run: "deploy.sh prod"},
+				},
+			},
+		}}
+		e.now = func() time.Time { return now }
+		e.Store.SetClock(func() time.Time { return now })
+
+		tk, _, err := e.Store.CreateTicket(t.Context(), tickets.NewTicket{
+			Source:    "schedule:nightly-deploy",
+			Repo:      "owner/repo",
+			Title:     "Nightly deploy",
+			Body:      "Deploy nightly",
+			Agent:     "deploy",
+			CreatedBy: "automation",
+			SourceKey: "sched:nightly:1",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := assignRun(t, e)
+		if err := e.Complete(t.Context(), req.RunID, protocol.Completion{
+			State:      tickets.RunWaiting,
+			GateStep:   "approve-prod",
+			Checkpoint: &protocol.Checkpoint{FailedStep: "approve-prod", HeadSHA: "abc123"},
+		}); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+
+		got, err := e.Store.Ticket(t.Context(), tk.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State != tickets.StateFailed {
+			t.Fatalf("state = %q, want %q", got.State, tickets.StateFailed)
+		}
+		wantMsg := `Gate "approve-prod" has no timeout and cannot pause an automated job.`
+		if msg := lastMessage(t, e, tk.ID); msg != wantMsg {
+			t.Fatalf("message = %q, want %q", msg, wantMsg)
+		}
+		runs, err := e.Store.Runs(t.Context(), tk.ID)
+		if err != nil || len(runs) != 1 || runs[0].Status != tickets.RunFailed || runs[0].FailedStep != "approve-prod" {
+			t.Fatalf("runs = %+v, err = %v", runs, err)
+		}
+	})
+
+	t.Run("automation with gate timeout waits cleanly", func(t *testing.T) {
+		e := newEngine(t)
+		e.Factory = &factory.Factory{Presets: map[string]factory.Preset{
+			"deploy": {
+				Name:    "deploy",
+				Timeout: time.Hour,
+				Steps: []runner.Step{
+					{Name: "checkout", Run: "checkout.sh"},
+					{Name: "staging", Run: "deploy.sh staging"},
+					{
+						Name: "approve-prod",
+						Gate: &runner.Gate{
+							Message:       "Promote?",
+							TimeoutMillis: (24 * time.Hour).Milliseconds(),
+							Details:       "smoke.md",
+						},
+					},
+					{Name: "prod", Run: "deploy.sh prod"},
+				},
+			},
+		}}
+		e.now = func() time.Time { return now }
+		e.Store.SetClock(func() time.Time { return now })
+
+		tk, _, err := e.Store.CreateTicket(t.Context(), tickets.NewTicket{
+			Source:    "schedule:nightly-deploy",
+			Repo:      "owner/repo",
+			Title:     "Nightly deploy",
+			Body:      "Deploy nightly",
+			Agent:     "deploy",
+			CreatedBy: "automation",
+			SourceKey: "sched:nightly:2",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := assignRun(t, e)
+		if err := e.Complete(t.Context(), req.RunID, protocol.Completion{
+			State:       tickets.RunWaiting,
+			GateStep:    "approve-prod",
+			GateDetails: "smoke passed",
+			Checkpoint:  &protocol.Checkpoint{FailedStep: "approve-prod", HeadSHA: "abc123"},
+		}); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+
+		got, err := e.Store.Ticket(t.Context(), tk.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State != tickets.StateWaiting || got.Gate == nil {
+			t.Fatalf("ticket = %+v", got)
+		}
+		if got.Gate.Step != "approve-prod" || got.Gate.Message != "Promote?" || got.Gate.Details != "smoke passed" {
+			t.Fatalf("gate = %+v", got.Gate)
+		}
+		if got.Gate.TimeoutAt == nil || !got.Gate.TimeoutAt.Equal(now.Add(24*time.Hour)) {
+			t.Fatalf("TimeoutAt = %v, want %v", got.Gate.TimeoutAt, now.Add(24*time.Hour))
+		}
+	})
+}
+
+func TestGateSurvivesStoreReopenAndResumesOnDifferentRunner(t *testing.T) {
+	// Set up a real bare git repository for end-to-end checkpoint capture and resume.
+	bare := filepath.Join(t.TempDir(), "remote.git")
+	seed := t.TempDir()
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + t.TempDir(),
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=tester",
+			"GIT_AUTHOR_EMAIL=tester@example.test",
+			"GIT_COMMITTER_NAME=tester",
+			"GIT_COMMITTER_EMAIL=tester@example.test",
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit(filepath.Dir(bare), "init", "--bare", "--initial-branch=main", bare)
+	runGit(seed, "init", "--initial-branch=main")
+	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(seed, "add", "README.md")
+	runGit(seed, "commit", "-m", "Initial")
+	runGit(seed, "remote", "add", "origin", bare)
+	runGit(seed, "push", "-u", "origin", "main")
+
+	checkout := `git clone --quiet '` + bare + `' . && (git switch "$MACHINIST_BRANCH" 2>/dev/null || git switch -c "$MACHINIST_BRANCH")`
+	fac := &factory.Factory{Presets: map[string]factory.Preset{
+		"feature": {
+			Name:    "feature",
+			Timeout: time.Hour,
+			Steps: []runner.Step{
+				{Name: "checkout", Run: checkout},
+				{Name: "spec", Run: `
+echo "from runner-a" > work.txt
+git add work.txt
+git commit -m "Draft spec work"
+printf '# Approved Spec\nShip feature.\n' > "$MACHINIST_DIR/spec.md"
+`},
+				{
+					Name: "approve-spec",
+					Gate: &runner.Gate{
+						Message:       "Build this spec?",
+						TimeoutMillis: (72 * time.Hour).Milliseconds(),
+						Details:       "spec.md",
+					},
+				},
+				{Name: "implement", Run: `
+grep -q "from runner-a" work.txt
+grep -q "Ship feature." "$MACHINIST_DIR/spec.md"
+printf 'Finished on runner-b.\n' > "$MACHINIST_DIR/result.md"
+`},
+			},
+		},
+	}}
+
+	dbPath := filepath.Join(t.TempDir(), "machinist.db")
+	store1, err := tickets.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	store1.SetClock(func() time.Time { return now })
+	e1 := New(Options{Store: store1, Factory: fac, RunTimeout: time.Hour, Handle: "bot"})
+	e1.now = func() time.Time { return now }
+
+	tk, _, err := store1.CreateTicket(t.Context(), tickets.NewTicket{
+		Source:    "api",
+		Repo:      "owner/repo",
+		Title:     "Add feature",
+		Body:      "Build it",
+		Agent:     "feature",
+		CreatedBy: "alice",
+		SourceKey: "api:reopen:1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e1.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Runner A claims and executes up to the gate.
+	req1, err := e1.Assign(t.Context(), "runner-a", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || req1 == nil {
+		t.Fatalf("Assign(runner-a) = (%+v, %v)", req1, err)
+	}
+	wsA, err := runner.PrepareWorkspace(runner.WorkspaceOptions{
+		Request:     *req1,
+		Root:        t.TempDir(),
+		GitHubToken: "tok",
+		Environment: []string{"PATH=" + os.Getenv("PATH")},
+		Home:        t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resA := runner.RunSteps(t.Context(), *req1, wsA, t.TempDir())
+	if resA.State != runner.StateWaiting || resA.GateStep != "approve-spec" || resA.Checkpoint == nil {
+		t.Fatalf("resA = %+v", resA)
+	}
+	now = now.Add(5 * time.Minute)
+	if err := e1.Complete(t.Context(), req1.RunID, protocol.Completion{
+		State:       string(resA.State),
+		GateStep:    resA.GateStep,
+		GateDetails: resA.GateDetails,
+		Checkpoint:  resA.Checkpoint,
+		Stages:      resA.Stages,
+	}); err != nil {
+		t.Fatalf("e1.Complete: %v", err)
+	}
+
+	// Close the store completely (simulating control-plane restart).
+	if err := store1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen the store and construct a fresh Engine instance.
+	store2, err := tickets.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store2.Close() })
+	now = now.Add(2 * time.Hour)
+	store2.SetClock(func() time.Time { return now })
+	e2 := New(Options{Store: store2, Factory: fac, RunTimeout: time.Hour, Handle: "bot"})
+	e2.now = func() time.Time { return now }
+
+	reloaded, err := store2.Ticket(t.Context(), tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.State != tickets.StateWaiting || reloaded.Gate == nil || reloaded.Gate.Step != "approve-spec" || reloaded.Gate.Message != "Build this spec?" || !strings.Contains(reloaded.Gate.Details, "Ship feature.") {
+		t.Fatalf("reloaded ticket = %+v", reloaded)
+	}
+
+	// Approve the gate and let Runner B (a different runner with a fresh workspace) resume.
+	if _, err := store2.ApproveGate(t.Context(), tk.ID, "alice", "looks great", "implement"); err != nil {
+		t.Fatalf("ApproveGate: %v", err)
+	}
+	if err := e2.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	req2, err := e2.Assign(t.Context(), "runner-b", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || req2 == nil {
+		t.Fatalf("Assign(runner-b) = (%+v, %v)", req2, err)
+	}
+	if req2.ResumeFromStep != "implement" || req2.Checkpoint == nil || req2.Checkpoint.BaseSHA == "" {
+		t.Fatalf("req2 resume metadata = (%q, %+v)", req2.ResumeFromStep, req2.Checkpoint)
+	}
+
+	wsB, err := runner.PrepareWorkspace(runner.WorkspaceOptions{
+		Request:     *req2,
+		Root:        t.TempDir(),
+		GitHubToken: "tok",
+		Environment: []string{"PATH=" + os.Getenv("PATH")},
+		Home:        t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resB := runner.RunSteps(t.Context(), *req2, wsB, t.TempDir())
+	if resB.State != runner.StateSucceeded || resB.Report == nil || resB.Report.Summary != "Finished on runner-b." {
+		t.Fatalf("resB = %+v", resB)
+	}
+	if err := e2.Complete(t.Context(), req2.RunID, protocol.Completion{
+		State:  string(resB.State),
+		Report: resB.Report,
+		Stages: resB.Stages,
+	}); err != nil {
+		t.Fatalf("e2.Complete: %v", err)
+	}
+
+	final, err := store2.Ticket(t.Context(), tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.State != tickets.StateDone {
+		t.Fatalf("final.State = %q, want %q", final.State, tickets.StateDone)
 	}
 }
