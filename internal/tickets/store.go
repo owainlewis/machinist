@@ -1940,7 +1940,7 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 				return err
 			}
 		}
-		if transition.State != StateWorking {
+		if clearResume || transition.State != StateWorking {
 			if _, err := q.ExecContext(ctx, `UPDATE tickets SET remaining_timeout_ms=NULL WHERE id=?`, ticket.ID); err != nil {
 				return err
 			}
