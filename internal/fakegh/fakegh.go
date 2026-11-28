@@ -42,7 +42,12 @@ case "$1 $2" in
   case "$*" in
   *--json*)
     state=$(sed -n 's/.*"number":'"$number"',"state":"\([A-Z]*\)".*/\1/p' "$file")
-    printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"fakehead"}\n' "$number" "$number" "$state";;
+    merge_sha=$(sed -n 's/.*"mergeCommit":{"oid":"\([^"]*\)"}.*/\1/p' "$file")
+    if [ "$state" = MERGED ] && [ -n "$merge_sha" ]; then
+      printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"fakehead","mergeCommit":{"oid":"%%s"}}\n' "$number" "$number" "$state" "$merge_sha"
+    else
+      printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"fakehead","mergeCommit":null}\n' "$number" "$number" "$state"
+    fi;;
   *) echo "https://github.com/owner/repo/pull/$number";;
   esac
   exit 0;;
@@ -72,8 +77,10 @@ case "$1 $2" in
   number=$3
   if [ -f "$dir/merge-refused-$number" ]; then cat "$dir/merge-refused-$number" >&2; exit 1; fi
   echo "$number" >> "$dir/merged"
+  merge_sha=$(cat "$dir/merge-sha-$number" 2>/dev/null || true)
+  if [ -z "$merge_sha" ]; then merge_sha="fakemergesha"; fi
   for list in "$dir"/prlist-*; do
-    [ -f "$list" ] && sed -i.bak "s/\"number\":$number,\"state\":\"OPEN\"/\"number\":$number,\"state\":\"MERGED\",\"mergedAt\":\"2026-01-02T03:04:05Z\"/" "$list" && rm -f "$list.bak"
+    [ -f "$list" ] && sed -i.bak "s/\"number\":$number,\"state\":\"OPEN\"/\"number\":$number,\"state\":\"MERGED\",\"mergedAt\":\"2026-01-02T03:04:05Z\",\"mergeCommit\":{\"oid\":\"$merge_sha\"}/" "$list" && rm -f "$list.bak"
   done
   exit 0;;
 "pr comment")
@@ -237,6 +244,12 @@ func (g *GitHub) SetBranchPR(branch string, number int, state string, fork bool)
 func (g *GitHub) SetBranchPRs(branch string, list []map[string]any) {
 	g.t.Helper()
 	g.write("prlist-"+strings.ReplaceAll(branch, "/", "_"), list)
+}
+
+// SetMergeSHA sets the merge commit SHA returned after pr merge for number.
+func (g *GitHub) SetMergeSHA(number int, sha string) {
+	g.t.Helper()
+	g.writeText("merge-sha-"+strconv.Itoa(number), sha)
 }
 
 // SetReviews sets a PR's reviews, as GitHub's REST API lists them.
