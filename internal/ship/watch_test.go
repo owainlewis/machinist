@@ -2,6 +2,7 @@ package ship
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -518,4 +519,120 @@ func TestLookNeverStewardsHumanCommitsOrNonConflictHolds(t *testing.T) {
 			t.Fatalf("got = %+v", got)
 		}
 	})
+}
+
+func TestLookWaitsOnUnknownMergeStateThenMerges(t *testing.T) {
+	// Even when CI took longer than StartGrace, encountering UNKNOWN after checks
+	// pass must wait for GitHub to finish computing mergeability rather than
+	// immediately calling Merge or timing out on Watch.Since.
+	github := &fakeGitHub{
+		views:    []PullRequest{open("sha1", "UNKNOWN"), open("sha1", "UNKNOWN"), open("sha1", "CLEAN")},
+		checks:   [][]Check{passed},
+		mergeSHA: "mergedsha",
+	}
+	watch := Watch{Since: start, Head: "sha1"}
+
+	t1 := start.Add(10 * time.Minute)
+	first := look(t, github, watch, t1)
+	if first.Outcome != Waiting || len(github.merged) != 0 || !first.Watch.UnknownSince.Equal(t1) {
+		t.Fatalf("first look = %+v, merged %v", first, github.merged)
+	}
+	// Verify UnknownSince persists across JSON serialization (as stored by the engine)
+	// and is omitted when zero.
+	raw, err := json.Marshal(first.Watch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTripped Watch
+	if err := json.Unmarshal(raw, &roundTripped); err != nil {
+		t.Fatal(err)
+	}
+	if !roundTripped.UnknownSince.Equal(t1) {
+		t.Fatalf("round-tripped UnknownSince = %v, want %v", roundTripped.UnknownSince, t1)
+	}
+	zeroRaw, err := json.Marshal(watch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(zeroRaw), "unknown_since") {
+		t.Fatalf("zero UnknownSince should be omitted from JSON, got %s", zeroRaw)
+	}
+
+	t2 := t1.Add(StartGrace - time.Second)
+	second := look(t, github, roundTripped, t2)
+	if second.Outcome != Waiting || len(github.merged) != 0 {
+		t.Fatalf("second look = %+v, merged %v", second, github.merged)
+	}
+
+	t3 := t1.Add(StartGrace)
+	third := look(t, github, second.Watch, t3)
+	if third.Outcome != Merged || third.MergeSHA != "mergedsha" || !slices.Equal(github.merged, []string{"sha1"}) {
+		t.Fatalf("third look = %+v, merged %v", third, github.merged)
+	}
+}
+
+func TestLookWaitsOnUnknownMergeStateAfterRefusedMergeThenMerges(t *testing.T) {
+	github := &fakeGitHub{
+		views:    []PullRequest{open("sha1", "CLEAN"), open("sha1", "UNKNOWN"), open("sha1", "CLEAN")},
+		checks:   [][]Check{passed},
+		refuse:   []string{"Pull Request is not mergeable", ""},
+		mergeSHA: "mergedsha",
+	}
+	t1 := start.Add(10 * time.Minute)
+	first := look(t, github, Watch{Since: start, Head: "sha1"}, t1)
+	if first.Outcome != Waiting || len(github.merged) != 1 {
+		t.Fatalf("first look = %+v, merged %v", first, github.merged)
+	}
+
+	second := look(t, github, first.Watch, t1.Add(30*time.Second))
+	if second.Outcome != Merged || second.MergeSHA != "mergedsha" || len(github.merged) != 2 {
+		t.Fatalf("second look = %+v, merged %v", second, github.merged)
+	}
+}
+
+func TestLookLeavesItOpenWhenUnknownMergeStatePersistsPastGrace(t *testing.T) {
+	github := &fakeGitHub{
+		views:  []PullRequest{open("sha1", "UNKNOWN")},
+		checks: [][]Check{passed},
+	}
+	t1 := start.Add(10 * time.Minute)
+	first := look(t, github, Watch{Since: start, Head: "sha1"}, t1)
+	if first.Outcome != Waiting || len(github.merged) != 0 {
+		t.Fatalf("first look = %+v, merged %v", first, github.merged)
+	}
+
+	early := look(t, github, first.Watch, t1.Add(StartGrace-time.Second))
+	if early.Outcome != Waiting || len(github.merged) != 0 {
+		t.Fatalf("early look = %+v, merged %v", early, github.merged)
+	}
+
+	expired := look(t, github, early.Watch, t1.Add(StartGrace))
+	if expired.Outcome != LeftOpen || expired.Steward != nil || len(github.merged) != 0 {
+		t.Fatalf("expired look = %+v, merged %v", expired, github.merged)
+	}
+	if !strings.Contains(expired.Message, "GitHub did not finish computing") {
+		t.Fatalf("expired message = %q, want clear mergeability reason", expired.Message)
+	}
+}
+
+func TestLookLeavesItOpenWhenFlappingCleanAndUnknownPersistsPastGrace(t *testing.T) {
+	github := &fakeGitHub{
+		views:  []PullRequest{open("sha1", "CLEAN"), open("sha1", "UNKNOWN"), open("sha1", "CLEAN"), open("sha1", "UNKNOWN")},
+		checks: [][]Check{passed},
+		refuse: []string{"Pull Request is not mergeable"},
+	}
+	t1 := start.Add(10 * time.Minute)
+	first := look(t, github, Watch{Since: start, Head: "sha1"}, t1)
+	if first.Outcome != Waiting {
+		t.Fatalf("first look = %+v", first)
+	}
+	// Even if GitHub briefly reports CLEAN again before refusing and returning
+	// UNKNOWN, the grace window does not reset and eventually leaves the PR open.
+	expired := look(t, github, first.Watch, t1.Add(StartGrace))
+	if expired.Outcome != LeftOpen || expired.Steward != nil {
+		t.Fatalf("expired look = %+v", expired)
+	}
+	if !strings.Contains(expired.Message, "GitHub did not finish computing") {
+		t.Fatalf("expired message = %q, want clear mergeability reason", expired.Message)
+	}
 }
