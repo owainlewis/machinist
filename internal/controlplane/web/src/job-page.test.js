@@ -772,13 +772,12 @@ test("GatePanel submits Approve and Deny with optional reason and refreshes, or 
   assert.match(document.querySelector('.gate-panel [role="alert"]').textContent, /ticket is not waiting at a gate/);
 });
 
-test("JobView renders parent job link and Triggered jobs list with preset, state pill, and link", { timeout: 30000 }, async context => {
+test("JobView renders parent job link and inline chained pipeline cards below the parent pipeline with child-aware polling", { timeout: 30000 }, async context => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
   context.after(() => server.close());
   const { JobView, pollJob } = await server.ssrLoadModule("/src/job-page.jsx");
-  const now = new Date().toISOString();
+  const stamp = new Date().toISOString();
 
-  // Parent job with triggered children omits Parent job fact and renders Triggered jobs panel.
   const parentDetail = {
     ticket: {
       id: "t_parent",
@@ -788,33 +787,98 @@ test("JobView renders parent job link and Triggered jobs list with preset, state
       state: "done",
       source: "linear",
       created_by: "alice",
-      created_at: now,
-      updated_at: now,
+      created_at: stamp,
+      updated_at: stamp,
     },
-    runs: [],
+    steps: [{ name: "checkout", agents: [] }, { name: "build", agents: [] }],
+    runs: [{
+      id: "run_parent",
+      status: "succeeded",
+      runner: "vm-main",
+      started_at: stamp,
+      ended_at: stamp,
+      stages: [
+        { name: "checkout", state: "succeeded", duration_millis: 2000 },
+        { name: "build", state: "succeeded", duration_millis: 10000 },
+      ],
+    }],
     children: [
-      { id: "t_child_1", preset: "gpu-tests", state: "running", title: "Ship billing v2" },
-      { id: "t_child_2", preset: "deploy", state: "done", title: "Ship billing v2" },
+      {
+        id: "t_child_1",
+        preset: "gpu-tests",
+        state: "running",
+        title: "Ship billing v2",
+        runner: "vm-gpu-1",
+        trigger_origin: "run-gpu",
+        steps: [
+          { name: "checkout", state: "succeeded", duration_millis: 3000 },
+          { name: "benchmark", state: "running" },
+        ],
+      },
+      {
+        id: "t_child_2",
+        preset: "deploy",
+        state: "waiting",
+        title: "Ship billing v2",
+        runner: "vm-deploy",
+        trigger_origin: "on_merge",
+        gate_step: "approve-prod",
+        gate_message: "Promote to production?",
+        steps: [
+          { name: "stage", state: "succeeded", duration_millis: 5000 },
+          { name: "approve-prod", state: "waiting" },
+          { name: "prod", state: "pending" },
+        ],
+      },
+      {
+        id: "t_child_3",
+        preset: "smoke",
+        state: "done",
+        title: "Ship billing v2",
+        runner: "vm-smoke",
+        trigger_origin: "start-smoke",
+        summary: "All 42 smoke checks passed.",
+        steps: [{ name: "smoke", state: "succeeded", duration_millis: 8000 }],
+      },
     ],
   };
   const parentHTML = renderToStaticMarkup(React.createElement(JobView, { detail: parentDetail }));
   assert.doesNotMatch(parentHTML, /Parent job/);
-  assert.match(parentHTML, /Triggered jobs/);
+  assert.match(parentHTML, /<section class="chained-pipelines" aria-labelledby="job-chained">/);
+  assert.ok(parentHTML.indexOf("Attempt 1") < parentHTML.indexOf("chained-pipelines"), "chained pipelines appear connected below the parent pipeline");
   assert.match(parentHTML, /href="#\/jobs\/t_child_1"/);
   assert.match(parentHTML, /<span class="preset-badge">gpu-tests<\/span>/);
   assert.match(parentHTML, /<span class="pill pill-info">.*?<span>Running<\/span><\/span>/);
+  assert.match(parentHTML, /from <code>run-gpu<\/code>/);
+  assert.match(parentHTML, /on vm-gpu-1/);
+  assert.match(parentHTML, /aria-label="gpu-tests pipeline"/);
+  assert.match(parentHTML, /<span class="pipeline-name">benchmark<\/span><span class="pipeline-meta">Running<\/span>/);
+
   assert.match(parentHTML, /href="#\/jobs\/t_child_2"/);
   assert.match(parentHTML, /<span class="preset-badge">deploy<\/span>/);
-  assert.match(parentHTML, /<span class="pill pill-success">.*?<span>Done<\/span><\/span>/);
+  assert.match(parentHTML, /on merge/);
+  assert.match(parentHTML, /Waiting at <code>approve-prod<\/code> — Promote to production\?/);
+  assert.match(parentHTML, />Review gate<\/a>/);
 
-  // pollJob keeps polling while a triggered child is still active, and stops once all children finish.
-  assert.equal(pollJob(parentDetail), true);
-  assert.equal(pollJob({
-    ...parentDetail,
-    children: [{ id: "t_child_2", preset: "deploy", state: "done", title: "Ship billing v2" }],
-  }), false);
+  assert.match(parentHTML, /href="#\/jobs\/t_child_3"/);
+  assert.match(parentHTML, /All 42 smoke checks passed\./);
 
-  // Child job shows Parent job link and Trigger source, and omits Triggered jobs panel when it has no children.
+  // pollJob keeps polling while any direct child is active (queued, running, waiting, waiting_for_ci)
+  // and stops once all direct children finish (done, failed, cancelled, needs_you).
+  for (const activeState of ["queued", "running", "waiting", "waiting_for_ci"]) {
+    assert.equal(pollJob({
+      ...parentDetail,
+      children: [{ id: "t_c", preset: "deploy", state: activeState, title: "Child" }],
+    }), true, `pollJob must keep polling while child is ${activeState}`);
+  }
+  for (const endedState of ["done", "failed", "cancelled", "needs_you"]) {
+    assert.equal(pollJob({
+      ...parentDetail,
+      children: [{ id: "t_c", preset: "deploy", state: endedState, title: "Child" }],
+    }), false, `pollJob must stop when parent and child are finished (${endedState})`);
+  }
+
+  // Child job shows Parent job link and Trigger source, and omits chained pipelines when it has no children.
   const childDetail = {
     ticket: {
       id: "t_child_1",
@@ -825,8 +889,8 @@ test("JobView renders parent job link and Triggered jobs list with preset, state
       source: "trigger",
       parent_ticket_id: "t_parent",
       created_by: "trigger",
-      created_at: now,
-      updated_at: now,
+      created_at: stamp,
+      updated_at: stamp,
     },
     parent_id: "t_parent",
     runs: [],
@@ -834,5 +898,255 @@ test("JobView renders parent job link and Triggered jobs list with preset, state
   const childHTML = renderToStaticMarkup(React.createElement(JobView, { detail: childDetail }));
   assert.match(childHTML, /<dt>Parent job<\/dt><dd><a class="job-parent-link" href="#\/jobs\/t_parent">t_parent<\/a><\/dd>/);
   assert.match(childHTML, /data-source="trigger".*?<span>Trigger<\/span>/);
-  assert.doesNotMatch(childHTML, /Triggered jobs/);
+  assert.doesNotMatch(childHTML, /chained-pipelines/);
+});
+
+test("gate-resumed runs render as one unified pipeline with pre-gate logs, resolved gate, and collapsed restore", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/jobs/t_1" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "HTMLElement", "MouseEvent", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  const b64 = text => Buffer.from(text).toString("base64");
+  const runEvents = {
+    run_1: [
+      { type: "step.started", message: "name=checkout", time: "2026-11-29T10:00:00Z" },
+      { type: "process.output", stream: "stdout", encoding: "base64", data: b64("Cloned origin/main\n") },
+      { type: "step.started", message: "name=spec", time: "2026-11-29T10:00:04Z" },
+      { type: "process.output", stream: "stdout", encoding: "base64", data: b64("Wrote design spec\n") },
+    ],
+    run_2: [
+      { type: "step.started", message: "name=checkout", time: "2026-11-29T10:20:00Z" },
+      { type: "process.output", stream: "stderr", encoding: "base64", data: b64("Switched to a new branch 'machinist/t_1'\n") },
+      { type: "step.started", message: "name=implement", time: "2026-11-29T10:20:02Z" },
+      { type: "process.output", stream: "stdout", encoding: "base64", data: b64("Implemented feature\n") },
+    ],
+  };
+  globalThis.fetch = async url => {
+    const match = /\/api\/v1\/runs\/([^/]+)\/events/.exec(url);
+    const events = match ? runEvents[match[1]] || [] : [];
+    return { ok: true, status: 200, json: async () => ({ events, cursor: events.length }) };
+  };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+
+  const detail = {
+    ticket: {
+      ...ticket,
+      state: "done",
+      gate: { decision: "approved", decided_by: "alice", reason: "Looks solid" },
+    },
+    entries: [
+      { id: 1, kind: "comment", author: "alice", body: 'Approved gate "approve-spec": Looks solid', created_at: "2026-11-29T10:19:55Z" },
+    ],
+    steps: [
+      { name: "checkout", agents: [] },
+      { name: "spec", agents: [] },
+      { name: "approve-spec", agents: [] },
+      { name: "implement", agents: [] },
+    ],
+    runs: [
+      {
+        id: "run_1",
+        status: "waiting",
+        runner: "vm-1",
+        started_at: "2026-11-29T10:00:00Z",
+        ended_at: "2026-11-29T10:00:34Z",
+        stages: [
+          { name: "checkout", kind: "step", state: "succeeded", duration_millis: 4000 },
+          { name: "spec", kind: "step", state: "succeeded", duration_millis: 30000 },
+          { name: "approve-spec", kind: "gate", state: "waiting", duration_millis: 0 },
+          { name: "implement", kind: "step", state: "skipped" },
+        ],
+      },
+      {
+        id: "run_2",
+        status: "succeeded",
+        runner: "vm-2",
+        resume_from_step: "implement",
+        started_at: "2026-11-29T10:20:00Z",
+        ended_at: "2026-11-29T10:20:42Z",
+        stages: [
+          { name: "checkout", kind: "step", state: "succeeded", duration_millis: 2000 },
+          { name: "spec", kind: "step", state: "skipped", outcome: "resumed" },
+          { name: "approve-spec", kind: "gate", state: "skipped", outcome: "resumed" },
+          { name: "implement", kind: "step", state: "succeeded", duration_millis: 40000 },
+        ],
+      },
+    ],
+  };
+
+  await act(async () => root.render(React.createElement(JobView, { detail })));
+  for (let i = 0; i < 40 && !document.querySelector(".step-restore-summary"); i++) {
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+  }
+
+  // Only one Attempt 1 section exists; no Attempt 2 and no stale Waiting status.
+  const runSections = [...document.querySelectorAll("section.run")];
+  assert.equal(runSections.length, 1, "gate-resumed runs must stitch into one logical execution");
+  assert.equal(runSections[0].querySelector(".run-head h2").textContent, "Attempt 1");
+  assert.match(runSections[0].querySelector(".run-head").textContent, /succeeded on vm-2/);
+  assert.doesNotMatch(runSections[0].textContent, /Attempt 2|waiting on vm-1|Resumed/);
+
+  // Pipeline and step rows show green pre-gate steps, Approved gate with approver/reason, and post-gate step.
+  const stepRows = [...document.querySelectorAll("ol.steps > li.step")];
+  assert.deepEqual(
+    stepRows.map(li => [li.querySelector(".step-name").textContent, li.getAttribute("data-state"), li.querySelector(".step-time").textContent]),
+    [
+      ["checkout", "succeeded", "4s"],
+      ["spec", "succeeded", "30s"],
+      ["approve-spec", "approved", "Approved"],
+      ["implement", "succeeded", "40s"],
+    ],
+  );
+  assert.equal(stepRows[2].querySelector(".step-note").textContent, "by alice · Looks solid");
+
+  // Pre-gate checkout and spec are collapsed initially and expand to show pre-gate logs (never resumed checkout).
+  const checkoutBtn = stepRows[0].querySelector("button.step-row");
+  assert.equal(checkoutBtn.getAttribute("aria-expanded"), "false");
+  await act(async () => checkoutBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.match(stepRows[0].querySelector(".step-output").textContent, /Cloned origin\/main/);
+
+  const specBtn = stepRows[1].querySelector("button.step-row");
+  await act(async () => specBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.match(stepRows[1].querySelector(".step-output").textContent, /Wrote design spec/);
+
+  // Behind-the-scenes workspace restore is tucked into a collapsed <details> under the approved gate.
+  const restore = stepRows[2].querySelector("details.step-restore");
+  assert.ok(restore, "expected collapsed workspace-restore detail under approved gate");
+  assert.equal(restore.open, false, "successful workspace restore must stay collapsed by default");
+  assert.match(restore.querySelector(".step-restore-summary").textContent, /Workspace restored on vm-2/);
+  await act(async () => restore.querySelector(".step-restore-summary").dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  assert.equal(restore.open, true);
+  assert.match(restore.querySelector(".step-output").textContent, /Switched to a new branch/);
+});
+
+test("failed workspace restore auto-expands, denied/timed-out gates resolve cleanly, and genuine retries stay separate", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const page = detail => renderToStaticMarkup(React.createElement(JobView, { detail }));
+  const presetSteps = [
+    { name: "checkout", agents: [] },
+    { name: "spec", agents: [] },
+    { name: "approve-spec", agents: [] },
+    { name: "implement", agents: [] },
+  ];
+
+  // 1. Failed workspace restore auto-expands <details class="step-restore" open>.
+  const restoreFailed = page({
+    ticket: { ...ticket, state: "failed", gate: { decision: "approved", decided_by: "alice" } },
+    steps: presetSteps,
+    runs: [
+      {
+        id: "run_1",
+        status: "waiting",
+        runner: "vm-1",
+        started_at: now,
+        ended_at: now,
+        stages: [
+          { name: "checkout", kind: "step", state: "succeeded", duration_millis: 4000 },
+          { name: "spec", kind: "step", state: "succeeded", duration_millis: 15000 },
+          { name: "approve-spec", kind: "gate", state: "waiting" },
+          { name: "implement", kind: "step", state: "skipped" },
+        ],
+      },
+      {
+        id: "run_2",
+        status: "failed",
+        runner: "vm-2",
+        resume_from_step: "implement",
+        started_at: now,
+        ended_at: now,
+        stages: [
+          { name: "checkout", kind: "step", state: "failed", duration_millis: 1000, error: "git fetch exited 128" },
+          { name: "spec", kind: "step", state: "skipped", outcome: "resumed" },
+          { name: "approve-spec", kind: "gate", state: "skipped", outcome: "resumed" },
+          { name: "implement", kind: "step", state: "skipped" },
+        ],
+      },
+    ],
+  });
+  assert.doesNotMatch(restoreFailed, /Attempt 2/);
+  assert.match(restoreFailed, /<details class="step-restore" data-state="failed" open="">/);
+  assert.match(restoreFailed, /Workspace restore failed on vm-2/);
+  assert.match(restoreFailed, /git fetch exited 128/);
+
+  // 2. Denied gate renders Denied (not stale Waiting).
+  const denied = page({
+    ticket: { ...ticket, state: "cancelled", gate: { decision: "denied", decided_by: "carol", reason: "Hold off" } },
+    steps: presetSteps,
+    runs: [{
+      id: "run_1",
+      status: "waiting",
+      runner: "vm-1",
+      started_at: now,
+      ended_at: now,
+      stages: [
+        { name: "checkout", kind: "step", state: "succeeded", duration_millis: 3000 },
+        { name: "spec", kind: "step", state: "succeeded", duration_millis: 12000 },
+        { name: "approve-spec", kind: "gate", state: "waiting" },
+        { name: "implement", kind: "step", state: "skipped" },
+      ],
+    }],
+  });
+  assert.match(denied, /<li class="step" data-state="denied">.*approve-spec.*by carol · Hold off.*Denied/);
+  assert.doesNotMatch(denied, /waiting on vm-1/);
+
+  // 3. Timed-out gate renders Timed out (not stale Waiting).
+  const timedOut = page({
+    ticket: { ...ticket, state: "cancelled", gate: { decision: "timed_out" } },
+    steps: presetSteps,
+    runs: [{
+      id: "run_1",
+      status: "waiting",
+      runner: "vm-1",
+      started_at: now,
+      ended_at: now,
+      stages: [
+        { name: "checkout", kind: "step", state: "succeeded", duration_millis: 3000 },
+        { name: "approve-spec", kind: "gate", state: "waiting" },
+      ],
+    }],
+  });
+  assert.match(timedOut, /<li class="step" data-state="timed_out">.*approve-spec.*Timed out/);
+  assert.doesNotMatch(timedOut, /waiting on vm-1/);
+
+  // 4. Genuine retry after failure (checkpoint retry) keeps Attempt 2 and Attempt 1 separate.
+  const retryAfterFail = page({
+    ticket: { ...ticket, state: "done" },
+    steps: presetSteps,
+    runs: [
+      { id: "run_1", status: "failed", runner: "vm-1", failed_step: "implement", started_at: now, ended_at: now },
+      { id: "run_2", status: "succeeded", runner: "vm-2", resume_from_step: "implement", started_at: now, ended_at: now },
+    ],
+  });
+  assert.match(retryAfterFail, /<h2>Attempt 2<\/h2>/);
+  assert.match(retryAfterFail, /resumed from implement/);
+  assert.match(retryAfterFail, /<h2>Attempt 1<\/h2>/);
+
+  // 5. Manual rerun / PR Steward requeue keeps Attempt 2 and Attempt 1 separate.
+  const manualRerun = page({
+    ticket: { ...ticket, state: "working" },
+    steps: presetSteps,
+    runs: [
+      { id: "run_1", status: "succeeded", runner: "vm-1", started_at: now, ended_at: now },
+      { id: "run_2", status: "running", runner: "vm-2", started_at: now },
+    ],
+  });
+  assert.match(manualRerun, /<h2>Attempt 2<\/h2>/);
+  assert.match(manualRerun, /<h2>Attempt 1<\/h2>/);
 });

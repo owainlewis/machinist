@@ -196,12 +196,202 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 	writeJSON(w, http.StatusOK, detail)
 }
 
+// childStepView is one step in a triggered child job's current/latest pipeline.
+type childStepView struct {
+	Name           string `json:"name"`
+	State          string `json:"state"`
+	DurationMillis int64  `json:"duration_millis,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
 // childJobView is one direct child job triggered by a parent job.
 type childJobView struct {
-	ID     string `json:"id"`
-	Preset string `json:"preset"`
-	State  string `json:"state"`
-	Title  string `json:"title"`
+	ID            string          `json:"id"`
+	Preset        string          `json:"preset"`
+	State         string          `json:"state"`
+	Title         string          `json:"title"`
+	Runner        string          `json:"runner,omitempty"`
+	TriggerOrigin string          `json:"trigger_origin,omitempty"`
+	Summary       string          `json:"summary,omitempty"`
+	GateStep      string          `json:"gate_step,omitempty"`
+	GateMessage   string          `json:"gate_message,omitempty"`
+	Steps         []childStepView `json:"steps,omitempty"`
+}
+
+func childTriggerOrigin(child tickets.Ticket, requestKey string) string {
+	if rest, ok := strings.CutPrefix(requestKey, "trigger:"); ok {
+		if _, step, ok := strings.Cut(rest, ":"); ok && step != "" {
+			return step
+		}
+	}
+	if strings.HasPrefix(requestKey, "on_merge:") || child.MergeSHA != "" {
+		return "on_merge"
+	}
+	return ""
+}
+
+func buildChildSteps(preset []stepView, child tickets.Ticket, runs []tickets.Run, started []string, state string) []childStepView {
+	if len(runs) == 0 {
+		if len(preset) == 0 {
+			return nil
+		}
+		steps := make([]childStepView, 0, len(preset))
+		for _, step := range preset {
+			steps = append(steps, childStepView{Name: step.Name, State: "pending"})
+		}
+		return steps
+	}
+
+	// Stitch gate-resumed runs into the latest logical execution.
+	start := len(runs) - 1
+	for start > 0 && runs[start].ResumeFromStep != "" && runs[start-1].Status == tickets.RunWaiting {
+		start--
+	}
+	group := runs[start:]
+
+	order := make([]string, 0)
+	seen := make(map[string]childStepView)
+	put := func(step childStepView) {
+		if _, ok := seen[step.Name]; !ok {
+			order = append(order, step.Name)
+		}
+		seen[step.Name] = step
+	}
+
+	for idx, run := range group {
+		isContinuation := idx > 0 && run.ResumeFromStep != ""
+		isLast := idx == len(group)-1
+		going := run.Status == tickets.RunRunning || run.Status == tickets.RunQueued
+		if isContinuation {
+			for name, existing := range seen {
+				if existing.State == protocol.StageWaiting {
+					existing.State = tickets.GateDecisionApproved
+					seen[name] = existing
+				}
+			}
+		}
+
+		if len(run.Stages) > 0 {
+			for _, stage := range run.Stages {
+				if isContinuation {
+					if stage.Name == "checkout" && seen["checkout"].State == "succeeded" {
+						continue
+					}
+					if stage.State == protocol.StageSkipped && stage.Outcome == protocol.StageOutcomeResumed {
+						continue
+					}
+					if stage.State == protocol.StageSkipped {
+						if prev, ok := seen[stage.Name]; ok && (prev.State == "succeeded" || prev.State == tickets.GateDecisionApproved) {
+							continue
+						}
+					}
+				}
+				put(childStepView{
+					Name:           stage.Name,
+					State:          stage.State,
+					DurationMillis: stage.DurationMillis,
+					Error:          stage.Error,
+				})
+			}
+		} else if isLast && len(started) > 0 {
+			for sIdx, name := range started {
+				if isContinuation && name == "checkout" && seen["checkout"].State == "succeeded" {
+					continue
+				}
+				stepState := "unknown"
+				if going {
+					if sIdx == len(started)-1 {
+						stepState = "running"
+					} else {
+						stepState = "succeeded"
+					}
+				}
+				put(childStepView{Name: name, State: stepState})
+			}
+		}
+
+		if isContinuation && isLast && going && len(run.Stages) == 0 {
+			for name, existing := range seen {
+				if existing.State == protocol.StageSkipped {
+					existing.State = "pending"
+					seen[name] = existing
+				}
+			}
+		}
+	}
+
+	latestRun := group[len(group)-1]
+	going := latestRun.Status == tickets.RunRunning || latestRun.Status == tickets.RunQueued
+	resumingAfterGate := child.State == tickets.StateWorking && child.Gate != nil && child.Gate.Decision == tickets.GateDecisionApproved
+
+	gateResolved := false
+	for _, name := range order {
+		existing := seen[name]
+		if existing.State == protocol.StageWaiting {
+			if child.State == tickets.StateWaiting {
+				gateResolved = true
+				continue
+			}
+			switch {
+			case child.Gate != nil && child.Gate.Decision == tickets.GateDecisionApproved:
+				existing.State = tickets.GateDecisionApproved
+				if resumingAfterGate {
+					gateResolved = true
+				}
+			case child.Gate != nil && child.Gate.Decision == tickets.GateDecisionDenied:
+				existing.State = tickets.GateDecisionDenied
+			case child.Gate != nil && child.Gate.Decision == tickets.GateDecisionTimedOut:
+				existing.State = tickets.GateDecisionTimedOut
+			default:
+				existing.State = "cancelled"
+			}
+			seen[name] = existing
+		} else if gateResolved && existing.State == protocol.StageSkipped {
+			existing.State = "pending"
+			seen[name] = existing
+		}
+	}
+
+	if state == mcpJobNeedsYou {
+		if mergeStep, ok := seen["merge"]; ok && mergeStep.State == "succeeded" {
+			mergeStep.State = "held"
+			seen["merge"] = mergeStep
+		}
+	}
+
+	planned := make(map[string]bool, len(preset))
+	for _, step := range preset {
+		planned[step.Name] = true
+	}
+	allInPreset := true
+	for _, name := range order {
+		if !planned[name] {
+			allInPreset = false
+			break
+		}
+	}
+
+	if len(preset) == 0 || (len(order) > 0 && !allInPreset) {
+		steps := make([]childStepView, 0, len(order))
+		for _, name := range order {
+			steps = append(steps, seen[name])
+		}
+		return steps
+	}
+
+	unreached := protocol.StageSkipped
+	if going || child.State == tickets.StateWaiting || resumingAfterGate {
+		unreached = "pending"
+	}
+	steps := make([]childStepView, 0, len(preset))
+	for _, step := range preset {
+		if existing, ok := seen[step.Name]; ok {
+			steps = append(steps, existing)
+		} else {
+			steps = append(steps, childStepView{Name: step.Name, State: unreached})
+		}
+	}
+	return steps
 }
 
 func (s *Server) childJobViews(ctx context.Context, parentID string, stateOf func(tickets.Ticket, []tickets.Run) string) ([]childJobView, error) {
@@ -218,11 +408,48 @@ func (s *Server) childJobViews(ctx context.Context, parentID string, stateOf fun
 		if err != nil {
 			return nil, err
 		}
+		state := stateOf(child, runs)
+		requestKey, err := s.store.RequestKey(ctx, child.ID)
+		if err != nil {
+			return nil, err
+		}
+		var runnerName, summary, gateStep, gateMessage string
+		var startedSteps []string
+		if len(runs) > 0 {
+			latestRun := &runs[len(runs)-1]
+			runnerName = latestRun.Runner
+			if latestRun.Report != nil {
+				summary = strings.TrimSpace(latestRun.Report.Summary)
+			}
+			if len(latestRun.Stages) == 0 && (latestRun.Status == tickets.RunRunning || latestRun.Status == tickets.RunQueued) {
+				startedSteps, err = s.store.RunStartedSteps(ctx, latestRun.ID)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		if summary == "" && (child.State == tickets.StateFailed || child.State == tickets.StateCancelled) {
+			msg, err := s.store.LatestMessage(ctx, child.ID)
+			if err != nil {
+				return nil, err
+			}
+			summary = strings.TrimSpace(msg)
+		}
+		if child.State == tickets.StateWaiting && child.Gate != nil {
+			gateStep = child.Gate.Step
+			gateMessage = strings.TrimSpace(child.Gate.Message)
+		}
 		views = append(views, childJobView{
-			ID:     child.ID,
-			Preset: child.Agent,
-			State:  stateOf(child, runs),
-			Title:  child.Title,
+			ID:            child.ID,
+			Preset:        child.Agent,
+			State:         state,
+			Title:         child.Title,
+			Runner:        runnerName,
+			TriggerOrigin: childTriggerOrigin(child, requestKey),
+			Summary:       summary,
+			GateStep:      gateStep,
+			GateMessage:   gateMessage,
+			Steps:         buildChildSteps(s.presetStepsForTicket(child), child, runs, startedSteps, state),
 		})
 	}
 	return views, nil

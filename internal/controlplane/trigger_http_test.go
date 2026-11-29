@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -398,5 +399,410 @@ func TestOnMergeControlPlaneFakeGHCapturesMergeSHA(t *testing.T) {
 	}
 	if children[0].MergeSHA != "e2eautomerge1234567890" || children[0].Agent != "deploy" || children[0].Vars["environment"] != "staging" {
 		t.Fatalf("auto-merged child = %+v", children[0])
+	}
+
+	// GET /api/v1/tickets/{parent} reports trigger_origin="on_merge" and planned pending steps.
+	resp, body = f.call(t, http.MethodGet, "/api/v1/tickets/"+parentJob.ID, f.token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET parent ticket status = %d: %s", resp.StatusCode, body)
+	}
+	var detail struct {
+		Children []childJobView `json:"children"`
+	}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Children) != 1 {
+		t.Fatalf("children = %+v, want 1", detail.Children)
+	}
+	if detail.Children[0].TriggerOrigin != "on_merge" {
+		t.Fatalf("child TriggerOrigin = %q, want on_merge", detail.Children[0].TriggerOrigin)
+	}
+	if len(detail.Children[0].Steps) != 1 || detail.Children[0].Steps[0].Name != "deploy" || detail.Children[0].Steps[0].State != "pending" {
+		t.Fatalf("child Steps = %+v, want [{deploy pending}]", detail.Children[0].Steps)
+	}
+}
+
+func TestChildJobViewsEnrichedLifecycle(t *testing.T) {
+	fac := &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"default": {
+				Name:        "default",
+				Description: "Parent preset.",
+				Steps: []runner.Step{
+					{Name: "build", Run: "true"},
+					{Name: "start-deploy", Trigger: &runner.Trigger{Preset: "deploy"}},
+				},
+			},
+			"deploy": {
+				Name:        "deploy",
+				Description: "Gated deploy preset.",
+				Steps: []runner.Step{
+					{Name: "checkout", Run: "true"},
+					{Name: "stage", Run: "true"},
+					{Name: "approve-prod", Gate: &runner.Gate{Message: "Promote to production?"}},
+					{Name: "prod", Run: "true"},
+				},
+			},
+		},
+		Files: map[string]string{},
+	}
+
+	f := newFixture(t)
+	f.server.factory = fac
+	f.server.engine.Factory = fac
+	f.server.intake.Update("default", []string{"owner/repo"}, fac.Preset)
+
+	deployToken1, err := f.store.CreateToken(t.Context(), "vm-deploy-1", tickets.RoleAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployToken2, err := f.store.CreateToken(t.Context(), "vm-deploy-2", tickets.RoleAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Start and complete parent job, triggering deploy child.
+	resp, body := f.call(t, http.MethodPost, "/machinist/run", f.token, map[string]any{
+		"key":    "enriched-child-parent",
+		"preset": "default",
+		"vars":   map[string]string{"repo": "owner/repo"},
+		"prompt": "Release v2",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("start parent status = %d: %s", resp.StatusCode, body)
+	}
+	var parentJob job
+	if err := json.Unmarshal(body, &parentJob); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.QueueRun(t.Context(), parentJob.ID, protocol.StepsHarness); err != nil {
+		t.Fatal(err)
+	}
+	parentReq, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || parentReq == nil {
+		t.Fatalf("Assign parent = %+v, err = %v", parentReq, err)
+	}
+	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+parentReq.RunID+"/complete", f.token, protocol.Completion{
+		State:    tickets.RunSucceeded,
+		Report:   &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Built."},
+		Triggers: []protocol.TriggerRequest{{Step: "start-deploy", Preset: "deploy"}},
+	}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete parent status = %d: %s", resp.StatusCode, body)
+	}
+
+	fetchChild := func(t *testing.T) childJobView {
+		t.Helper()
+		resp, body := f.call(t, http.MethodGet, "/api/v1/tickets/"+parentJob.ID, f.token, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET parent ticket status = %d: %s", resp.StatusCode, body)
+		}
+		var detail struct {
+			Children []childJobView `json:"children"`
+		}
+		if err := json.Unmarshal(body, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if len(detail.Children) != 1 {
+			t.Fatalf("children = %+v, want 1", detail.Children)
+		}
+		return detail.Children[0]
+	}
+
+	// 1. Queued: trigger_origin is the step name, steps are all pending, runner empty.
+	child := fetchChild(t)
+	if child.Preset != "deploy" || child.State != JobQueued || child.Title != "Release v2" || child.TriggerOrigin != "start-deploy" || child.Runner != "" {
+		t.Fatalf("queued child = %+v", child)
+	}
+	if len(child.Steps) != 4 || child.Steps[0].State != "pending" || child.Steps[3].State != "pending" {
+		t.Fatalf("queued child steps = %+v", child.Steps)
+	}
+
+	// 2. Running: runner is assigned and live started step events drive step states.
+	if _, err := f.store.QueueRun(t.Context(), child.ID, protocol.StepsHarness); err != nil {
+		t.Fatal(err)
+	}
+	childReq1, err := f.server.engine.Assign(t.Context(), "vm-deploy-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || childReq1 == nil {
+		t.Fatalf("Assign child run 1 = %+v, err = %v", childReq1, err)
+	}
+	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+childReq1.RunID+"/events", deployToken1, protocol.RunEventBatch{
+		Events: []json.RawMessage{
+			json.RawMessage(`{"sequence":1,"time":"2026-11-29T10:00:00Z","type":"step.started","message":"name=checkout"}`),
+			json.RawMessage(`{"sequence":2,"time":"2026-11-29T10:00:02Z","type":"step.started","message":"name=stage"}`),
+		},
+	}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("events status = %d: %s", resp.StatusCode, body)
+	}
+	child = fetchChild(t)
+	if child.State != JobRunning || child.Runner != "vm-deploy-1" {
+		t.Fatalf("running child = %+v", child)
+	}
+	wantRunning := []string{"succeeded", "running", "pending", "pending"}
+	for i, want := range wantRunning {
+		if child.Steps[i].State != want {
+			t.Fatalf("running step[%d] (%s) = %q, want %q (all=%+v)", i, child.Steps[i].Name, child.Steps[i].State, want, child.Steps)
+		}
+	}
+
+	// 3. Waiting at gate: exposes gate_step, gate_message, pre-gate durations, and pending post-gate step.
+	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+childReq1.RunID+"/complete", deployToken1, protocol.Completion{
+		State:      tickets.RunWaiting,
+		GateStep:   "approve-prod",
+		Checkpoint: &protocol.Checkpoint{Patch: []byte("stage-patch")},
+		Stages: []protocol.StageResult{
+			{Name: "checkout", Kind: "step", State: "succeeded", DurationMillis: 2000},
+			{Name: "stage", Kind: "step", State: "succeeded", DurationMillis: 5000},
+			{Name: "approve-prod", Kind: "gate", State: protocol.StageWaiting},
+			{Name: "prod", Kind: "step", State: protocol.StageSkipped},
+		},
+	}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete child waiting status = %d: %s", resp.StatusCode, body)
+	}
+	child = fetchChild(t)
+	if child.State != JobWaiting || child.GateStep != "approve-prod" || child.GateMessage != "Promote to production?" || child.Runner != "vm-deploy-1" {
+		t.Fatalf("waiting child = %+v", child)
+	}
+	wantWaiting := []childStepView{
+		{Name: "checkout", State: "succeeded", DurationMillis: 2000},
+		{Name: "stage", State: "succeeded", DurationMillis: 5000},
+		{Name: "approve-prod", State: "waiting"},
+		{Name: "prod", State: "pending"},
+	}
+	if !slices.Equal(child.Steps, wantWaiting) {
+		t.Fatalf("waiting child steps = %+v, want %+v", child.Steps, wantWaiting)
+	}
+
+	// 4. Approve gate, resume on a second runner, and finish: steps stitch cleanly with approved gate and summary.
+	if resp, body := f.call(t, http.MethodPost, "/api/v1/tickets/"+child.ID+"/approve", f.token, map[string]string{"reason": "Ship it"}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("approve child gate status = %d: %s", resp.StatusCode, body)
+	}
+	if _, err := f.store.QueueRun(t.Context(), child.ID, protocol.StepsHarness); err != nil {
+		t.Fatal(err)
+	}
+	childReq2, err := f.server.engine.Assign(t.Context(), "vm-deploy-2", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || childReq2 == nil {
+		t.Fatalf("Assign child run 2 = %+v, err = %v", childReq2, err)
+	}
+	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+childReq2.RunID+"/complete", deployToken2, protocol.Completion{
+		State:  tickets.RunSucceeded,
+		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Promoted to production."},
+		Stages: []protocol.StageResult{
+			{Name: "checkout", Kind: "step", State: "succeeded", DurationMillis: 1000},
+			{Name: "stage", Kind: "step", State: protocol.StageSkipped, Outcome: protocol.StageOutcomeResumed},
+			{Name: "approve-prod", Kind: "gate", State: protocol.StageSkipped, Outcome: protocol.StageOutcomeResumed},
+			{Name: "prod", Kind: "step", State: "succeeded", DurationMillis: 3000},
+		},
+	}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete child run 2 status = %d: %s", resp.StatusCode, body)
+	}
+	child = fetchChild(t)
+	if child.State != JobDone || child.Runner != "vm-deploy-2" || child.Summary != "Promoted to production." || child.GateMessage != "" {
+		t.Fatalf("done child = %+v", child)
+	}
+	wantDone := []childStepView{
+		{Name: "checkout", State: "succeeded", DurationMillis: 2000},
+		{Name: "stage", State: "succeeded", DurationMillis: 5000},
+		{Name: "approve-prod", State: "approved"},
+		{Name: "prod", State: "succeeded", DurationMillis: 3000},
+	}
+	if !slices.Equal(child.Steps, wantDone) {
+		t.Fatalf("done child steps = %+v, want %+v", child.Steps, wantDone)
+	}
+}
+
+func TestChildJobViewsDeniedGateAndFailureSummary(t *testing.T) {
+	fac := &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"default": {
+				Name:        "default",
+				Description: "Parent preset.",
+				Steps: []runner.Step{
+					{Name: "trigger-a", Trigger: &runner.Trigger{Preset: "gated"}},
+					{Name: "trigger-b", Trigger: &runner.Trigger{Preset: "simple"}},
+				},
+			},
+			"gated": {
+				Name:        "gated",
+				Description: "Gated child.",
+				Steps: []runner.Step{
+					{Name: "plan", Run: "true"},
+					{Name: "approve", Gate: &runner.Gate{Message: "Proceed?"}},
+					{Name: "apply", Run: "true"},
+				},
+			},
+			"simple": {
+				Name:        "simple",
+				Description: "Simple child.",
+				Steps: []runner.Step{
+					{Name: "check", Run: "true"},
+				},
+			},
+		},
+		Files: map[string]string{},
+	}
+
+	f := newFixture(t)
+	f.server.factory = fac
+	f.server.engine.Factory = fac
+	f.server.intake.Update("default", []string{"owner/repo"}, fac.Preset)
+
+	resp, body := f.call(t, http.MethodPost, "/machinist/run", f.token, map[string]any{
+		"key":    "child-denied-failed-parent",
+		"preset": "default",
+		"vars":   map[string]string{"repo": "owner/repo"},
+		"prompt": "Check denied and failed children",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("start parent status = %d: %s", resp.StatusCode, body)
+	}
+	var parentJob job
+	if err := json.Unmarshal(body, &parentJob); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.QueueRun(t.Context(), parentJob.ID, protocol.StepsHarness); err != nil {
+		t.Fatal(err)
+	}
+	parentReq, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || parentReq == nil {
+		t.Fatalf("Assign parent = %+v, err = %v", parentReq, err)
+	}
+	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+parentReq.RunID+"/complete", f.token, protocol.Completion{
+		State:  tickets.RunSucceeded,
+		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Triggered children."},
+		Triggers: []protocol.TriggerRequest{
+			{Step: "trigger-a", Preset: "gated"},
+			{Step: "trigger-b", Preset: "simple"},
+		},
+	}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete parent status = %d: %s", resp.StatusCode, body)
+	}
+
+	children, err := f.store.ChildTickets(t.Context(), parentJob.ID)
+	if err != nil || len(children) != 2 {
+		t.Fatalf("ChildTickets = %+v (err=%v), want 2", children, err)
+	}
+	gatedID, simpleID := children[0].ID, children[1].ID
+
+	// Pause gated child at gate, then deny it.
+	if _, err := f.store.QueueRun(t.Context(), gatedID, protocol.StepsHarness); err != nil {
+		t.Fatal(err)
+	}
+	gatedReq, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || gatedReq == nil {
+		t.Fatalf("Assign gated = %+v, err = %v", gatedReq, err)
+	}
+	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+gatedReq.RunID+"/complete", f.token, protocol.Completion{
+		State:      tickets.RunWaiting,
+		GateStep:   "approve",
+		Checkpoint: &protocol.Checkpoint{Patch: []byte("p")},
+		Stages: []protocol.StageResult{
+			{Name: "plan", Kind: "step", State: "succeeded", DurationMillis: 1500},
+			{Name: "approve", Kind: "gate", State: protocol.StageWaiting},
+			{Name: "apply", Kind: "step", State: protocol.StageSkipped},
+		},
+	}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete gated waiting status = %d: %s", resp.StatusCode, body)
+	}
+	if resp, body := f.call(t, http.MethodPost, "/api/v1/tickets/"+gatedID+"/deny", f.token, map[string]string{"reason": "Freeze active"}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("deny gated status = %d: %s", resp.StatusCode, body)
+	}
+
+	// Fail simple child without a report so Summary falls back to LatestMessage.
+	if _, err := f.store.QueueRun(t.Context(), simpleID, protocol.StepsHarness); err != nil {
+		t.Fatal(err)
+	}
+	simpleReq, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || simpleReq == nil {
+		t.Fatalf("Assign simple = %+v, err = %v", simpleReq, err)
+	}
+	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+simpleReq.RunID+"/complete", f.token, protocol.Completion{
+		State: tickets.RunFailed,
+		Error: "step check: exit status 1",
+		Stages: []protocol.StageResult{
+			{Name: "check", Kind: "step", State: "failed", DurationMillis: 900, Error: "exit status 1"},
+		},
+	}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete simple failed status = %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body = f.call(t, http.MethodGet, "/api/v1/tickets/"+parentJob.ID, f.token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET parent ticket status = %d: %s", resp.StatusCode, body)
+	}
+	var detail struct {
+		Children []childJobView `json:"children"`
+	}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Children) != 2 {
+		t.Fatalf("children = %+v, want 2", detail.Children)
+	}
+
+	denied := detail.Children[0]
+	if denied.State != JobCancelled || denied.TriggerOrigin != "trigger-a" || denied.GateMessage != "" || !strings.Contains(denied.Summary, "Freeze active") {
+		t.Fatalf("denied child = %+v", denied)
+	}
+	wantDeniedSteps := []childStepView{
+		{Name: "plan", State: "succeeded", DurationMillis: 1500},
+		{Name: "approve", State: "denied"},
+		{Name: "apply", State: "skipped"},
+	}
+	if !slices.Equal(denied.Steps, wantDeniedSteps) {
+		t.Fatalf("denied child steps = %+v, want %+v", denied.Steps, wantDeniedSteps)
+	}
+
+	failed := detail.Children[1]
+	if failed.State != JobFailed || failed.TriggerOrigin != "trigger-b" || !strings.Contains(failed.Summary, "exit status 1") {
+		t.Fatalf("failed child = %+v", failed)
+	}
+	if len(failed.Steps) != 1 || failed.Steps[0].Name != "check" || failed.Steps[0].State != "failed" || failed.Steps[0].Error != "exit status 1" {
+		t.Fatalf("failed child steps = %+v", failed.Steps)
+	}
+}
+
+func TestBuildChildStepsApprovedThenCancelledKeepsPostGateStepsSkipped(t *testing.T) {
+	preset := []stepView{
+		{Name: "plan"},
+		{Name: "approve"},
+		{Name: "apply"},
+	}
+	runs := []tickets.Run{
+		{
+			ID:     "run_1",
+			Status: tickets.RunWaiting,
+			Stages: []protocol.StageResult{
+				{Name: "plan", Kind: "step", State: "succeeded", DurationMillis: 1200},
+				{Name: "approve", Kind: "gate", State: protocol.StageWaiting},
+				{Name: "apply", Kind: "step", State: protocol.StageSkipped},
+			},
+		},
+	}
+
+	resumingChild := tickets.Ticket{
+		State: tickets.StateWorking,
+		Gate:  &tickets.Gate{Step: "approve", Decision: tickets.GateDecisionApproved},
+	}
+	wantResuming := []childStepView{
+		{Name: "plan", State: "succeeded", DurationMillis: 1200},
+		{Name: "approve", State: "approved"},
+		{Name: "apply", State: "pending"},
+	}
+	if got := buildChildSteps(preset, resumingChild, runs, nil, JobQueued); !slices.Equal(got, wantResuming) {
+		t.Fatalf("resuming child steps = %+v, want %+v", got, wantResuming)
+	}
+
+	cancelledChild := tickets.Ticket{
+		State: tickets.StateCancelled,
+		Gate:  &tickets.Gate{Step: "approve", Decision: tickets.GateDecisionApproved},
+	}
+	wantCancelled := []childStepView{
+		{Name: "plan", State: "succeeded", DurationMillis: 1200},
+		{Name: "approve", State: "approved"},
+		{Name: "apply", State: "skipped"},
+	}
+	if got := buildChildSteps(preset, cancelledChild, runs, nil, JobCancelled); !slices.Equal(got, wantCancelled) {
+		t.Fatalf("cancelled-after-approval child steps = %+v, want %+v", got, wantCancelled)
 	}
 }
