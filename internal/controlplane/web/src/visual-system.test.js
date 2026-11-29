@@ -92,3 +92,42 @@ test("dashboard stat tile sparklines render as a clipped, subtle, full-width bac
   assert.match(styles, /\.sparkline-stop-bottom \{[^}]*stop-color: var\(--info\);[^}]*stop-opacity: \.02;/);
   assert.match(styles, /\.sparkline polyline \{[^}]*stroke: var\(--info\);[^}]*stroke-opacity: \.36;/);
 });
+
+test("sign-in OAuth button uses defined theme tokens and styles.css has no undefined CSS variables", async () => {
+  const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  assert.match(styles, /\.sign-in-oauth-btn \{[^}]*background: var\(--foreground\);[^}]*color: var\(--background\);/);
+  assert.match(styles, /\.sign-in-oauth-btn:hover \{/);
+  assert.doesNotMatch(styles, /var\(--fg\)/);
+  assert.doesNotMatch(styles, /var\(--bg\)/);
+
+  const defined = new Set([...styles.matchAll(/(--[a-z0-9-]+)\s*:/g)].map(match => match[1]));
+  const undefinedVars = [];
+  for (const match of styles.matchAll(/var\((--[a-z0-9-]+)\s*([,)])/g)) {
+    const [, name, sep] = match;
+    if (sep === ")" && !defined.has(name)) undefinedVars.push(name);
+  }
+  assert.deepEqual([...new Set(undefinedVars)], [], "every fallback-free CSS custom property must be defined");
+});
+
+test("Team tables, Account session rows, and Team selects use shared table, padding, and Select styling", async () => {
+  const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  const teamPages = await readFile(new URL("./team-pages.jsx", import.meta.url), "utf8");
+
+  assert.match(styles, /\.data-table \{[^}]*width: 100%;[^}]*border-collapse: collapse;/);
+  assert.match(styles, /\.data-table th \{[^}]*border-bottom: 1px solid var\(--border\);/);
+  assert.match(styles, /\.data-table td \{[^}]*padding:/);
+  assert.match(styles, /\.session-item \{[^}]*padding:/);
+  assert.match(styles, /\.role-select \.field-control \{/);
+
+  assert.equal((teamPages.match(/<select[\s>]/g) || []).length, 0, "team-pages.jsx must use shared Select instead of raw <select>");
+  assert.match(teamPages, /import \{ Select \} from "@\/components\/ui\/select";/);
+  assert.equal((teamPages.match(/className="table-scroll"/g) || []).length, 2, "Team Members and Pending Invites tables must be wrapped in .table-scroll");
+});
+
+test("page-level error banners match .page-warning framing and JobPage keeps errors inside .page", async () => {
+  const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  const jobPage = await readFile(new URL("./job-page.jsx", import.meta.url), "utf8");
+
+  assert.match(styles, /\.page-error \{[^}]*border: 1px solid [^;]*var\(--danger\)[^;]*;[^}]*border-radius: 9px;[^}]*background: var\(--danger-soft\);[^}]*padding: 9px 13px;[^}]*color: var\(--danger\);/);
+  assert.doesNotMatch(jobPage, /page-banner/, "JobPage error banner must render inside .page rather than outside via .page-banner");
+});

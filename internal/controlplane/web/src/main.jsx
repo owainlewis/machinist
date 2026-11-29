@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "@fontsource-variable/inter";
-import { CalendarClock, ChartColumn, LogOut, Rows3, Server, Settings2 } from "lucide-react";
+import { CalendarClock, ChartColumn, LoaderCircle, LogOut, Rows3, Server, Settings2 } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
 import { cn } from "@/lib/utils";
 import { redirectFor, routeFromHash, settingsHref } from "@/routes";
@@ -48,6 +48,7 @@ function App() {
   const isAdmin = role === "admin";
   const [route, setRoute] = useState(() => routeFromHash(followRedirect("admin"), "admin"));
   const [setup, setSetup] = useState(null);
+  const [signingOut, setSigningOut] = useState(false);
   const signedOut = useCallback(() => {
     clearSettingsCache();
     setSetup(null);
@@ -125,8 +126,14 @@ function App() {
   }, [session.signedIn, isAdmin]);
 
   async function signOut() {
-    await api("/api/v1/session", { method: "DELETE" }).catch(() => {});
-    signedOut();
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await api("/api/v1/session", { method: "DELETE" }).catch(() => {});
+      signedOut();
+    } finally {
+      setSigningOut(false);
+    }
   }
 
   if (!session.checked) return null;
@@ -147,7 +154,10 @@ function App() {
           <span className="sidebar-user-name">{handle}</span>
           <span className="sidebar-user-role">{role}</span>
         </a>}
-        <button type="button" className="nav-item" onClick={signOut} aria-label="Sign out"><LogOut aria-hidden="true" /><span>Sign out</span></button>
+        <button type="button" className="nav-item" onClick={signOut} disabled={signingOut} aria-busy={signingOut || undefined} aria-label={signingOut ? "Signing out" : "Sign out"}>
+          {signingOut ? <LoaderCircle className="state-working" aria-hidden="true" /> : <LogOut aria-hidden="true" />}
+          <span>{signingOut ? "Signing out" : "Sign out"}</span>
+        </button>
       </div>
     </aside>
     <main className="app-main">

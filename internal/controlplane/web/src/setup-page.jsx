@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, CircleAlert, ExternalLink, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, ExternalLink, LoaderCircle, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { api, SignedOutError } from "./api.js";
 import { checkLink } from "./settings.js";
 import { repoName, setupLine } from "./setup.js";
@@ -95,7 +96,7 @@ function CheckRow({ check }) {
   </li>;
 }
 
-function ProjectRow({ project, onRemove, busy }) {
+function ProjectRow({ project, onRemove, busy, removing = false }) {
   return <li className="project-row">
     <div>
       <strong>{project.repo}</strong>
@@ -103,7 +104,12 @@ function ProjectRow({ project, onRemove, busy }) {
       {project.problem && <p className="form-error">{sentence(project.problem)}</p>}
     </div>
     {project.source === "app"
-      ? <Button variant="ghost" size="sm" onClick={() => onRemove(project.repo)} disabled={busy} aria-label={`Remove ${project.repo}`}><Trash2 className="size-3.5" aria-hidden="true" />Remove</Button>
+      ? <Button variant="ghost" size="sm" onClick={() => onRemove(project.repo)} disabled={busy} aria-busy={removing || undefined} aria-label={`Remove ${project.repo}`}>
+        {removing
+          ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
+          : <Trash2 className="size-3.5" aria-hidden="true" />}
+        {removing ? "Removing" : "Remove"}
+      </Button>
       : <span className="ticket-meta">Edit config.yaml to remove</span>}
   </li>;
 }
@@ -113,33 +119,61 @@ function ProjectRow({ project, onRemove, busy }) {
 // a page is open, and when the window comes back into focus.
 function useSetup({ initialSetup = null, onSignedOut, onChange }) {
   const [setup, setSetup] = useState(initialSetup);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [busyAction, setBusyAction] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const version = useRef(0);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     if (initialSetup) setSetup(current => current ?? initialSetup);
   }, [initialSetup]);
 
-  const handle = useCallback(async request => {
-    setBusy(true);
+  const handle = useCallback(async (action, request) => {
+    setBusyAction(action);
+    setActionError("");
     try {
       const next = await request();
       version.current += 1;
       setSetup(next);
-      setError("");
+      setLoadError("");
+      setActionError("");
       setRefreshing(false);
       onChange?.(next);
       return true;
     } catch (failure) {
       if (failure instanceof SignedOutError) onSignedOut();
-      else setError(sentence(failure.message));
+      else setActionError(sentence(failure.message));
       return false;
     } finally {
-      setBusy(false);
+      setBusyAction("");
     }
   }, [onSignedOut, onChange]);
+
+  const retry = useCallback(async () => {
+    const requestVersion = version.current;
+    setRetrying(true);
+    try {
+      const next = await api("/api/v1/setup");
+      if (!mounted.current || requestVersion !== version.current) return;
+      setSetup(next);
+      setLoadError("");
+      onChange?.(next);
+    } catch (failure) {
+      if (!mounted.current || requestVersion !== version.current) return;
+      if (failure instanceof SignedOutError) onSignedOut();
+      else setLoadError(sentence(failure.message));
+    } finally {
+      if (mounted.current && requestVersion === version.current) setRetrying(false);
+    }
+  }, [onChange, onSignedOut]);
 
   useEffect(() => {
     let cancelled = false;
@@ -149,13 +183,13 @@ function useSetup({ initialSetup = null, onSignedOut, onChange }) {
       .then(next => {
         if (cancelled || requestVersion !== version.current) return;
         setSetup(next);
-        setError("");
+        setLoadError("");
         onChange?.(next);
       })
       .catch(failure => {
         if (cancelled || requestVersion !== version.current) return;
         if (failure instanceof SignedOutError) onSignedOut();
-        else setError(sentence(failure.message));
+        else setLoadError(sentence(failure.message));
       })
       .finally(() => {
         if (!cancelled && requestVersion === version.current) setRefreshing(false);
@@ -173,7 +207,7 @@ function useSetup({ initialSetup = null, onSignedOut, onChange }) {
         const next = await api("/api/v1/setup");
         if (cancelled || refreshVersion !== version.current) return;
         setSetup(next);
-        setError("");
+        setLoadError("");
         onChange?.(next);
       } catch (failure) {
         if (cancelled || refreshVersion !== version.current) return;
@@ -181,17 +215,17 @@ function useSetup({ initialSetup = null, onSignedOut, onChange }) {
       }
     }
   }, [onChange, onSignedOut]);
-  return { setup, error, busy, refreshing, handle };
+  return { setup, loadError, actionError, busy: Boolean(busyAction), busyAction, refreshing, retrying, retry, handle };
 }
 
 // OverviewPage is the setup checklist. A new install opens here until every
 // required step is done.
 export function OverviewPage({ setup: initialSetup = null, onSignedOut, onChange }) {
-  const { setup, error, refreshing } = useSetup({ initialSetup, onSignedOut, onChange });
-  const loading = !setup && !error;
+  const { setup, loadError, refreshing, retrying, retry } = useSetup({ initialSetup, onSignedOut, onChange });
+  const loading = !setup && !loadError;
   return <>
     <SettingsHead title="Overview" sub={setup && setupLine(setup)} loading={loading} refreshing={Boolean(setup && refreshing)} />
-    {error && <p className="form-error" role="alert">{error}</p>}
+    {loadError && <ErrorBanner message={loadError} onRetry={retry} retrying={retrying} />}
     {loading && <OverviewSkeleton />}
     {setup && <ul className="list setup-checks" aria-label="Checklist">{setup.checks.map(check => <CheckRow key={check.name} check={check} />)}</ul>}
   </>;
@@ -199,17 +233,18 @@ export function OverviewPage({ setup: initialSetup = null, onSignedOut, onChange
 
 // ProjectsPage lists the repositories Machinist works on, and adds and removes them.
 export function ProjectsPage({ setup: initialSetup = null, onSignedOut, onChange }) {
-  const { setup, error, busy, refreshing, handle } = useSetup({ initialSetup, onSignedOut, onChange });
+  const { setup, loadError, actionError, busy, busyAction, refreshing, retrying, retry, handle } = useSetup({ initialSetup, onSignedOut, onChange });
   const [repo, setRepo] = useState("");
 
   async function add(event) {
     event.preventDefault();
-    if (await handle(() => api("/api/v1/projects", { method: "POST", body: { repo: repoName(repo) } }))) setRepo("");
+    if (await handle("add", () => api("/api/v1/projects", { method: "POST", body: { repo: repoName(repo) } }))) setRepo("");
   }
-  const remove = name => handle(() => api(`/api/v1/projects/${name.split("/").map(encodeURIComponent).join("/")}`, { method: "DELETE" }));
+  const remove = name => handle(`remove:${name}`, () => api(`/api/v1/projects/${name.split("/").map(encodeURIComponent).join("/")}`, { method: "DELETE" }));
   const name = repoName(repo);
   const count = setup?.projects.length || 0;
-  const loading = !setup && !error;
+  const loading = !setup && !loadError;
+  const adding = busyAction === "add";
 
   return <>
     <SettingsHead
@@ -220,21 +255,26 @@ export function ProjectsPage({ setup: initialSetup = null, onSignedOut, onChange
     >
       {setup?.install_url && <a className="settings-link" href={setup.install_url} target="_blank" rel="noreferrer">Install the GitHub App on more repositories<ExternalLink className="size-3" aria-hidden="true" /></a>}
     </SettingsHead>
-    {error && !setup && <p className="form-error" role="alert">{error}</p>}
+    {loadError && <ErrorBanner message={loadError} onRetry={retry} retrying={retrying} />}
     {loading && <ProjectsSkeleton />}
     {setup && <section className="setup-projects" aria-label="Projects">
       <p className="page-note">A project is a repository Machinist can work on. {setup.install_url ? "The GitHub App must be installed on it first." : ""}</p>
       <form className="project-add" onSubmit={add}>
         <label className="field-label" htmlFor="project-repo">Repository</label>
         <div className="project-add-row">
-          <input id="project-repo" className="field-control" value={repo} onChange={event => setRepo(event.target.value)} placeholder="owner/name or a GitHub link" autoComplete="off" />
-          <Button type="submit" disabled={!name || busy}><Plus className="size-4" aria-hidden="true" />Add</Button>
+          <input id="project-repo" className="field-control" value={repo} onChange={event => setRepo(event.target.value)} placeholder="owner/name or a GitHub link" autoComplete="off" disabled={busy} />
+          <Button type="submit" disabled={!name || busy} aria-busy={adding || undefined}>
+            {adding
+              ? <LoaderCircle className="size-4 state-working" aria-hidden="true" />
+              : <Plus className="size-4" aria-hidden="true" />}
+            {adding ? "Adding" : "Add"}
+          </Button>
         </div>
         {repo && !name && <p className="field-hint">Type it as owner/name, such as octocat/hello-world.</p>}
       </form>
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {actionError && <ErrorBanner message={actionError} />}
       {count > 0
-        ? <ul className="list">{setup.projects.map(project => <ProjectRow key={project.repo} project={project} onRemove={remove} busy={busy} />)}</ul>
+        ? <ul className="list">{setup.projects.map(project => <ProjectRow key={project.repo} project={project} onRemove={remove} busy={busy} removing={busyAction === `remove:${project.repo}`} />)}</ul>
         : <p className="empty">No projects yet. Add a repository above.</p>}
     </section>}
   </>;

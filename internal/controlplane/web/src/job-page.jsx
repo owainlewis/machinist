@@ -10,6 +10,7 @@ import { jobHref } from "./routes.js";
 import { Source } from "./source-mark.jsx";
 import { latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepTime, steps } from "./step-log.js";
 import { Button } from "@/components/ui/button";
+import { ErrorBanner } from "@/components/ui/error-banner";
 
 const pollMillis = 2000;
 const eventPage = 128;
@@ -171,7 +172,7 @@ function Run({ run, number, presetSteps, waitingFor, waitingForLabels = [], held
       <span>This attempt could not push its work. Apply it with <code>git am</code>.</span>
     </p>}
     {current && <p className="run-now" aria-live="polite"><span className="run-now-step">{current.name}</span>{action || "Working"}</p>}
-    {error && <p className="form-error" role="alert">{error}</p>}
+    {error && <ErrorBanner message={error} />}
     {nodes.length > 0 && <Pipeline nodes={nodes} onChoose={choose} now={now} />}
     {list.length > 0 ? <ol className="steps">{list.map(step => <Step key={step.name} step={step} chosen={chosen.name === step.name ? chosen.times : 0} now={now} />)}</ol> : <p className="page-note">{noStepsNote(run.status, loaded)}</p>}
   </section>;
@@ -235,8 +236,14 @@ function RunAgain({ ticketID, fromStep = "", onDone }) {
   }
   return <div className="run-again">
     <div className="run-again-buttons">
-      {fromStep && <Button variant="default" size="sm" onClick={() => rerun(fromStep)} disabled={Boolean(busy)}><Play className="size-3.5" aria-hidden="true" />{busy === "resume" ? "Starting" : `Retry from ${fromStep}`}</Button>}
-      <Button variant="outline" size="sm" onClick={() => rerun("")} disabled={Boolean(busy)}><RotateCcw className="size-3.5" aria-hidden="true" />{busy === "full" ? "Starting" : "Run again"}</Button>
+      {fromStep && <Button variant="default" size="sm" onClick={() => rerun(fromStep)} disabled={Boolean(busy)} aria-busy={busy === "resume" || undefined}>
+        {busy === "resume" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />}
+        {busy === "resume" ? "Starting" : `Retry from ${fromStep}`}
+      </Button>}
+      <Button variant="outline" size="sm" onClick={() => rerun("")} disabled={Boolean(busy)} aria-busy={busy === "full" || undefined}>
+        {busy === "full" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <RotateCcw className="size-3.5" aria-hidden="true" />}
+        {busy === "full" ? "Starting" : "Run again"}
+      </Button>
     </div>
     {error && <p className="form-error" role="alert">{error}</p>}
   </div>;
@@ -259,7 +266,10 @@ function CancelJob({ ticketID, onDone }) {
     }
   }
   return <div className="cancel-job">
-    <Button variant="outline" size="sm" className="text-danger" onClick={cancel} disabled={busy}><Ban className="size-3.5" aria-hidden="true" />{busy ? "Cancelling" : "Cancel"}</Button>
+    <Button variant="outline" size="sm" className="text-danger" onClick={cancel} disabled={busy} aria-busy={busy || undefined}>
+      {busy ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Ban className="size-3.5" aria-hidden="true" />}
+      {busy ? "Cancelling" : "Cancel"}
+    </Button>
     {error && <p className="form-error" role="alert">{error}</p>}
   </div>;
 }
@@ -290,7 +300,10 @@ function DeleteJob({ ticketID, onSignedOut }) {
   return <div className="delete-job">
     {confirming
       ? <div className="delete-job-confirm">
-        <Button type="button" variant="destructive" size="sm" onClick={remove} disabled={busy}>{busy ? "Deleting" : "Confirm delete"}</Button>
+        <Button type="button" variant="destructive" size="sm" onClick={remove} disabled={busy} aria-busy={busy || undefined}>
+          {busy && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
+          {busy ? "Deleting" : "Confirm delete"}
+        </Button>
         <Button type="button" variant="outline" size="sm" onClick={() => setConfirming(false)} disabled={busy}>Cancel</Button>
       </div>
       : <Button type="button" variant="outline" size="sm" className="text-danger" onClick={() => { setError(""); setConfirming(true); }}><Trash2 className="size-3.5" aria-hidden="true" />Delete</Button>}
@@ -369,12 +382,12 @@ function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
         disabled={Boolean(busy)}
       />
       <div className="gate-panel-buttons">
-        <Button type="button" variant="default" size="sm" onClick={() => decide("approve")} disabled={Boolean(busy)}>
-          <Check className="size-3.5" aria-hidden="true" />
+        <Button type="button" variant="default" size="sm" onClick={() => decide("approve")} disabled={Boolean(busy)} aria-busy={busy === "approve" || undefined}>
+          {busy === "approve" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Check className="size-3.5" aria-hidden="true" />}
           {busy === "approve" ? "Approving" : "Approve"}
         </Button>
-        <Button type="button" variant="destructive" size="sm" onClick={() => decide("deny")} disabled={Boolean(busy)}>
-          <X className="size-3.5" aria-hidden="true" />
+        <Button type="button" variant="destructive" size="sm" onClick={() => decide("deny")} disabled={Boolean(busy)} aria-busy={busy === "deny" || undefined}>
+          {busy === "deny" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <X className="size-3.5" aria-hidden="true" />}
           {busy === "deny" ? "Denying" : "Deny"}
         </Button>
       </div>
@@ -423,7 +436,7 @@ function TriggeredJobs({ children = [] }) {
   </section>;
 }
 
-export function JobView({ detail, role = "admin", onChange, onSignedOut }) {
+export function JobView({ detail, role = "admin", error = "", onRetry, retrying = false, onChange, onSignedOut }) {
   const canRun = role !== "viewer";
   const isAdmin = role === "admin";
   const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
@@ -455,6 +468,7 @@ export function JobView({ detail, role = "admin", onChange, onSignedOut }) {
         : "";
   return <div className="page job-page">
     <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
+    {error && <ErrorBanner message={error} onRetry={onRetry} retrying={retrying} />}
     <header className="job-head">
       <h1>{ticket.title || ticket.id}</h1>
       <div className="job-actions">
@@ -512,6 +526,7 @@ export function pollJob(detail) {
 export function JobPage({ jobID, role = "admin", onSignedOut }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState("");
+  const [retrying, setRetrying] = useState(false);
   const loop = useRef(null);
 
   useEffect(() => {
@@ -559,9 +574,18 @@ export function JobPage({ jobID, role = "admin", onSignedOut }) {
   }, [jobID, onSignedOut]);
 
   const refresh = useCallback(() => loop.current?.(), []);
+  const retry = useCallback(async () => {
+    if (!loop.current) return;
+    setRetrying(true);
+    try {
+      await loop.current();
+    } finally {
+      setRetrying(false);
+    }
+  }, []);
   if (!detail) return <div className="page">
     <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
-    {error ? <p className="form-error" role="alert">{error}</p> : <p className="page-note" role="status">Loading job</p>}
+    {error ? <ErrorBanner message={error} onRetry={retry} retrying={retrying} /> : <p className="page-note" role="status">Loading job</p>}
   </div>;
-  return <>{error && <p className="form-error page-banner" role="alert">{error}</p>}<JobView detail={detail} role={role} onChange={refresh} onSignedOut={onSignedOut} /></>;
+  return <JobView detail={detail} role={role} error={error} onRetry={retry} retrying={retrying} onChange={refresh} onSignedOut={onSignedOut} />;
 }

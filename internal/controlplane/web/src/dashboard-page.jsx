@@ -1,4 +1,5 @@
-import React, { useEffect, useId, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
 import { harnessLabel } from "./agents.js";
 import { api, SignedOutError } from "./api.js";
@@ -446,13 +447,21 @@ export function DashboardPage({ onSignedOut }) {
   const [tab, setTab] = useState("overview");
   const [stats, setStats] = useState(null);
   const [error, setError] = useState("");
+  const [retrying, setRetrying] = useState(false);
+  const reloadRef = useRef(null);
+
   useEffect(() => {
     let stopped = false;
     let timer;
-    const controller = new AbortController();
+    let controller;
     const load = async () => {
+      window.clearTimeout(timer);
+      timer = undefined;
+      controller?.abort();
+      const currentController = new AbortController();
+      controller = currentController;
       try {
-        const reply = await api(statsPath(days, repo), { signal: controller.signal });
+        const reply = await api(statsPath(days, repo), { signal: currentController.signal });
         if (stopped) return;
         setStats(reply);
         setError("");
@@ -463,9 +472,20 @@ export function DashboardPage({ onSignedOut }) {
       }
       if (!stopped) timer = window.setTimeout(load, refreshMillis);
     };
+    reloadRef.current = load;
     load();
-    return () => { stopped = true; controller.abort(); window.clearTimeout(timer); };
+    return () => { stopped = true; reloadRef.current = null; controller?.abort(); window.clearTimeout(timer); };
   }, [days, repo, onSignedOut]);
+
+  const retry = useCallback(async () => {
+    if (!reloadRef.current) return;
+    setRetrying(true);
+    try {
+      await reloadRef.current();
+    } finally {
+      setRetrying(false);
+    }
+  }, []);
 
   const current = stats?.days === days && (stats?.repo || "") === repo ? stats : null;
   const repos = availableRepos(stats, repo);
@@ -487,7 +507,7 @@ export function DashboardPage({ onSignedOut }) {
       {tabs.map(([key, label]) => <button key={key} type="button" role="tab" id={`tab-${key}`} aria-selected={tab === key} aria-controls={`panel-${key}`}
         className={tab === key ? "dashboard-tab dashboard-tab-active" : "dashboard-tab"} onClick={() => setTab(key)}>{label}</button>)}
     </div>
-    {error && <p className="form-error" role="alert">{error}</p>}
+    {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
     {!current && !error && <p className="page-note" role="status">Loading the dashboard</p>}
     {current && <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="dashboard-panel">
       {tab === "overview" && <OverviewTab current={current} />}

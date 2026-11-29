@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
+import { LoaderCircle } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
 import { Button } from "@/components/ui/button";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { api, SignedOutError } from "./api.js";
 
 const oauthErrorMessages = {
@@ -88,10 +90,13 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
       {githubEnabled && tokenEnabled && <div className="sign-in-divider"><span>or sign in with a token</span></div>}
       {tokenEnabled && <form onSubmit={submit}>
         <label className="field-label" htmlFor="token">Token</label>
-        <input id="token" className="field-control" type="password" autoComplete="current-password" autoFocus={!githubEnabled} value={token} onChange={event => setToken(event.target.value)} />
-        <Button type="submit" disabled={pending || !token.trim()}>{pending ? "Signing in" : "Sign in"}</Button>
+        <input id="token" className="field-control" type="password" autoComplete="current-password" autoFocus={!githubEnabled} value={token} onChange={event => setToken(event.target.value)} disabled={pending} />
+        <Button type="submit" disabled={pending || !token.trim()} aria-busy={pending || undefined}>
+          {pending && <LoaderCircle className="size-4 state-working" aria-hidden="true" />}
+          {pending ? "Signing in" : "Sign in"}
+        </Button>
       </form>}
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && <ErrorBanner message={error} />}
     </div>
   </main>;
 }

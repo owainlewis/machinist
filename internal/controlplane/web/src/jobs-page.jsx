@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, CirclePause, Columns3, List, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
 import { AgentBadges } from "./agent-badge.jsx";
 import { api, SignedOutError } from "./api.js";
@@ -148,7 +149,7 @@ function JobFilters({ counts, sources, source, quick, onSource, onQuick }) {
   </div>;
 }
 
-export function JobsPage({ tickets, runners = [], loaded, error, role = "admin", onSignedOut, pageSize = listPageSize }) {
+export function JobsPage({ tickets, runners = [], loaded, error, role = "admin", onSignedOut, onRetry, pageSize = listPageSize }) {
   const controlled = tickets !== undefined;
   const [view, setView] = useState(savedView);
   const [source, setSource] = useState("");
@@ -157,8 +158,20 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   const [fetched, setFetched] = useState({ view: null, tickets: [], total: 0, offset: 0, hasMore: false, doneTotal: null, counts: null, sources: null });
   const [fetchedLoaded, setFetchedLoaded] = useState(false);
   const [fetchedError, setFetchedError] = useState("");
+  const [retrying, setRetrying] = useState(false);
   const onSignedOutRef = useRef(onSignedOut);
   onSignedOutRef.current = onSignedOut;
+  const loaderRef = useRef(null);
+
+  const retryFetch = useCallback(async () => {
+    if (!loaderRef.current) return;
+    setRetrying(true);
+    try {
+      await loaderRef.current.refresh();
+    } finally {
+      setRetrying(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (controlled) return undefined;
@@ -196,12 +209,13 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
         }
       },
     });
+    loaderRef.current = loader;
     const load = async () => {
       await loader.refresh();
       if (!stopped) timer = window.setTimeout(load, pollMillis);
     };
     load();
-    return () => { stopped = true; loader.cancel(); window.clearTimeout(timer); };
+    return () => { stopped = true; loaderRef.current = null; loader.cancel(); window.clearTimeout(timer); };
   }, [controlled, view, source, quick, page, pageSize]);
 
   const progress = runningJobs(runners);
@@ -291,7 +305,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
         {canRun && <Button asChild><a href="#/new"><Plus className="size-4" aria-hidden="true" />New job</a></Button>}
       </div>
     </header>
-    {pageError && <p className="form-error" role="alert">{pageError}</p>}
+    {pageError && <ErrorBanner message={pageError} onRetry={controlled ? onRetry : retryFetch} retrying={retrying} />}
     {!isLoaded && !pageError && <p className="page-note" role="status">Loading jobs</p>}
     {isLoaded && !hasAnyJobs && !pageError && <p className="empty">No jobs yet.{canRun && <> <a href="#/new">Start one</a>, or send <code>POST /machinist/run</code>.</>}</p>}
     {hasAnyJobs && <JobFilters counts={counts} sources={sources} source={source} quick={quick} onSource={changeSource} onQuick={changeQuick} />}
