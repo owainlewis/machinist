@@ -257,6 +257,11 @@ func buildKubernetes(t *testing.T, data string) Executor {
 	return executor
 }
 
+type fakeDockerContainer struct {
+	Name   string            `json:"name"`
+	Labels map[string]string `json:"labels"`
+}
+
 func fakeDocker(args []string) int {
 	state := os.Getenv("FAKE_DOCKER_STATE")
 	fail := func(message string) int { fmt.Fprintln(os.Stderr, message); return 1 }
@@ -271,6 +276,8 @@ func fakeDocker(args []string) int {
 		}
 		fmt.Print(runtimes)
 		return 0
+	case "ps":
+		return psFakeDocker(state, args[1:])
 	case "rm":
 		name := args[len(args)-1]
 		stopFakeDockerContainer(state, name)
@@ -282,10 +289,64 @@ func fakeDocker(args []string) int {
 	}
 }
 
+func psFakeDocker(state string, args []string) int {
+	filters := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--filter" && i+1 < len(args) {
+			i++
+			if kv, ok := strings.CutPrefix(args[i], "label="); ok {
+				k, v, hasEq := strings.Cut(kv, "=")
+				if hasEq {
+					filters[k] = v
+				} else {
+					filters[k] = ""
+				}
+			}
+		} else if kv, ok := strings.CutPrefix(args[i], "--filter=label="); ok {
+			k, v, hasEq := strings.Cut(kv, "=")
+			if hasEq {
+				filters[k] = v
+			} else {
+				filters[k] = ""
+			}
+		}
+	}
+	entries, err := os.ReadDir(state)
+	if err != nil {
+		return 0
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "container-") || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		body, err := os.ReadFile(filepath.Join(state, entry.Name()))
+		if err != nil {
+			continue
+		}
+		var container fakeDockerContainer
+		if err := json.Unmarshal(body, &container); err != nil {
+			continue
+		}
+		matched := true
+		for k, want := range filters {
+			got, ok := container.Labels[k]
+			if !ok || (want != "" && got != want) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			fmt.Println(container.Name)
+		}
+	}
+	return 0
+}
+
 func runFakeDocker(state string, args []string) int {
 	fail := func(message string) int { fmt.Fprintln(os.Stderr, message); return 1 }
 	var name, entrypoint string
 	mounts := map[string]string{}
+	labels := map[string]string{}
 	env := []string{"PATH=" + os.Getenv("PATH")}
 	i := 0
 	for i < len(args) {
@@ -316,7 +377,11 @@ func runFakeDocker(state string, args []string) int {
 				env = append(env, spec+"="+val)
 			}
 			i += 2
-		case "--label", "--user", "-w":
+		case "--label":
+			k, v, _ := strings.Cut(args[i+1], "=")
+			labels[k] = v
+			i += 2
+		case "--user", "-w":
 			i += 2
 		default:
 			if strings.Contains(arg, "=") {
@@ -365,9 +430,14 @@ func runFakeDocker(state string, args []string) int {
 		return fail(err.Error())
 	}
 	pidFile := filepath.Join(state, "pid-"+name)
+	metaFile := filepath.Join(state, "container-"+name+".json")
+	if metaBody, err := json.Marshal(fakeDockerContainer{Name: name, Labels: labels}); err == nil {
+		_ = os.WriteFile(metaFile, metaBody, 0o600)
+	}
 	_ = os.WriteFile(pidFile, []byte(strconv.Itoa(proc.Process.Pid)), 0o600)
 	err = proc.Wait()
 	_ = os.Remove(pidFile)
+	_ = os.Remove(metaFile)
 	if err != nil {
 		return 1
 	}
@@ -375,6 +445,7 @@ func runFakeDocker(state string, args []string) int {
 }
 
 func stopFakeDockerContainer(state, name string) {
+	_ = os.Remove(filepath.Join(state, "container-"+name+".json"))
 	pidFile := filepath.Join(state, "pid-"+name)
 	body, err := os.ReadFile(pidFile)
 	if err != nil {
