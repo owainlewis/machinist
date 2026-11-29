@@ -20,15 +20,30 @@ import (
 // managing tokens. A token's plaintext is only returned once, when it is
 // created or regenerated; listing never returns a secret.
 
-// GitHubSettings is the GitHub page: who Machinist acts as and what each
-// repository lets it do.
+// GitHubSettings is the GitHub page: who Machinist acts as, whether GitHub
+// Issues polling is on, and what each repository lets it do.
 type GitHubSettings struct {
 	// Handle is github.handle, the login commits and comments are made under.
 	Handle string `json:"handle"`
 	// App is the GitHub App, or nil when runs use the runner's own GH_TOKEN.
-	App          *AppView           `json:"app,omitempty"`
-	AutoMerge    bool               `json:"auto_merge"`
-	Repositories []RepositoryAccess `json:"repositories"`
+	App          *AppView             `json:"app,omitempty"`
+	AutoMerge    bool                 `json:"auto_merge"`
+	GitHubIssues GitHubIssuesSettings `json:"github_issues"`
+	Repositories []RepositoryAccess   `json:"repositories"`
+}
+
+// GitHubIssuesSettings is the GitHub Issues polling configuration shown on
+// Settings → GitHub. Tokens are never exposed.
+type GitHubIssuesSettings struct {
+	Enabled         bool     `json:"enabled"`
+	Label           string   `json:"label,omitempty"`
+	InProgressLabel string   `json:"in_progress_label,omitempty"`
+	AllowedUsers    []string `json:"allowed_users"`
+	Repositories    []string `json:"repositories"`
+	Preset          string   `json:"preset,omitempty"`
+	PollSeconds     int64    `json:"poll_seconds,omitempty"`
+	MaxJobsPerHour  int      `json:"max_jobs_per_hour,omitempty"`
+	Docs            string   `json:"docs"`
 }
 
 // AppView is the GitHub App, by its ID and name. Its key stays on disk.
@@ -53,10 +68,41 @@ type RepositoryAccess struct {
 	Problem string `json:"problem,omitempty"`
 }
 
+func watchedGitHubIssueRepos(cfg config.Config) []string {
+	if len(cfg.GitHubIssues.Repositories) > 0 {
+		return slices.Clone(cfg.GitHubIssues.Repositories)
+	}
+	return slices.Clone(cfg.GitHub.Repositories)
+}
+
 func (s *Server) githubSettings(w http.ResponseWriter, r *http.Request, _ string) {
 	refresh := refreshRequested(r)
 	st := s.state()
-	settings := GitHubSettings{Handle: st.config.GitHub.Handle, AutoMerge: st.config.GitHub.AutoMerges(), Repositories: []RepositoryAccess{}}
+	ghIssues := st.config.GitHubIssues
+	issues := GitHubIssuesSettings{
+		Enabled:      st.githubIssues != nil,
+		AllowedUsers: []string{},
+		Repositories: []string{},
+		Docs:         docs + "github-issues.md#set-it-up",
+	}
+	if issues.Enabled {
+		issues.Label = ghIssues.EffectiveLabel()
+		issues.InProgressLabel = ghIssues.InProgressLabel
+		issues.AllowedUsers = append(issues.AllowedUsers, ghIssues.AllowedUsers...)
+		issues.Repositories = append(issues.Repositories, watchedGitHubIssueRepos(st.config)...)
+		issues.Preset = ghIssues.Preset
+		if issues.Preset == "" {
+			issues.Preset = st.config.Server.DefaultPreset
+		}
+		issues.PollSeconds = int64(ghIssues.PollInterval() / time.Second)
+		issues.MaxJobsPerHour = ghIssues.EffectiveMaxJobsPerHour()
+	}
+	settings := GitHubSettings{
+		Handle:       st.config.GitHub.Handle,
+		AutoMerge:    st.config.GitHub.AutoMerges(),
+		GitHubIssues: issues,
+		Repositories: []RepositoryAccess{},
+	}
 	if st.config.GitHub.App != nil || st.app != nil {
 		settings.App = &AppView{}
 		if st.config.GitHub.App != nil {
@@ -115,11 +161,12 @@ func (s *Server) repositoryAccess(ctx context.Context, repository string, autoMe
 // LinearSettings is the Linear page. The client secret and the access token
 // are never shown.
 type LinearSettings struct {
-	Enabled      bool         `json:"enabled"`
-	AppUserID    string       `json:"app_user_id,omitempty"`
-	AllowedUsers []string     `json:"allowed_users"`
-	Preset       string       `json:"preset,omitempty"`
-	Teams        []LinearTeam `json:"teams"`
+	Enabled      bool            `json:"enabled"`
+	AppUserID    string          `json:"app_user_id,omitempty"`
+	AllowedUsers []string        `json:"allowed_users"`
+	Preset       string          `json:"preset,omitempty"`
+	Projects     []LinearProject `json:"projects"`
+	Teams        []LinearTeam    `json:"teams"`
 	// PollSeconds is how often Machinist asks Linear for new assignments.
 	PollSeconds    int64 `json:"poll_seconds,omitempty"`
 	MaxJobsPerHour int   `json:"max_jobs_per_hour,omitempty"`
@@ -129,6 +176,13 @@ type LinearSettings struct {
 	// Renews is true when Machinist gets and renews its own access token.
 	Renews bool   `json:"renews,omitempty"`
 	Docs   string `json:"docs"`
+}
+
+// LinearProject is one Linear project (by name or ID) and the repository its
+// issues work in.
+type LinearProject struct {
+	Project string `json:"project"`
+	Repo    string `json:"repo"`
 }
 
 // LinearTeam is one Linear team and the repository its issues work in.
@@ -143,6 +197,7 @@ func (s *Server) linearSettings(w http.ResponseWriter, _ *http.Request, _ string
 	settings := LinearSettings{
 		Enabled:       st.linear != nil,
 		AllowedUsers:  []string{},
+		Projects:      []LinearProject{},
 		Teams:         []LinearTeam{},
 		CredentialEnv: []string{config.LinearClientIDEnv, config.LinearClientSecretEnv},
 		Renews:        true,
@@ -159,6 +214,10 @@ func (s *Server) linearSettings(w http.ResponseWriter, _ *http.Request, _ string
 		if settings.Preset == "" {
 			settings.Preset = st.config.Server.DefaultPreset
 		}
+		for project, repository := range linear.Projects {
+			settings.Projects = append(settings.Projects, LinearProject{Project: project, Repo: repository})
+		}
+		sort.Slice(settings.Projects, func(a, b int) bool { return settings.Projects[a].Project < settings.Projects[b].Project })
 		for team, repository := range linear.Teams {
 			settings.Teams = append(settings.Teams, LinearTeam{Team: team, Repo: repository})
 		}

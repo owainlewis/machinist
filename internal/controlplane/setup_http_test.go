@@ -10,10 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/githubapp"
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/runner"
+	"github.com/owainlewis/machinist/internal/sources"
 )
 
 type fakeApp struct {
@@ -266,7 +268,7 @@ func TestSetupAndPresetsReportOutdatedFactoryFiles(t *testing.T) {
 			t.Fatalf("detail = %q, want %q", factoryCheck.Detail, want)
 		}
 	}
-	if !strings.Contains(factoryCheck.Fix, "machinist factory upgrade") {
+	if !strings.Contains(factoryCheck.Fix, "machinist factory upgrade") || !strings.Contains(factoryCheck.Fix, "machinist reload") || strings.Contains(factoryCheck.Fix, "restart") {
 		t.Fatalf("fix = %q", factoryCheck.Fix)
 	}
 	if len(setup.FactoryUpdates) != 3 {
@@ -282,6 +284,53 @@ func TestSetupAndPresetsReportOutdatedFactoryFiles(t *testing.T) {
 	}
 	if len(presetsBody.Updates) != 3 || presetsBody.Updates[0].Path != "agents/publish.md" || presetsBody.Updates[1].Path != "scripts/publish.sh" || presetsBody.Updates[2].Path != "scripts/revise.sh" {
 		t.Fatalf("presets updates = %+v", presetsBody.Updates)
+	}
+}
+
+func TestSetupIncludesLinearProjectsHintAndGitHubIssuesCheck(t *testing.T) {
+	t.Setenv("GH_TOKEN", "ghp_testtoken")
+	f := newFixture(t)
+	f.connect(t)
+	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Off: Linear fix mentions both linear.projects and linear.teams, and
+	// GitHub Issues appears as an optional check without marking setup unready.
+	_, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+	if !setup.Ready {
+		t.Fatalf("setup = %+v", setup)
+	}
+	linearCheck := check(setup, "Linear")
+	if linearCheck.OK || linearCheck.Required || !strings.Contains(linearCheck.Fix, "linear.projects") || !strings.Contains(linearCheck.Fix, "linear.teams") {
+		t.Fatalf("linear check = %+v", linearCheck)
+	}
+	ghIssues := check(setup, "GitHub Issues")
+	if ghIssues.OK || ghIssues.Required || !strings.Contains(ghIssues.Detail, "Off") || !strings.Contains(ghIssues.Fix, "github_issues") || !strings.HasSuffix(ghIssues.Link, "github-issues.md#set-it-up") {
+		t.Fatalf("github issues off check = %+v", ghIssues)
+	}
+
+	// On with inherited github.repositories (single repo).
+	f.server.config.GitHub.Repositories = []string{"owner/repo"}
+	f.server.config.GitHubIssues = config.GitHubIssues{AllowedUsers: []string{"alice"}}
+	f.server.githubIssues = &sources.Poller{}
+	_, setup = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+	ghIssues = check(setup, "GitHub Issues")
+	if !ghIssues.OK || ghIssues.Required || !strings.Contains(ghIssues.Detail, `"machinist"`) || !strings.Contains(ghIssues.Detail, "1 watched repository") {
+		t.Fatalf("github issues on (1 repo) = %+v", ghIssues)
+	}
+
+	// On with custom label and multiple watched repos.
+	f.server.config.GitHub.Repositories = []string{"owner/repo", "owner/docs"}
+	f.server.config.GitHubIssues = config.GitHubIssues{
+		Label:        "agent-work",
+		AllowedUsers: []string{"alice"},
+		Repositories: []string{"owner/repo", "owner/docs"},
+	}
+	_, setup = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+	ghIssues = check(setup, "GitHub Issues")
+	if !ghIssues.OK || ghIssues.Required || !strings.Contains(ghIssues.Detail, `"agent-work"`) || !strings.Contains(ghIssues.Detail, "2 watched repositories") {
+		t.Fatalf("github issues on (2 repos) = %+v", ghIssues)
 	}
 }
 

@@ -40,7 +40,7 @@ test("Settings: a new install opens on the overview, each page has a route, and 
         required: false,
         warning: true,
         detail: `${factoryUpdates.length} factory files are out of date: ${factoryUpdates.map(file => file.path).join(", ")}.`,
-        fix: "Run machinist factory upgrade and restart the control plane.",
+        fix: "Run machinist factory upgrade, then machinist reload.",
       }] : []),
     ],
     projects,
@@ -279,14 +279,14 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   assert.equal(guide.getAttribute("href"), "https://example.com/linear.md#set-it-up");
   assert.match(guide.textContent, /setup guide/);
 
-  // Linear on, with no teams mapped, says so rather than showing an empty list.
+  // Linear on, with no projects or teams mapped, says so rather than showing an empty list.
   linear = true;
   await go("#/settings/github");
   await eventually(() => assert.equal(heading(), "GitHub"));
   await go("#/settings/linear");
   await eventually(() => assert.match(document.querySelector(".settings-facts")?.textContent || "", /app-1/));
   assert.equal(document.querySelector('[aria-labelledby="teams-title"] .list'), null);
-  assert.match(document.querySelector('[aria-labelledby="teams-title"] .empty').textContent, /No teams are mapped/);
+  assert.match(document.querySelector('[aria-labelledby="teams-title"] .empty').textContent, /No projects or teams are mapped/);
 
   // Presets and agents: horizontal pipelines, extends/override badges, click-to-inspect scripts & prompts, grouped agents, and read-only.
   await go("#/settings/presets");
@@ -370,6 +370,10 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   const warningText = document.querySelector(".factory-warning").textContent;
   assert.match(warningText, /3 factory files are out of date/);
   assert.match(warningText, /machinist factory upgrade/);
+  assert.match(warningText, /machinist reload/);
+  assert.doesNotMatch(warningText, /restart the control plane/);
+  assert.match(document.querySelector(".page-note").textContent, /machinist reload/);
+  assert.doesNotMatch(document.querySelector(".page-note").textContent, /restart the control plane/);
   assert.match(warningText, /agents\/publish\.md \(edited locally\)/);
   assert.match(warningText, /scripts\/publish\.sh/);
   assert.match(warningText, /scripts\/revise\.sh \(missing\)/);
@@ -916,6 +920,228 @@ test("Settings: mutations on cached Projects and Tokens tabs are not overwritten
   projects = [...projects, { repo: "owner/mobile", source: "app", added_by: "alice" }];
   await act(async () => window.dispatchEvent(new window.Event("focus")));
   await eventually(() => assert.match(document.querySelector(".setup-projects").textContent, /owner\/mobile/));
+});
+
+test("Settings surfaces gate/trigger presets, inputs/on_merge/runs_on, linear.projects, github_issues, and reload copy", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/settings/overview" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+
+  let linearMode = "projects_only";
+  let githubIssuesEnabled = true;
+  const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
+
+  globalThis.fetch = async url => {
+    if (url === "/api/v1/auth/status") return reply(200, { authenticated: true, methods: [], token_signin_enabled: true });
+    if (url === "/api/v1/me") return reply(200, { auth_method: "token", role: "admin", version: "v1.0.0", token_name: "alice" });
+    if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/app"], name: "alice" });
+    if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
+    if (url === "/api/v1/setup") return reply(200, {
+      ready: true,
+      checks: [
+        check("GitHub", true),
+        check("Runner", true),
+        check("Projects", true),
+        { name: "Linear", ok: true, required: false, detail: "On. Issues assigned to the Machinist app start jobs." },
+        githubIssuesEnabled
+          ? { name: "GitHub Issues", ok: true, required: false, detail: 'On. Open issues labeled "machinist" in 2 watched repositories start jobs.' }
+          : { name: "GitHub Issues", ok: false, required: false, detail: "Off. This is optional.", fix: "Add a github_issues section to config.yaml with allowed_users to start jobs from labeled GitHub issues.", link: "https://example.com/github-issues.md#set-it-up" },
+      ],
+      projects: [{ repo: "owner/app", source: "config" }],
+    });
+    if (url === "/api/v1/settings/github") return reply(200, {
+      handle: "machinist-bot",
+      auto_merge: true,
+      github_issues: githubIssuesEnabled
+        ? {
+            enabled: true,
+            label: "machinist",
+            in_progress_label: "in-progress",
+            allowed_users: ["alice", "bob"],
+            repositories: ["owner/app", "owner/docs"],
+            preset: "default",
+            poll_seconds: 60,
+            max_jobs_per_hour: 10,
+            docs: "https://example.com/github-issues.md#set-it-up",
+          }
+        : {
+            enabled: false,
+            allowed_users: [],
+            repositories: [],
+            docs: "https://example.com/github-issues.md#set-it-up",
+          },
+      repositories: [{ repo: "owner/app", default_branch: "main", protected: true, admin: false, warnings: [] }],
+    });
+    if (url === "/api/v1/settings/linear") {
+      if (linearMode === "projects_only") {
+        return reply(200, {
+          enabled: true,
+          app_user_id: "app-1",
+          allowed_users: ["alice-id"],
+          preset: "default",
+          projects: [{ project: "Machinist", repo: "owner/app" }],
+          teams: [],
+          poll_seconds: 60,
+          max_jobs_per_hour: 20,
+          credential_env: ["LINEAR_CLIENT_ID", "LINEAR_CLIENT_SECRET"],
+          renews: true,
+          docs: "https://example.com/linear.md#set-it-up",
+        });
+      }
+      return reply(200, {
+        enabled: true,
+        app_user_id: "app-1",
+        allowed_users: ["alice-id"],
+        preset: "default",
+        projects: [{ project: "Machinist", repo: "owner/app" }],
+        teams: [{ team: "ENG", repo: "owner/eng" }],
+        poll_seconds: 60,
+        max_jobs_per_hour: 20,
+        credential_env: ["LINEAR_CLIENT_ID", "LINEAR_CLIENT_SECRET"],
+        renews: true,
+        docs: "https://example.com/linear.md#set-it-up",
+      });
+    }
+    if (url === "/api/v1/presets") return reply(200, {
+      default: "release",
+      presets: [
+        {
+          name: "release",
+          description: "Build, pause for approval, and trigger deploy.",
+          runs_on: ["macos", "release"],
+          timeout_millis: 3600000,
+          inputs: {
+            version: { description: "Release tag to build" },
+            channel: { description: "Target channel", default: "stable" },
+            notes: { default: "" },
+          },
+          on_merge: [
+            { preset: "notify", vars: { env: "prod", channel: "releases" } },
+          ],
+          steps: [
+            { name: "build", run: "build.sh", agents: [] },
+            { name: "approve-prod", gate: { message: "Promote to production?", timeout_millis: 86400000, details: "smoke.md" }, agents: [] },
+            { name: "deploy-staging", trigger: { preset: "deploy", vars: { region: "us-east", env: "staging" } }, agents: [] },
+          ],
+        },
+      ],
+    });
+    if (url === "/api/v1/agents") return reply(200, { agents: [] });
+    return reply(404, { error: `no route ${url}` });
+  };
+
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  let root;
+  context.after(async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    await act(async () => root?.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  root = (await server.ssrLoadModule("/src/main.jsx")).appRoot;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+  const heading = () => document.querySelector("h1")?.textContent;
+  const go = async hash => act(async () => {
+    window.location.hash = hash;
+    window.dispatchEvent(new window.HashChangeEvent("hashchange"));
+  });
+
+  // Overview shows the optional GitHub Issues check linking to GitHub settings.
+  await eventually(() => assert.equal(heading(), "Overview"));
+  await eventually(() => assert.match(document.querySelector(".setup-checks")?.textContent || "", /GitHub Issues.*Open issues labeled "machinist" in 2 watched repositories/));
+  assert.ok(document.querySelectorAll('a[aria-label="Open GitHub settings"][href="#/settings/github"]').length >= 2);
+
+  // Settings → GitHub shows github_issues configuration when enabled and setup instructions when disabled.
+  await go("#/settings/github");
+  await eventually(() => assert.equal(heading(), "GitHub"));
+  await eventually(() => assert.ok(document.querySelector('[aria-labelledby="github-issues-title"]')));
+  const issuesSection = () => document.querySelector('[aria-labelledby="github-issues-title"]').textContent;
+  assert.match(issuesSection(), /GitHub Issues.*On/);
+  assert.match(issuesSection(), /Trigger label.*machinist/);
+  assert.match(issuesSection(), /In-progress label.*in-progress/);
+  assert.match(issuesSection(), /Watched repositories.*owner\/app.*owner\/docs/);
+  assert.match(issuesSection(), /Allowed users.*alice.*bob/);
+  assert.match(issuesSection(), /Preset.*default/);
+  assert.match(issuesSection(), /Poll interval.*Every 1m/);
+  assert.match(issuesSection(), /Limit.*10 jobs an hour/);
+
+  githubIssuesEnabled = false;
+  await go("#/settings/overview");
+  await eventually(() => assert.match(document.querySelector(".setup-checks")?.textContent || "", /OptionalGitHub Issues.*Off\. This is optional\./));
+  await go("#/settings/github");
+  await eventually(() => assert.match(issuesSection(), /GitHub Issues.*Off/));
+  assert.match(issuesSection(), /github_issues.*allowed_users.*machinist reload/);
+
+  // Settings → Linear shows linear.projects without a misleading "No teams are mapped" message.
+  await go("#/settings/linear");
+  await eventually(() => assert.equal(heading(), "Linear"));
+  await eventually(() => assert.ok(document.querySelector('[aria-labelledby="linear-projects-title"]')));
+  assert.match(document.querySelector('[aria-labelledby="linear-projects-title"]').textContent, /Machinist.*owner\/app/);
+  assert.equal(document.querySelector('[aria-labelledby="teams-title"]'), null, "project-only config hides empty teams section");
+  assert.doesNotMatch(document.querySelector(".settings-body").textContent, /No teams are mapped/);
+
+  // When both projects and teams are mapped, both sections render with precedence copy.
+  linearMode = "both";
+  await go("#/settings/github");
+  await eventually(() => assert.equal(heading(), "GitHub"));
+  await go("#/settings/linear");
+  await eventually(() => assert.ok(document.querySelector('[aria-labelledby="teams-title"]')));
+  assert.match(document.querySelector('[aria-labelledby="linear-projects-title"]').textContent, /take precedence over team mappings/);
+  assert.match(document.querySelector('[aria-labelledby="linear-projects-title"]').textContent, /Machinist.*owner\/app/);
+  assert.match(document.querySelector('[aria-labelledby="teams-title"]').textContent, /ENG.*owner\/eng/);
+
+  // Settings → Presets and agents displays gate, trigger, inputs, on_merge, runs_on, and reload copy.
+  await go("#/settings/presets");
+  await eventually(() => assert.equal(heading(), "Presets and agents"));
+  await eventually(() => assert.ok(document.querySelector(".preset-card")));
+  const card = document.querySelector(".preset-card");
+
+  // Header shows runs_on runner labels.
+  assert.match(card.querySelector(".preset-runs-on").textContent, /Runs on.*macos.*release/);
+
+  // Metadata displays inputs (required, default, optional) and on_merge (preset + sorted vars).
+  const metaText = card.querySelector(".preset-meta").textContent;
+  assert.match(metaText, /Inputs/);
+  assert.match(metaText, /version.*Required.*Release tag to build/);
+  assert.match(metaText, /channel.*default stable.*Target channel/);
+  assert.match(metaText, /notes.*optional/);
+  assert.match(metaText, /On merge.*notify.*channel=releases.*env=prod/);
+
+  // Pipeline nodes classify gate and trigger accurately (never as Shell).
+  const gateNode = card.querySelector('li[data-kind="gate"]');
+  assert.ok(gateNode, "gate step has data-kind=gate");
+  assert.match(gateNode.textContent, /approve-prod.*Gate · 24h.*Promote to production\?/);
+  assert.doesNotMatch(gateNode.textContent, /Shell/);
+
+  const triggerNode = card.querySelector('li[data-kind="trigger"]');
+  assert.ok(triggerNode, "trigger step has data-kind=trigger");
+  assert.match(triggerNode.textContent, /deploy-staging.*Trigger.*→ deploy/);
+  assert.doesNotMatch(triggerNode.textContent, /Shell/);
+
+  // Clicking the gate step opens StepInspector with message, timeout, and details file.
+  await act(async () => gateNode.querySelector("button").click());
+  const gateInspector = card.querySelector(".step-inspector").textContent;
+  assert.match(gateInspector, /approve-prod.*Gate.*Timeout 24h/);
+  assert.match(gateInspector, /Gate message.*Promote to production\?/);
+  assert.match(gateInspector, /Details file.*smoke\.md/);
+  assert.doesNotMatch(gateInspector, /No command or script details available/);
+
+  // Clicking the trigger step opens StepInspector with target preset and sorted variables.
+  await act(async () => triggerNode.querySelector("button").click());
+  const triggerInspector = card.querySelector(".step-inspector").textContent;
+  assert.match(triggerInspector, /deploy-staging.*Trigger/);
+  assert.match(triggerInspector, /Target preset.*deploy/);
+  assert.match(triggerInspector, /Variables.*env.*staging.*region.*us-east/);
+  assert.doesNotMatch(triggerInspector, /No command or script details available/);
 });
 
 async function type(selector, value) {
