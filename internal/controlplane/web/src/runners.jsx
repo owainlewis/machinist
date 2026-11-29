@@ -168,6 +168,30 @@ function Runner({ runner, canRemove, onChange, onSignedOut }) {
   </li>;
 }
 
+const runnerSkeletonRows = [
+  ["132px", "54px", "124px", "112px"],
+  ["156px", "68px", "116px", "98px"],
+  ["118px", "48px", "130px", "108px"],
+];
+
+function RunnersSkeleton() {
+  return <div className="page-skeleton runners-skeleton" role="status" aria-busy="true">
+    <span className="sr-only">Loading runners</span>
+    <ul className="list" aria-hidden="true">
+      {runnerSkeletonRows.map(([nameWidth, kindWidth, slotsWidth, contactWidth], index) => <li key={index} className="skeleton-runner-row">
+        <div className="runner-name">
+          <span className="skeleton skeleton-title" style={{ width: nameWidth }} />
+          <span className="skeleton skeleton-meta" style={{ width: kindWidth }} />
+          <span className="skeleton skeleton-pill" style={{ width: "68px" }} />
+        </div>
+        <span className="skeleton skeleton-meta" style={{ width: slotsWidth }} />
+        <span className="skeleton skeleton-meta" style={{ width: contactWidth }} />
+        <span className="skeleton skeleton-pill" />
+      </li>)}
+    </ul>
+  </div>;
+}
+
 export function RunnersPage({ runners = [], queue, loaded, error, role = "admin", onChange, onSignedOut }) {
   const [retrying, setRetrying] = useState(false);
   const retry = useCallback(async () => {
@@ -180,6 +204,7 @@ export function RunnersPage({ runners = [], queue, loaded, error, role = "admin"
     }
   }, [onChange]);
   const canRemove = role === "admin";
+  const loading = !loaded && !error;
   const waiting = queueLine(queue);
   const waits = harnessWaits(queue);
   const missingH = missingHarnesses(queue);
@@ -191,14 +216,18 @@ export function RunnersPage({ runners = [], queue, loaded, error, role = "admin"
       ? "Add the label to a runner in runner.yaml and restart the runner, or update the preset's runs_on."
       : "Install the harness on a runner and restart the runner, or change the presets' agents.";
   return <div className="page runners-page">
-    <header className="page-head">
-      <div>
+    <header className="page-head runners-head">
+      <div className="page-head-main">
         <h1>Runners</h1>
-        {runners.length > 0 && <p className="page-sub">{fleetSummary(runners)}{waiting && `. ${waiting}`}</p>}
+        {runners.length > 0
+          ? <p className="page-sub">{fleetSummary(runners)}{waiting && `. ${waiting}`}</p>
+          : loading
+            ? <p className="page-sub" aria-hidden="true"><span className="skeleton skeleton-sub" /></p>
+            : <p className="page-sub settings-sub-spacer" aria-hidden="true">&nbsp;</p>}
       </div>
     </header>
     {error && <ErrorBanner message={error} onRetry={onChange ? retry : undefined} retrying={retrying} />}
-    {!loaded && !error && <p className="page-note" role="status">Loading runners</p>}
+    {loading && <RunnersSkeleton />}
     {loaded && !runners.length && <p className="empty">No runner has connected yet. Run <code>machinist runner start</code> on a machine or cluster.</p>}
     {stalled(runners, queue) && <p className="page-warning" role="status">No runner is online, so waiting runs cannot start.</p>}
     {waits.length > 0 && <div className="page-warning" role="status">

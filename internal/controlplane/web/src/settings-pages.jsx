@@ -24,7 +24,7 @@ export function clearSettingsCache() {
 }
 
 // useResource loads what a page shows from one or more API routes.
-function useResource(paths, onSignedOut) {
+export function useResource(paths, onSignedOut, { formatError = sentence } = {}) {
   const key = paths.join(" ");
   const [data, setDataState] = useState(() => resourceCache.get(key) ?? null);
   const [error, setError] = useState("");
@@ -32,6 +32,10 @@ function useResource(paths, onSignedOut) {
   const [retrying, setRetrying] = useState(false);
   const version = useRef(0);
   const mounted = useRef(true);
+  const onSignedOutRef = useRef(onSignedOut);
+  onSignedOutRef.current = onSignedOut;
+  const formatErrorRef = useRef(formatError);
+  formatErrorRef.current = formatError;
 
   useEffect(() => {
     mounted.current = true;
@@ -49,8 +53,9 @@ function useResource(paths, onSignedOut) {
     setRefreshing(false);
   }, [key]);
 
-  const fetchAll = useCallback(async ({ manual = false } = {}) => {
+  const fetchAll = useCallback(async ({ manual = false, bumpVersion = false } = {}) => {
     const generation = cacheGeneration;
+    if (bumpVersion) version.current += 1;
     const requestVersion = version.current;
     if (manual) setRetrying(true);
     else setRefreshing(true);
@@ -62,21 +67,22 @@ function useResource(paths, onSignedOut) {
       setError("");
     } catch (failure) {
       if (!mounted.current || generation !== cacheGeneration || requestVersion !== version.current) return;
-      if (failure instanceof SignedOutError) onSignedOut();
-      else setError(sentence(failure.message));
+      if (failure instanceof SignedOutError) onSignedOutRef.current?.();
+      else setError(formatErrorRef.current(failure.message));
     } finally {
       if (manual && mounted.current) setRetrying(false);
       else if (mounted.current && generation === cacheGeneration && requestVersion === version.current) setRefreshing(false);
     }
-  }, [key, onSignedOut]);
+  }, [key]);
 
   useEffect(() => {
     fetchAll();
   }, [fetchAll]);
 
   const retry = useCallback(() => fetchAll({ manual: true }), [fetchAll]);
+  const reload = useCallback(() => fetchAll({ manual: false, bumpVersion: true }), [fetchAll]);
 
-  return { data, error, refreshing, retrying, retry, setData };
+  return { data, error, refreshing, retrying, retry, reload, setData };
 }
 
 function FactsSkeleton({ rows }) {

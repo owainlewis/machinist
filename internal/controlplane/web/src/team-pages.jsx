@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, LoaderCircle, RefreshCw, Shield, Trash2, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
@@ -7,6 +7,8 @@ import { copyText } from "@/lib/clipboard";
 import { api, SignedOutError } from "./api.js";
 import { relativeTime } from "./display.jsx";
 import { dayLabel } from "./settings.js";
+import { useResource } from "./settings-pages.jsx";
+import { SettingsHead } from "./setup-page.jsx";
 
 function roleBadgeClass(role) {
   if (role === "admin") return "pill pill-info";
@@ -21,34 +23,68 @@ function displayRole(role) {
   return role || "";
 }
 
+function SessionsSkeleton() {
+  return <div className="settings-skeleton" role="status" aria-busy="true">
+    <span className="sr-only">Loading sessions</span>
+    <ul className="list" aria-hidden="true">
+      {[["168px", "236px", true], ["144px", "212px", false]].map(([titleWidth, metaWidth, hasBadge], index) => <li key={index} className="skeleton-session-row">
+        <div className="skeleton-stack skeleton-grow">
+          <div className="session-title">
+            <span className="skeleton skeleton-title" style={{ width: titleWidth }} />
+            {hasBadge && <span className="skeleton skeleton-pill" style={{ width: "60px" }} />}
+          </div>
+          <span className="skeleton skeleton-meta" style={{ width: metaWidth }} />
+        </div>
+        <span className="skeleton skeleton-button-sm" />
+      </li>)}
+    </ul>
+  </div>;
+}
+
+function TeamMembersSkeleton() {
+  return <div className="settings-skeleton team-skeleton" role="status" aria-busy="true">
+    <span className="sr-only">Loading members</span>
+    <div className="skeleton-team-list" aria-hidden="true">
+      {[["118px", "164px"], ["96px", "148px"], ["132px", "156px"]].map(([nameWidth, metaWidth], index) => <div key={index} className="skeleton-team-row">
+        <div className="team-member-cell">
+          <span className="skeleton skeleton-avatar" />
+          <div className="skeleton-stack">
+            <span className="skeleton skeleton-title" style={{ width: nameWidth }} />
+            <span className="skeleton skeleton-meta" style={{ width: metaWidth }} />
+          </div>
+        </div>
+        <span className="skeleton skeleton-button-sm skeleton-hide-mobile" style={{ width: "108px" }} />
+        <span className="skeleton skeleton-pill skeleton-hide-mobile" style={{ width: "62px" }} />
+        <span className="skeleton skeleton-meta skeleton-hide-mobile" style={{ width: "74px" }} />
+        <span className="skeleton skeleton-button-sm" style={{ width: "72px" }} />
+      </div>)}
+    </div>
+  </div>;
+}
+
+function TeamInvitesSkeleton() {
+  return <div className="settings-skeleton team-skeleton" role="status" aria-busy="true">
+    <span className="sr-only">Loading invites</span>
+    <div className="skeleton-team-list" aria-hidden="true">
+      {["148px", "176px"].map((targetWidth, index) => <div key={index} className="skeleton-invite-row">
+        <span className="skeleton skeleton-title" style={{ width: targetWidth }} />
+        <span className="skeleton skeleton-pill skeleton-hide-mobile" style={{ width: "66px" }} />
+        <span className="skeleton skeleton-meta skeleton-hide-mobile" style={{ width: "78px" }} />
+        <div className="team-actions">
+          <span className="skeleton skeleton-button-sm" style={{ width: "104px" }} />
+          <span className="skeleton skeleton-button-sm" style={{ width: "68px" }} />
+        </div>
+      </div>)}
+    </div>
+  </div>;
+}
+
 export function AccountPage({ me, onSignedOut }) {
-  const [sessions, setSessions] = useState(null);
-  const [loadError, setLoadError] = useState("");
+  const { data, error: loadError, refreshing, retrying, retry, reload } = useResource(["/api/v1/me/sessions"], onSignedOut, { formatError: msg => msg });
+  const sessions = data ? (data[0]?.sessions || []) : null;
+  const loading = !sessions && !loadError;
   const [actionError, setActionError] = useState("");
-  const [retrying, setRetrying] = useState(false);
   const [busyID, setBusyID] = useState("");
-
-  const loadSessions = useCallback(async () => {
-    try {
-      const data = await api("/api/v1/me/sessions");
-      setSessions(data.sessions || []);
-      setLoadError("");
-    } catch (failure) {
-      if (failure instanceof SignedOutError) onSignedOut?.();
-      else setLoadError(failure.message);
-    }
-  }, [onSignedOut]);
-
-  useEffect(() => { loadSessions(); }, [loadSessions]);
-
-  const retrySessions = useCallback(async () => {
-    setRetrying(true);
-    try {
-      await loadSessions();
-    } finally {
-      setRetrying(false);
-    }
-  }, [loadSessions]);
 
   async function revoke(id, isCurrent) {
     setBusyID(id);
@@ -59,7 +95,7 @@ export function AccountPage({ me, onSignedOut }) {
         onSignedOut?.();
         return;
       }
-      await loadSessions();
+      await reload();
     } catch (failure) {
       if (failure instanceof SignedOutError) onSignedOut?.();
       else setActionError(failure.message);
@@ -71,13 +107,12 @@ export function AccountPage({ me, onSignedOut }) {
   const user = me?.user;
   const label = user ? (user.name || user.github_login) : (me?.token_name || "Signed-in session");
 
-  return <div className="settings-section">
-    <header className="page-head">
-      <div>
-        <h1>My Account</h1>
-        <p className="page-sub">Your profile, role, and active browser sessions.</p>
-      </div>
-    </header>
+  return <>
+    <SettingsHead
+      title="My Account"
+      sub="Your profile, role, and active browser sessions."
+      refreshing={Boolean(sessions && refreshing)}
+    />
 
     <section className="panel" aria-labelledby="account-profile-heading">
       <h2 id="account-profile-heading" className="label">Profile</h2>
@@ -96,9 +131,9 @@ export function AccountPage({ me, onSignedOut }) {
 
     <section className="panel" aria-labelledby="account-sessions-heading">
       <h2 id="account-sessions-heading" className="label">Active sessions</h2>
-      {loadError && <ErrorBanner message={loadError} onRetry={retrySessions} retrying={retrying} />}
+      {loadError && <ErrorBanner message={loadError} onRetry={retry} retrying={retrying} />}
       {actionError && <ErrorBanner message={actionError} />}
-      {!sessions && !loadError && <p className="page-note" role="status">Loading sessions</p>}
+      {loading && <SessionsSkeleton />}
       {sessions && sessions.length === 0 && <p className="page-note">No active browser sessions.</p>}
       {sessions && sessions.length > 0 && <ul className="list session-list">
         {sessions.map(sess => {
@@ -125,15 +160,19 @@ export function AccountPage({ me, onSignedOut }) {
         })}
       </ul>}
     </section>
-  </div>;
+  </>;
 }
 
 export function TeamPage({ onSignedOut }) {
-  const [members, setMembers] = useState(null);
-  const [invites, setInvites] = useState(null);
-  const [loadError, setLoadError] = useState("");
+  const { data, error: loadError, refreshing, retrying, retry, reload } = useResource(
+    ["/api/v1/team/members", "/api/v1/team/invites"],
+    onSignedOut,
+    { formatError: msg => msg },
+  );
+  const members = data ? (data[0]?.members || []) : null;
+  const invites = data ? (data[1]?.invites || []) : null;
+  const loading = !data && !loadError;
   const [actionError, setActionError] = useState("");
-  const [retrying, setRetrying] = useState(false);
   const [busyAction, setBusyAction] = useState(null);
   const [targetType, setTargetType] = useState("github");
   const [targetValue, setTargetValue] = useState("");
@@ -146,29 +185,6 @@ export function TeamPage({ onSignedOut }) {
 
   useEffect(() => () => { window.clearTimeout(copyTimer.current); }, []);
 
-  const load = useCallback(async () => {
-    try {
-      const [mData, iData] = await Promise.all([api("/api/v1/team/members"), api("/api/v1/team/invites")]);
-      setMembers(mData.members || []);
-      setInvites(iData.invites || []);
-      setLoadError("");
-    } catch (failure) {
-      if (failure instanceof SignedOutError) onSignedOut?.();
-      else setLoadError(failure.message);
-    }
-  }, [onSignedOut]);
-
-  useEffect(() => { load(); }, [load]);
-
-  const retryLoad = useCallback(async () => {
-    setRetrying(true);
-    try {
-      await load();
-    } finally {
-      setRetrying(false);
-    }
-  }, [load]);
-
   const activeAdminCount = (members || []).filter(m => m.role === "admin" && !m.disabled_at).length;
   const anyRowBusy = Boolean(busyAction);
 
@@ -178,7 +194,7 @@ export function TeamPage({ onSignedOut }) {
     setActionError("");
     try {
       await api(`/api/v1/team/members/${encodeURIComponent(id)}`, { method: "PATCH", body: patch });
-      await load();
+      await reload();
     } catch (failure) {
       if (failure instanceof SignedOutError) onSignedOut?.();
       else setActionError(failure.message);
@@ -203,7 +219,7 @@ export function TeamPage({ onSignedOut }) {
       const created = await api("/api/v1/team/invites", { method: "POST", body });
       setInviteBanner({ url: created.invite_url, invite: created.invite });
       setTargetValue("");
-      await load();
+      await reload();
     } catch (failure) {
       if (failure instanceof SignedOutError) onSignedOut?.();
       else setActionError(failure.message);
@@ -222,7 +238,7 @@ export function TeamPage({ onSignedOut }) {
     try {
       const regen = await api(`/api/v1/team/invites/${encodeURIComponent(id)}/regenerate`, { method: "POST" });
       setInviteBanner({ url: regen.invite_url, invite: regen.invite });
-      await load();
+      await reload();
     } catch (failure) {
       if (failure instanceof SignedOutError) onSignedOut?.();
       else setActionError(failure.message);
@@ -237,7 +253,7 @@ export function TeamPage({ onSignedOut }) {
     setActionError("");
     try {
       await api(`/api/v1/team/invites/${encodeURIComponent(id)}`, { method: "DELETE" });
-      await load();
+      await reload();
     } catch (failure) {
       if (failure instanceof SignedOutError) onSignedOut?.();
       else setActionError(failure.message);
@@ -260,15 +276,14 @@ export function TeamPage({ onSignedOut }) {
     }
   }
 
-  return <div className="settings-section">
-    <header className="page-head">
-      <div>
-        <h1>Team</h1>
-        <p className="page-sub">Invite teammates, manage roles, and revoke access without redeploying.</p>
-      </div>
-    </header>
+  return <>
+    <SettingsHead
+      title="Team"
+      sub="Invite teammates, manage roles, and revoke access without redeploying."
+      refreshing={Boolean(data && refreshing)}
+    />
 
-    {loadError && <ErrorBanner message={loadError} onRetry={retryLoad} retrying={retrying} />}
+    {loadError && <ErrorBanner message={loadError} onRetry={retry} retrying={retrying} />}
     {actionError && <ErrorBanner message={actionError} />}
 
     <section className="panel" aria-labelledby="team-invite-heading">
@@ -317,7 +332,7 @@ export function TeamPage({ onSignedOut }) {
 
     <section className="panel" aria-labelledby="team-members-heading">
       <h2 id="team-members-heading" className="label"><Shield className="size-3.5" aria-hidden="true" /> Members</h2>
-      {!members && !loadError && <p className="page-note" role="status">Loading members</p>}
+      {loading && <TeamMembersSkeleton />}
       {members && members.length === 0 && <p className="page-note">No GitHub team members yet. Create an invite above or configure <code>auth.bootstrap_admin</code>.</p>}
       {members && members.length > 0 && <div className="table-scroll">
         <table className="data-table">
@@ -383,7 +398,7 @@ export function TeamPage({ onSignedOut }) {
 
     <section className="panel" aria-labelledby="team-invites-heading">
       <h2 id="team-invites-heading" className="label">Pending invites</h2>
-      {!invites && !loadError && <p className="page-note" role="status">Loading invites</p>}
+      {loading && <TeamInvitesSkeleton />}
       {invites && invites.length === 0 && <p className="page-note">No pending invites.</p>}
       {invites && invites.length > 0 && <div className="table-scroll">
         <table className="data-table">
@@ -422,5 +437,5 @@ export function TeamPage({ onSignedOut }) {
         </table>
       </div>}
     </section>
-  </div>;
+  </>;
 }

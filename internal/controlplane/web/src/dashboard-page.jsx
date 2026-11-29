@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
 import { harnessLabel } from "./agents.js";
@@ -441,39 +442,151 @@ function SpendingTab({ current }) {
   </>;
 }
 
+const chartBarHeights = ["42%", "64%", "50%", "82%", "58%", "74%", "46%", "68%", "90%", "60%", "76%", "54%"];
+
+function StatTileSkeleton({ labelWidth = "78px", valueWidth = "64px", detailWidth = "72%" }) {
+  return <div className="skeleton-stat-tile">
+    <span className="skeleton skeleton-label" style={{ width: labelWidth }} />
+    <span className="skeleton skeleton-stat-value" style={{ width: valueWidth }} />
+    <span className="skeleton skeleton-meta" style={{ width: detailWidth }} />
+  </div>;
+}
+
+function ChartSkeleton({ titleWidth = "148px" }) {
+  return <section className="panel chart">
+    <div className="chart-head">
+      <span className="skeleton skeleton-title" style={{ width: titleWidth }} />
+      <span className="skeleton skeleton-meta" style={{ width: "112px" }} />
+    </div>
+    <div className="skeleton-chart-body">
+      {chartBarHeights.map((height, index) => <span key={index} className="skeleton skeleton-chart-bar" style={{ height }} />)}
+    </div>
+  </section>;
+}
+
+function TablePanelSkeleton({ titleWidth = "132px", rows = 3 }) {
+  return <section className="panel">
+    <span className="skeleton skeleton-title" style={{ width: titleWidth }} />
+    <div className="skeleton-team-list">
+      {Array.from({ length: rows }, (_, index) => <div key={index} className="skeleton-table-row">
+        <span className="skeleton skeleton-title skeleton-grow" style={{ maxWidth: index % 2 === 0 ? "180px" : "148px" }} />
+        <span className="skeleton skeleton-meta" style={{ width: "44px" }} />
+        <span className="skeleton skeleton-meta skeleton-hide-mobile" style={{ width: "56px" }} />
+        <span className="skeleton skeleton-meta" style={{ width: "76px" }} />
+      </div>)}
+    </div>
+  </section>;
+}
+
+function DashboardSkeleton({ tab }) {
+  return <div className="dashboard-panel page-skeleton dashboard-skeleton" role="status" aria-busy="true">
+    <span className="sr-only">Loading the dashboard</span>
+    {tab === "models" && <div className="panel" aria-hidden="true">
+      <div className="chart-head">
+        <div className="skeleton-stack">
+          <span className="skeleton skeleton-title" style={{ width: "184px" }} />
+          <span className="skeleton skeleton-meta" style={{ width: "96px" }} />
+        </div>
+        <span className="skeleton skeleton-button" style={{ width: "144px" }} />
+      </div>
+      <div className="skeleton-team-list">
+        {[0, 1, 2, 3].map(index => <div key={index} className="skeleton-table-row">
+          <span className="skeleton skeleton-title skeleton-grow" style={{ maxWidth: index % 2 === 0 ? "196px" : "164px" }} />
+          <span className="skeleton skeleton-meta" style={{ width: "54px" }} />
+          <span className="skeleton skeleton-meta skeleton-hide-narrow" style={{ width: "72px" }} />
+          <span className="skeleton skeleton-meta skeleton-hide-mobile" style={{ width: "64px" }} />
+          <span className="skeleton skeleton-meta" style={{ width: "68px" }} />
+        </div>)}
+      </div>
+    </div>}
+    {tab === "spending" && <div className="dashboard-panel" aria-hidden="true">
+      <div className="stat-tiles stat-tiles-4">
+        <StatTileSkeleton labelWidth="118px" valueWidth="84px" detailWidth="80%" />
+        <StatTileSkeleton labelWidth="96px" valueWidth="76px" detailWidth="76%" />
+        <StatTileSkeleton labelWidth="114px" valueWidth="72px" detailWidth="68%" />
+        <StatTileSkeleton labelWidth="92px" valueWidth="68px" detailWidth="74%" />
+      </div>
+      <ChartSkeleton titleWidth="108px" />
+      <TablePanelSkeleton titleWidth="124px" rows={3} />
+    </div>}
+    {tab === "overview" && <div className="dashboard-panel" aria-hidden="true">
+      <div className="stat-tiles">
+        <StatTileSkeleton labelWidth="78px" valueWidth="48px" detailWidth="82%" />
+        <StatTileSkeleton labelWidth="74px" valueWidth="68px" detailWidth="76%" />
+        <StatTileSkeleton labelWidth="106px" valueWidth="56px" detailWidth="84%" />
+        <StatTileSkeleton labelWidth="98px" valueWidth="44px" detailWidth="68%" />
+        <StatTileSkeleton labelWidth="74px" valueWidth="54px" detailWidth="78%" />
+        <StatTileSkeleton labelWidth="46px" valueWidth="48px" detailWidth="86%" />
+      </div>
+      <section className="dashboard-section">
+        <span className="skeleton skeleton-label" style={{ width: "260px" }} />
+        <div className="stat-tiles stat-tiles-4">
+          <StatTileSkeleton labelWidth="88px" valueWidth="64px" detailWidth="72%" />
+          <StatTileSkeleton labelWidth="108px" valueWidth="68px" detailWidth="78%" />
+          <StatTileSkeleton labelWidth="104px" valueWidth="64px" detailWidth="72%" />
+          <StatTileSkeleton labelWidth="120px" valueWidth="52px" detailWidth="76%" />
+        </div>
+      </section>
+      <section className="dashboard-section">
+        <span className="skeleton skeleton-label" style={{ width: "172px" }} />
+        <div className="stat-tiles stat-tiles-4">
+          <StatTileSkeleton labelWidth="48px" valueWidth="52px" detailWidth="70%" />
+          <StatTileSkeleton labelWidth="82px" valueWidth="58px" detailWidth="74%" />
+          <StatTileSkeleton labelWidth="84px" valueWidth="68px" detailWidth="72%" />
+          <StatTileSkeleton labelWidth="82px" valueWidth="54px" detailWidth="68%" />
+        </div>
+      </section>
+      <div className="chart-row">
+        <ChartSkeleton titleWidth="156px" />
+        <ChartSkeleton titleWidth="136px" />
+      </div>
+      <div className="chart-row">
+        <TablePanelSkeleton titleWidth="88px" rows={3} />
+        <TablePanelSkeleton titleWidth="104px" rows={3} />
+      </div>
+    </div>}
+  </div>;
+}
+
 export function DashboardPage({ onSignedOut }) {
   const [days, setDays] = useState(14);
   const [repo, setRepo] = useState("");
   const [tab, setTab] = useState("overview");
   const [stats, setStats] = useState(null);
   const [error, setError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const hasStatsRef = useRef(false);
   const reloadRef = useRef(null);
 
   useEffect(() => {
     let stopped = false;
     let timer;
     let controller;
-    const load = async () => {
+    const load = async ({ background = false } = {}) => {
       window.clearTimeout(timer);
       timer = undefined;
       controller?.abort();
       const currentController = new AbortController();
       controller = currentController;
+      if (!background && hasStatsRef.current) setRefreshing(true);
       try {
         const reply = await api(statsPath(days, repo), { signal: currentController.signal });
-        if (stopped) return;
+        if (stopped || controller !== currentController) return;
+        hasStatsRef.current = true;
         setStats(reply);
         setError("");
       } catch (failure) {
-        if (stopped || failure.name === "AbortError") return;
+        if (stopped || controller !== currentController || failure.name === "AbortError") return;
         if (failure instanceof SignedOutError) { onSignedOut(); return; }
         setError(failure.message);
+      } finally {
+        if (!stopped && controller === currentController) setRefreshing(false);
       }
-      if (!stopped) timer = window.setTimeout(load, refreshMillis);
+      if (!stopped && controller === currentController) timer = window.setTimeout(() => load({ background: true }), refreshMillis);
     };
     reloadRef.current = load;
-    load();
+    load({ background: false });
     return () => { stopped = true; reloadRef.current = null; controller?.abort(); window.clearTimeout(timer); };
   }, [days, repo, onSignedOut]);
 
@@ -481,23 +594,29 @@ export function DashboardPage({ onSignedOut }) {
     if (!reloadRef.current) return;
     setRetrying(true);
     try {
-      await reloadRef.current();
+      await reloadRef.current({ background: false });
     } finally {
       setRetrying(false);
     }
   }, []);
 
-  const current = stats?.days === days && (stats?.repo || "") === repo ? stats : null;
+  const loading = !stats && !error;
   const repos = availableRepos(stats, repo);
+  const showRefreshing = Boolean(stats && refreshing);
 
   return <div className="page dashboard-page">
     <header className="page-head">
-      <h1>Dashboard</h1>
+      <div className="page-head-title">
+        <h1>Dashboard</h1>
+        {showRefreshing && <span className="page-refresh" role="status" aria-label="Refreshing Dashboard" title="Refreshing"><RefreshCw className="size-3.5 state-working" aria-hidden="true" /></span>}
+      </div>
       <div className="dashboard-controls">
-        {repos.length > 0 && <Select className="repo-filter" value={repo} onChange={setRepo} aria-label="Repository">
-          <option value="">All repositories</option>
-          {repos.map(name => <option key={name} value={name}>{name}</option>)}
-        </Select>}
+        {repos.length > 0
+          ? <Select className="repo-filter" value={repo} onChange={setRepo} aria-label="Repository">
+            <option value="">All repositories</option>
+            {repos.map(name => <option key={name} value={name}>{name}</option>)}
+          </Select>
+          : loading && <span className="skeleton skeleton-repo-filter" aria-hidden="true" />}
         <div className="range" role="group" aria-label="Time range">
           {ranges.map(range => <button key={range} type="button" aria-pressed={range === days} onClick={() => setDays(range)}>{range} days</button>)}
         </div>
@@ -508,11 +627,11 @@ export function DashboardPage({ onSignedOut }) {
         className={tab === key ? "dashboard-tab dashboard-tab-active" : "dashboard-tab"} onClick={() => setTab(key)}>{label}</button>)}
     </div>
     {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
-    {!current && !error && <p className="page-note" role="status">Loading the dashboard</p>}
-    {current && <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="dashboard-panel">
-      {tab === "overview" && <OverviewTab current={current} />}
-      {tab === "models" && <ModelsTab current={current} />}
-      {tab === "spending" && <SpendingTab current={current} />}
+    {loading && <DashboardSkeleton tab={tab} />}
+    {stats && <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="dashboard-panel page-updating" data-refreshing={showRefreshing || undefined}>
+      {tab === "overview" && <OverviewTab current={stats} />}
+      {tab === "models" && <ModelsTab current={stats} />}
+      {tab === "spending" && <SpendingTab current={stats} />}
     </div>}
   </div>;
 }

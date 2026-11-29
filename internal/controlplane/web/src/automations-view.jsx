@@ -121,36 +121,90 @@ function AutomationsEmpty({ canRun, onNew }) {
   </section>;
 }
 
+const automationSkeletonRows = [
+  ["148px", "108px", "72px", "96px", "82px"],
+  ["172px", "120px", "64px", "60px", "54px"],
+  ["136px", "96px", "80px", "88px", "78px"],
+  ["156px", "114px", "68px", "64px", "60px"],
+];
+
+function AutomationsSkeleton() {
+  return <div className="list-card automations-skeleton" role="status" aria-busy="true">
+    <span className="sr-only">Loading automations</span>
+    <div className="skeleton-table-head" aria-hidden="true">
+      <span className="skeleton skeleton-label skeleton-grow" style={{ maxWidth: "88px" }} />
+      <span className="skeleton skeleton-label skeleton-hide-narrow" style={{ width: "74px" }} />
+      <span className="skeleton skeleton-label skeleton-hide-narrow" style={{ width: "52px" }} />
+      <span className="skeleton skeleton-label skeleton-hide-narrow" style={{ width: "68px" }} />
+      <span className="skeleton skeleton-label skeleton-hide-mobile" style={{ width: "64px" }} />
+      <span className="skeleton skeleton-label" style={{ width: "64px" }} />
+      <span className="skeleton skeleton-label" style={{ width: "56px" }} />
+    </div>
+    {automationSkeletonRows.map(([nameWidth, repoWidth, presetWidth, scheduleWidth, dueWidth], index) => (
+      <div key={index} className="skeleton-table-row" aria-hidden="true">
+        <span className="skeleton skeleton-title skeleton-grow" style={{ maxWidth: nameWidth }} />
+        <span className="skeleton skeleton-meta skeleton-hide-narrow" style={{ width: repoWidth }} />
+        <span className="skeleton skeleton-meta skeleton-hide-narrow" style={{ width: presetWidth }} />
+        <span className="skeleton skeleton-meta skeleton-hide-narrow" style={{ width: scheduleWidth }} />
+        <span className="skeleton skeleton-meta skeleton-hide-mobile" style={{ width: dueWidth }} />
+        <span className="skeleton skeleton-pill" />
+        <span className="skeleton skeleton-button-sm" style={{ width: "64px" }} />
+      </div>
+    ))}
+  </div>;
+}
+
 function useEditorOptions(onSignedOut) {
   const [options, setOptions] = useState(null);
   const [loadError, setLoadError] = useState("");
+  const [retrying, setRetrying] = useState(false);
   const onSignedOutRef = useRef(onSignedOut);
   onSignedOutRef.current = onSignedOut;
+  const seqRef = useRef(0);
+  const mountedRef = useRef(true);
 
-  useEffect(() => {
-    let stopped = false;
-    Promise.all([api("/api/v1/repositories"), api("/api/v1/presets")]).then(([repos, presets]) => {
-      if (stopped) return;
+  const load = useCallback(async () => {
+    const seq = ++seqRef.current;
+    try {
+      const [repos, presets] = await Promise.all([api("/api/v1/repositories"), api("/api/v1/presets")]);
+      if (!mountedRef.current || seq !== seqRef.current) return;
       setOptions({
         repositories: Array.isArray(repos?.repositories) ? repos.repositories : [],
         presets: Array.isArray(presets?.presets) ? presets.presets : [],
         defaultPreset: presets?.default || "",
       });
       setLoadError("");
-    }).catch(failure => {
-      if (stopped) return;
+    } catch (failure) {
+      if (!mountedRef.current || seq !== seqRef.current) return;
       if (failure instanceof SignedOutError) onSignedOutRef.current?.();
       else setLoadError(failure.message);
-    });
-    return () => { stopped = true; };
+    }
   }, []);
 
-  return { options, loadError };
+  useEffect(() => {
+    mountedRef.current = true;
+    load();
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, [load]);
+
+  const retry = useCallback(async () => {
+    setRetrying(true);
+    try {
+      await load();
+    } finally {
+      if (mountedRef.current) setRetrying(false);
+    }
+  }, [load]);
+
+  return { options, loading: !options && !loadError, loadError, retrying, retry };
 }
 
 function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved, onSignedOut }) {
   const editing = Boolean(automation);
-  const { options, loadError } = useEditorOptions(onSignedOut);
+  const { options, loading: optionsLoading, loadError, retrying: optionsRetrying, retry: retryOptions } = useEditorOptions(onSignedOut);
   const [name, setName] = useState(automation?.name || "");
   const [repo, setRepo] = useState(automation?.repo || "");
   const [preset, setPreset] = useState(automation?.agent || "");
@@ -252,7 +306,7 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
         </button>
       </header>
       <form className="modal-body" onSubmit={submit}>
-        {loadError && <p className="form-error" role="alert">{loadError}</p>}
+        {loadError && <ErrorBanner message={loadError} onRetry={retryOptions} retrying={optionsRetrying} />}
         {!editing && <div>
           <label className="field-label" htmlFor="automation-edit-name">Name</label>
           <input
@@ -269,17 +323,25 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
         <div className="automation-fields-row">
           <div>
             <label className="field-label" htmlFor="automation-edit-repo">Repository</label>
-            <Select id="automation-edit-repo" value={repo} onChange={setRepo} disabled={pending || !repoOptions.length}>
-              {repoOptions.map(item => <option key={item} value={item}>{item}</option>)}
-            </Select>
+            {optionsLoading && !repoOptions.length
+              ? <span className="skeleton skeleton-control" aria-hidden="true" />
+              : <Select id="automation-edit-repo" value={repo} onChange={setRepo} disabled={pending || !repoOptions.length}>
+                {repoOptions.map(item => <option key={item} value={item}>{item}</option>)}
+              </Select>}
           </div>
           <div>
             <label className="field-label" htmlFor="automation-edit-preset">Preset</label>
-            <Select id="automation-edit-preset" value={preset} onChange={changePreset} disabled={pending || !presetOptions.length}>
-              {presetOptions.map(item => <option key={item} value={item}>{item}</option>)}
-            </Select>
+            {optionsLoading && !presetOptions.length
+              ? <span className="skeleton skeleton-control" aria-hidden="true" />
+              : <Select id="automation-edit-preset" value={preset} onChange={changePreset} disabled={pending || !presetOptions.length}>
+                {presetOptions.map(item => <option key={item} value={item}>{item}</option>)}
+              </Select>}
           </div>
         </div>
+        {optionsLoading && <p className="field-status" role="status" aria-busy="true">
+          <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
+          Loading repositories and presets
+        </p>}
         {declaredInputs.length > 0 && <fieldset className="preset-inputs">
           <legend className="field-label">Inputs</legend>
           <div className="preset-inputs-grid">
@@ -377,7 +439,7 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
 }
 
 function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, onSignedOut }) {
-  const { options } = useEditorOptions(onSignedOut);
+  const { options, loading: optionsLoading, loadError, retrying: optionsRetrying, retry: retryOptions } = useEditorOptions(onSignedOut);
   const [repo, setRepo] = useState(automation.repo || "");
   const [preset, setPreset] = useState(automation.agent || "");
   const [harness, setHarness] = useState(automation.harness || "");
@@ -484,23 +546,32 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
         </button>
       </header>
       <form className="modal-body" onSubmit={submit}>
+        {loadError && <ErrorBanner message={loadError} onRetry={retryOptions} retrying={optionsRetrying} />}
         {activeTicket && <p className="page-warning" role="status">
           This automation already has an active run (<a href={jobHref(activeTicket.id)}>{activeState === "running" ? "running" : "queued"}</a>). Starting now will open it instead of queuing a duplicate.
         </p>}
         <div className="automation-fields-row">
           <div>
             <label className="field-label" htmlFor="automation-run-repo">Repository</label>
-            <Select id="automation-run-repo" value={repo} onChange={setRepo} disabled={pending || !repoOptions.length}>
-              {repoOptions.map(item => <option key={item} value={item}>{item}</option>)}
-            </Select>
+            {optionsLoading && !repoOptions.length
+              ? <span className="skeleton skeleton-control" aria-hidden="true" />
+              : <Select id="automation-run-repo" value={repo} onChange={setRepo} disabled={pending || !repoOptions.length}>
+                {repoOptions.map(item => <option key={item} value={item}>{item}</option>)}
+              </Select>}
           </div>
           <div>
             <label className="field-label" htmlFor="automation-run-preset">Preset</label>
-            <Select id="automation-run-preset" value={preset} onChange={changePreset} disabled={pending || !presetOptions.length}>
-              {presetOptions.map(item => <option key={item} value={item}>{item}</option>)}
-            </Select>
+            {optionsLoading && !presetOptions.length
+              ? <span className="skeleton skeleton-control" aria-hidden="true" />
+              : <Select id="automation-run-preset" value={preset} onChange={changePreset} disabled={pending || !presetOptions.length}>
+                {presetOptions.map(item => <option key={item} value={item}>{item}</option>)}
+              </Select>}
           </div>
         </div>
+        {optionsLoading && <p className="field-status" role="status" aria-busy="true">
+          <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
+          Loading repositories and presets
+        </p>}
         {declaredInputs.length > 0 && <fieldset className="preset-inputs">
           <legend className="field-label">Inputs</legend>
           <div className="preset-inputs-grid">
@@ -666,7 +737,7 @@ export function AutomationsView({ running = new Set(), runners = [], role = "adm
   return <>
     {loadError && <ErrorBanner message={loadError} onRetry={retry} retrying={retrying} />}
     {actionError && <ErrorBanner message={actionError} />}
-    {!loaded && !loadError && <p className="page-note" role="status">Loading automations</p>}
+    {!loaded && !loadError && <AutomationsSkeleton />}
     {loaded && !loadError && automations.length === 0 && <AutomationsEmpty canRun={canRun} onNew={onOpenCreate} />}
     {loaded && automations.length > 0 && <div className="list-card table-scroll">
       <table className="automations">
