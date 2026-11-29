@@ -300,6 +300,7 @@ test("TeamPage and AccountPage lock sibling inputs with spinners, wrap tables in
   const members = [
     { id: "usr_1", role: "admin", github_login: "boss", name: "Boss", email: "boss@team.example", avatar_url: "", disabled_at: null, last_seen_at: "2026-11-26T12:00:00Z" },
     { id: "usr_2", role: "member", github_login: "dev", name: "Dev", email: "dev@team.example", avatar_url: "", disabled_at: null, last_seen_at: "2026-11-26T11:00:00Z" },
+    { id: "usr_3", role: "viewer", github_login: "ops", name: "Ops", email: "ops@team.example", avatar_url: "", disabled_at: null, last_seen_at: "2026-11-26T10:00:00Z" },
   ];
   let invites = [];
   let teamLoadCalls = 0;
@@ -342,7 +343,7 @@ test("TeamPage and AccountPage lock sibling inputs with spinners, wrap tables in
 
   // Tables are wrapped in .table-scroll and selects use shared .select-field wrapper.
   assert.ok(document.querySelector(".table-scroll table.data-table"), "Members table wrapped in .table-scroll");
-  assert.equal(document.querySelectorAll(".select-field select.field-control").length, 4, "invite selects and member role selects use <Select>");
+  assert.equal(document.querySelectorAll(".select-field select.field-control").length, 5, "invite selects and member role selects use <Select>");
 
   // Creating invite disables sibling inputs and shows spinner + Creating.
   await act(async () => setValue(document.querySelector("#invite-target-value"), "newdev"));
@@ -355,7 +356,8 @@ test("TeamPage and AccountPage lock sibling inputs with spinners, wrap tables in
   assert.ok(inviteBtn.querySelector(".state-working"));
 
   const createdInvite = { id: "inv_1", role: "member", github_login: "newdev", expires_at: "2026-12-03T00:00:00Z" };
-  invites = [createdInvite];
+  const secondInvite = { id: "inv_2", role: "viewer", email: "second@team.example", expires_at: "2026-12-04T00:00:00Z" };
+  invites = [createdInvite, secondInvite];
   await act(async () => createInviteDeferred.resolve(reply(201, { invite: createdInvite, invite_url: "https://machinist.example/#/invite#tok_1" })));
   await eventually(() => assert.ok(document.querySelector('tr[data-invite="inv_1"]')));
   assert.equal(document.querySelectorAll(".table-scroll table.data-table").length, 2, "both Members and Pending Invites tables wrapped in .table-scroll");
@@ -385,27 +387,49 @@ test("TeamPage and AccountPage lock sibling inputs with spinners, wrap tables in
     window.setTimeout = origSetTimeout;
   }
 
-  // Disabling a member disables sibling role select and shows Disabling + spinner.
+  // Disabling a member disables sibling role select, sibling member rows, and invite rows while scoping spinner to active row.
   const devRow = document.querySelector('tr[data-member="dev"]');
+  const opsRow = document.querySelector('tr[data-member="ops"]');
+  const invRow = document.querySelector('tr[data-invite="inv_1"]');
+  const invRow2 = document.querySelector('tr[data-invite="inv_2"]');
   const disableBtn = devRow.querySelector("button");
   await act(async () => { disableBtn.click(); });
   assert.equal(devRow.querySelector("select").disabled, true);
   assert.match(disableBtn.textContent, /Disabling/);
   assert.ok(disableBtn.querySelector(".state-working"));
+  assert.equal(opsRow.querySelector("select").disabled, true, "sibling member role select disabled during row action");
+  assert.equal(opsRow.querySelector("button").disabled, true, "sibling member action button disabled during row action");
+  assert.equal(opsRow.querySelector(".state-working"), null, "sibling member row must not show spinner");
+  for (const btn of invRow.querySelectorAll("button")) {
+    assert.equal(btn.disabled, true, "invite row controls disabled during member row action");
+  }
+  assert.equal(invRow.querySelector(".state-working"), null, "invite row must not show spinner during member action");
   await act(async () => disableMemberDeferred.resolve(reply(200, { ok: true })));
   await eventually(() => assert.equal(devRow.querySelector("select").disabled, false));
+  assert.equal(opsRow.querySelector("select").disabled, false);
+  assert.equal(opsRow.querySelector("button").disabled, false);
 
-  // Revoking an invite disables sibling Regenerate button and shows Revoking + spinner.
-  const invRow = document.querySelector('tr[data-invite="inv_1"]');
+  // Revoking an invite disables sibling buttons, sibling invite rows, and member rows while scoping spinner to active button.
   const [regenBtn, revokeBtn] = [...invRow.querySelectorAll("button")];
   await act(async () => { revokeBtn.click(); });
   assert.equal(regenBtn.disabled, true);
   assert.equal(revokeBtn.disabled, true);
   assert.match(revokeBtn.textContent, /Revoking/);
   assert.ok(revokeBtn.querySelector(".state-working"));
-  invites = [];
+  for (const btn of invRow2.querySelectorAll("button")) {
+    assert.equal(btn.disabled, true, "sibling invite row controls disabled during invite revoke");
+  }
+  assert.equal(invRow2.querySelector(".state-working"), null, "sibling invite row must not show spinner");
+  assert.equal(opsRow.querySelector("select").disabled, true, "member role select disabled during invite revoke");
+  assert.equal(opsRow.querySelector("button").disabled, true, "member action button disabled during invite revoke");
+  invites = [secondInvite];
   await act(async () => revokeInviteDeferred.resolve(reply(200, { ok: true })));
   await eventually(() => assert.equal(document.querySelector('tr[data-invite="inv_1"]'), null));
+  assert.equal(opsRow.querySelector("select").disabled, false);
+  assert.equal(opsRow.querySelector("button").disabled, false);
+  for (const btn of document.querySelector('tr[data-invite="inv_2"]').querySelectorAll("button")) {
+    assert.equal(btn.disabled, false);
+  }
 });
 
 test("Sign Out button disables and shows spinner while signing out", { timeout: 30000 }, async context => {
@@ -558,4 +582,131 @@ test("AccountPage retries failed session loads and locks sibling revoke buttons 
 
   await act(async () => revokeDeferred.resolve(reply(200, { ok: true })));
   await eventually(() => assert.equal(buttons[0].disabled, false));
+});
+
+test("useResource clears retrying state when setData or clearSettingsCache runs during an in-flight retry", { timeout: 30000 }, async context => {
+  const baseToken = { name: "bot", role: "operator", prefix: "mch_abc", created_at: "2026-11-20T00:00:00Z", last_used_at: null, current: false };
+  const retryDeferred1 = deferred();
+  const retryDeferred2 = deferred();
+  let tokenGetCalls = 0;
+
+  const env = await setupDOM(context, {
+    url: "http://localhost/#/settings/tokens",
+    fetchImpl: async (url, options = {}) => {
+      if (url === "/api/v1/tokens" && (!options.method || options.method === "GET")) {
+        tokenGetCalls += 1;
+        if (tokenGetCalls === 1) return reply(200, { tokens: [baseToken] });
+        if (tokenGetCalls === 2) return reply(500, { error: "tokens refresh failed" });
+        if (tokenGetCalls === 3) return retryDeferred1.promise;
+        if (tokenGetCalls === 4) return retryDeferred2.promise;
+        return reply(200, { tokens: [baseToken] });
+      }
+      if (url === "/api/v1/tokens/bot/regenerate" && options.method === "POST") {
+        return reply(200, { token: "mch_new_secret", name: "bot", role: "operator", tokens: [baseToken] });
+      }
+      return reply(404, { error: `unexpected ${url}` });
+    },
+  });
+
+  const { TokensPage, clearSettingsCache } = await env.server.ssrLoadModule("/src/settings-pages.jsx");
+  clearSettingsCache();
+
+  // First mount populates resourceCache.
+  let root = await env.render(React.createElement(TokensPage, { onSignedOut: () => {} }));
+  await eventually(() => assert.equal(document.querySelectorAll(".token-row").length, 1));
+  await act(async () => root.unmount());
+
+  // Second mount renders cached tokens while background revalidation fails, showing retryable ErrorBanner.
+  root = await env.render(React.createElement(TokensPage, { onSignedOut: () => {} }));
+  await eventually(() => assert.match(document.querySelector('.page-error[role="alert"]')?.textContent || "", /Tokens refresh failed\./));
+
+  // Start manual retry, then run a mutation (setData) before the retry resolves.
+  const retryBtn = document.querySelector(".page-error button");
+  await act(async () => { retryBtn.click(); });
+  assert.equal(retryBtn.disabled, true);
+  assert.match(retryBtn.textContent, /Retrying/);
+
+  await act(async () => document.querySelector('[aria-label="Regenerate bot"]').click());
+  const regenGroup = document.querySelector('[aria-label="Regenerate bot?"]');
+  const confirmBtn = [...regenGroup.querySelectorAll("button")].find(btn => btn.textContent === "Regenerate");
+  await act(async () => { confirmBtn.click(); });
+  await eventually(() => assert.ok(document.querySelector(".token-reveal")));
+
+  // Resolving the superseded retry must clear retrying so the Retry button is not stuck disabled.
+  await act(async () => retryDeferred1.resolve(reply(200, { tokens: [baseToken] })));
+  await eventually(() => {
+    const btn = document.querySelector(".page-error button");
+    assert.ok(btn, "error banner remains visible after superseded retry");
+    assert.equal(btn.disabled, false, "Retry button must not remain stuck disabled after setData");
+    assert.match(btn.textContent, /^Retry$/);
+    assert.equal(btn.querySelector(".state-working"), null);
+  });
+
+  // Start another manual retry, then call clearSettingsCache() before it settles.
+  const retryBtn2 = document.querySelector(".page-error button");
+  await act(async () => { retryBtn2.click(); });
+  assert.equal(retryBtn2.disabled, true);
+  clearSettingsCache();
+  await act(async () => retryDeferred2.resolve(reply(200, { tokens: [baseToken] })));
+  await eventually(() => {
+    const btn = document.querySelector(".page-error button");
+    assert.equal(btn.disabled, false, "Retry button must not remain stuck disabled after clearSettingsCache");
+    assert.match(btn.textContent, /^Retry$/);
+    assert.equal(btn.querySelector(".state-working"), null);
+  });
+});
+
+test("useSetup clears retrying state when a mutation completes during an in-flight retry", { timeout: 30000 }, async context => {
+  const initialSetup = { ready: true, checks: [], projects: [{ repo: "owner/app", source: "app", added_by: "alice" }] };
+  const retryDeferred = deferred();
+  let setupCalls = 0;
+
+  const env = await setupDOM(context, {
+    url: "http://localhost/#/settings/projects",
+    fetchImpl: async (url, options = {}) => {
+      if (url === "/api/v1/setup") {
+        setupCalls += 1;
+        if (setupCalls === 1) return reply(500, { error: "setup refresh failed" });
+        if (setupCalls === 2) return retryDeferred.promise;
+        return reply(500, { error: "setup still unavailable" });
+      }
+      if (url === "/api/v1/projects" && options.method === "POST") {
+        return reply(200, {
+          ...initialSetup,
+          projects: [...initialSetup.projects, { repo: "owner/new", source: "app", added_by: "alice" }],
+        });
+      }
+      return reply(404, { error: `unexpected ${url}` });
+    },
+  });
+
+  const { ProjectsPage } = await env.server.ssrLoadModule("/src/setup-page.jsx");
+  const root = await env.render(React.createElement(ProjectsPage, { setup: initialSetup, onSignedOut: () => {}, onChange: () => {} }));
+
+  // Initial background fetch fails while initialSetup is rendered, showing Retry alongside the form.
+  await eventually(() => assert.match(document.querySelector('.page-error[role="alert"]')?.textContent || "", /Setup refresh failed\./));
+
+  // Click Retry so retry() is in flight.
+  const retryBtn = document.querySelector(".page-error button");
+  await act(async () => { retryBtn.click(); });
+  assert.equal(retryBtn.disabled, true);
+  assert.match(retryBtn.textContent, /Retrying/);
+
+  // Complete a mutation via handle() while retry() is still in flight.
+  await act(async () => setValue(document.querySelector("#project-repo"), "owner/new"));
+  await act(async () => document.querySelector('form.project-add button[type="submit"]').click());
+  await eventually(() => assert.equal(document.querySelectorAll(".project-row").length, 2));
+
+  // Settle the superseded retry().
+  await act(async () => retryDeferred.resolve(reply(200, initialSetup)));
+
+  // Trigger a fresh background setup failure; the ErrorBanner Retry button must not be stuck spinning/disabled.
+  await act(async () => {
+    root.render(React.createElement(ProjectsPage, { setup: initialSetup, onSignedOut: () => {}, onChange: () => {} }));
+  });
+  await eventually(() => assert.match(document.querySelector('.page-error[role="alert"]')?.textContent || "", /Setup still unavailable\./));
+  const nextRetryBtn = document.querySelector(".page-error button");
+  assert.equal(nextRetryBtn.disabled, false, "Retry button must not remain stuck disabled after concurrent mutation");
+  assert.match(nextRetryBtn.textContent, /^Retry$/);
+  assert.equal(nextRetryBtn.querySelector(".state-working"), null);
 });

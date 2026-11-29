@@ -65,10 +65,8 @@ function useResource(paths, onSignedOut) {
       if (failure instanceof SignedOutError) onSignedOut();
       else setError(sentence(failure.message));
     } finally {
-      if (mounted.current && generation === cacheGeneration && requestVersion === version.current) {
-        if (manual) setRetrying(false);
-        else setRefreshing(false);
-      }
+      if (manual && mounted.current) setRetrying(false);
+      else if (mounted.current && generation === cacheGeneration && requestVersion === version.current) setRefreshing(false);
     }
   }, [key, onSignedOut]);
 

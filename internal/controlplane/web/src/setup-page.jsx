@@ -171,7 +171,7 @@ function useSetup({ initialSetup = null, onSignedOut, onChange }) {
       if (failure instanceof SignedOutError) onSignedOut();
       else setLoadError(sentence(failure.message));
     } finally {
-      if (mounted.current && requestVersion === version.current) setRetrying(false);
+      if (mounted.current) setRetrying(false);
     }
   }, [onChange, onSignedOut]);
 

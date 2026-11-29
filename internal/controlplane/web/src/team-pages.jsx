@@ -170,8 +170,10 @@ export function TeamPage({ onSignedOut }) {
   }, [load]);
 
   const activeAdminCount = (members || []).filter(m => m.role === "admin" && !m.disabled_at).length;
+  const anyRowBusy = Boolean(busyAction);
 
   async function updateMember(id, patch, kind) {
+    if (busyAction) return;
     setBusyAction({ id, kind });
     setActionError("");
     try {
@@ -211,6 +213,7 @@ export function TeamPage({ onSignedOut }) {
   }
 
   async function regenerateInvite(id) {
+    if (busyAction) return;
     setBusyAction({ id, kind: "regenerate" });
     setActionError("");
     window.clearTimeout(copyTimer.current);
@@ -229,6 +232,7 @@ export function TeamPage({ onSignedOut }) {
   }
 
   async function revokeInvite(id) {
+    if (busyAction) return;
     setBusyAction({ id, kind: "revoke" });
     setActionError("");
     try {
@@ -344,7 +348,7 @@ export function TeamPage({ onSignedOut }) {
                       aria-busy={updatingRole || undefined}
                       className="role-select"
                       value={member.role}
-                      disabled={rowBusy || isSoleAdmin}
+                      disabled={anyRowBusy || isSoleAdmin}
                       title={isSoleAdmin ? "At least one active admin is required" : undefined}
                       onChange={role => updateMember(member.id, { role }, "role")}
                     >
@@ -360,11 +364,11 @@ export function TeamPage({ onSignedOut }) {
                 <td className="team-actions-cell">
                   <div className="team-actions">
                     {isDisabled
-                      ? <Button variant="outline" size="sm" disabled={rowBusy} aria-busy={togglingStatus || undefined} onClick={() => updateMember(member.id, { disabled: false }, "enable")}>
+                      ? <Button variant="outline" size="sm" disabled={anyRowBusy} aria-busy={togglingStatus || undefined} onClick={() => updateMember(member.id, { disabled: false }, "enable")}>
                         {togglingStatus && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
                         {togglingStatus ? "Re-enabling" : "Re-enable"}
                       </Button>
-                      : <Button variant="outline" size="sm" className="text-danger" disabled={rowBusy || isSoleAdmin} aria-busy={togglingStatus || undefined} title={isSoleAdmin ? "At least one active admin is required" : undefined} onClick={() => updateMember(member.id, { disabled: true }, "disable")}>
+                      : <Button variant="outline" size="sm" className="text-danger" disabled={anyRowBusy || isSoleAdmin} aria-busy={togglingStatus || undefined} title={isSoleAdmin ? "At least one active admin is required" : undefined} onClick={() => updateMember(member.id, { disabled: true }, "disable")}>
                         {togglingStatus && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
                         {togglingStatus ? "Disabling" : "Disable"}
                       </Button>}
@@ -398,13 +402,13 @@ export function TeamPage({ onSignedOut }) {
                 <td className="ticket-meta">{dayLabel(inv.expires_at)}</td>
                 <td className="team-actions-cell">
                   <div className="team-actions">
-                    <Button variant="ghost" size="sm" disabled={rowBusy} aria-busy={regenerating || undefined} onClick={() => regenerateInvite(inv.id)}>
+                    <Button variant="ghost" size="sm" disabled={anyRowBusy} aria-busy={regenerating || undefined} onClick={() => regenerateInvite(inv.id)}>
                       {regenerating
                         ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
                         : <RefreshCw className="size-3.5" aria-hidden="true" />}
                       {regenerating ? "Regenerating" : "Regenerate link"}
                     </Button>
-                    <Button variant="ghost" size="sm" className="text-danger" disabled={rowBusy} aria-busy={revoking || undefined} onClick={() => revokeInvite(inv.id)}>
+                    <Button variant="ghost" size="sm" className="text-danger" disabled={anyRowBusy} aria-busy={revoking || undefined} onClick={() => revokeInvite(inv.id)}>
                       {revoking
                         ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
                         : <Trash2 className="size-3.5" aria-hidden="true" />}
