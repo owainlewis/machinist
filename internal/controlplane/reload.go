@@ -275,6 +275,12 @@ func diffReload(prevCfg config.Config, prevKeyHash [32]byte, prevFac *factory.Fa
 	if nextCfg.Server.RunDeadline() != prevCfg.Server.RunDeadline() {
 		changed = append(changed, fmt.Sprintf("server.run_timeout: %s -> %s", prevCfg.Server.RunDeadline(), nextCfg.Server.RunDeadline()))
 	}
+	if nextCfg.Server.EffectiveRetentionDays() != prevCfg.Server.EffectiveRetentionDays() {
+		changed = append(changed, fmt.Sprintf("server.retention_days: %d -> %d", prevCfg.Server.EffectiveRetentionDays(), nextCfg.Server.EffectiveRetentionDays()))
+	}
+	if nextCfg.Server.EffectiveCheckpointRetentionDays() != prevCfg.Server.EffectiveCheckpointRetentionDays() {
+		changed = append(changed, fmt.Sprintf("server.checkpoint_retention_days: %d -> %d", prevCfg.Server.EffectiveCheckpointRetentionDays(), nextCfg.Server.EffectiveCheckpointRetentionDays()))
+	}
 	if nextCfg.GitHub.Handle != prevCfg.GitHub.Handle {
 		changed = append(changed, fmt.Sprintf("github.handle: %s -> %s", prevCfg.GitHub.Handle, nextCfg.GitHub.Handle))
 	}

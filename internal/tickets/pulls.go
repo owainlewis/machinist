@@ -108,6 +108,11 @@ func (s *Store) SetPRState(ctx context.Context, listed Ticket, update PRUpdate) 
 			if err = setReviews(ctx, tx, ticketID, update.Reviews); err != nil {
 				return err
 			}
+			if nextState == StateDone {
+				if err = deleteTicketCheckpoints(ctx, tx, ticketID, ""); err != nil {
+					return err
+				}
+			}
 		}
 		current, err = loadTicket(ctx, tx, ticketID)
 		return err
@@ -153,6 +158,9 @@ func (s *Store) SetShipping(ctx context.Context, listed Ticket, shipped Shipped)
 				StateDone, PRMerged, stamp(shipped.At), stamp(shipped.At), stamp(now), ticket.ID)
 			if err == nil {
 				err = setReviews(ctx, tx, ticket.ID, shipped.Reviews)
+			}
+			if err == nil {
+				err = deleteTicketCheckpoints(ctx, tx, ticket.ID, "")
 			}
 		case shipped.Failed:
 			_, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,shipping=NULL,updated_at=? WHERE id=?`, StateFailed, stamp(now), ticket.ID)

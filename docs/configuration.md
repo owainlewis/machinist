@@ -45,6 +45,8 @@ server:
   factory: factory
   default_preset: default
   run_timeout: 60m
+  # retention_days: 30
+  # checkpoint_retention_days: 7
   # tls_cert: /etc/machinist/tls.crt
   # tls_key: /etc/machinist/tls.key
 
@@ -76,6 +78,8 @@ github:
 | `factory` | The factory directory |
 | `default_preset` | The preset a job uses when it names none. Cannot declare required [preset inputs](factory.md#preset-inputs) (inputs with no `default:`) |
 | `run_timeout` | The deadline for one run, when its preset sets none |
+| `retention_days` | Days to keep finished run activity events, saved patches, and progress rows for inactive tickets (`1` to `3650`, default `30`). Pruned hourly on the control plane leader while preserving tickets, runs, stages, and active jobs (`working`, `waiting`, `pr_ready`) |
+| `checkpoint_retention_days` | Days to keep workspace checkpoints for terminal/non-waiting tickets (`1` to `3650`, default `7`). Superseded checkpoints are also cleaned up immediately when a ticket finishes, cancels, or a newer run succeeds; active `waiting` gates and resumable active jobs are never pruned |
 | `tls_cert`, `tls_key` | Serve HTTPS, and mark the sign-in cookie Secure |
 | `auth.github.enabled` | Turn on GitHub OAuth sign-in for people. Needs `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` in the environment |
 | `auth.disable_token_signin` | Turn off token sign-in at `POST /api/v1/session`. Defaults to `true` when `auth.github.enabled` is `true`, and `false` otherwise |

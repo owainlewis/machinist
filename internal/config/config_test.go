@@ -39,6 +39,12 @@ func TestLoadConfigAppliesDefaults(t *testing.T) {
 	if loaded.GitHub.StewardRetryLimit() != DefaultStewardRetries {
 		t.Fatalf("steward_retries default = %d, want %d", loaded.GitHub.StewardRetryLimit(), DefaultStewardRetries)
 	}
+	if server.EffectiveRetentionDays() != DefaultRetentionDays || server.BlobRetention() != 30*24*time.Hour {
+		t.Fatalf("retention defaults = (%d, %s)", server.EffectiveRetentionDays(), server.BlobRetention())
+	}
+	if server.EffectiveCheckpointRetentionDays() != DefaultCheckpointRetentionDays || server.CheckpointRetention() != 7*24*time.Hour {
+		t.Fatalf("checkpoint retention defaults = (%d, %s)", server.EffectiveCheckpointRetentionDays(), server.CheckpointRetention())
+	}
 }
 
 func TestLoadConfigReadsTheCurrentDirectoryByDefault(t *testing.T) {
@@ -64,6 +70,8 @@ func TestLoadConfigReadsEveryKeyAndResolvesPaths(t *testing.T) {
   factory: factory
   default_preset: maintainer
   run_timeout: 15m
+  retention_days: 14
+  checkpoint_retention_days: 3
   tls_cert: tls.crt
   tls_key: tls.key
 
@@ -83,6 +91,12 @@ notify:
 	server := loaded.Server
 	if server.Listen != "10.0.0.5:7331" || server.PublicURL != "https://machinist.example.com" || server.DefaultPreset != "maintainer" || server.RunDeadline() != 15*time.Minute {
 		t.Fatalf("server = %+v", server)
+	}
+	if server.EffectiveRetentionDays() != 14 || server.BlobRetention() != 14*24*time.Hour {
+		t.Fatalf("retention = (%d, %s)", server.EffectiveRetentionDays(), server.BlobRetention())
+	}
+	if server.EffectiveCheckpointRetentionDays() != 3 || server.CheckpointRetention() != 3*24*time.Hour {
+		t.Fatalf("checkpoint retention = (%d, %s)", server.EffectiveCheckpointRetentionDays(), server.CheckpointRetention())
 	}
 	for got, want := range map[string]string{server.Database: "data/tickets.db", server.Factory: "factory", server.TLSCert: "tls.crt", server.TLSKey: "tls.key"} {
 		if got != filepath.Join(directory, filepath.FromSlash(want)) {
@@ -119,6 +133,12 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 	for _, test := range []struct{ body, want string }{
 		{"server:\n  run_timeout: soon\n", "run_timeout"},
 		{"server:\n  run_timeout: -1m\n", "run_timeout"},
+		{"server:\n  retention_days: 0\n", "server.retention_days"},
+		{"server:\n  retention_days: -5\n", "server.retention_days"},
+		{"server:\n  retention_days: 3651\n", "server.retention_days"},
+		{"server:\n  checkpoint_retention_days: 0\n", "server.checkpoint_retention_days"},
+		{"server:\n  checkpoint_retention_days: -1\n", "server.checkpoint_retention_days"},
+		{"server:\n  checkpoint_retention_days: 3651\n", "server.checkpoint_retention_days"},
 		{"server:\n  tls_cert: tls.crt\n", "tls_cert and tls_key"},
 		{"server:\n  public_url: machinist.example.com\n", "public_url"},
 		{"server:\n  public_url: ftp://machinist.example.com\n", "public_url"},

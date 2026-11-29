@@ -1901,6 +1901,15 @@ func terminalRunStatus(status string) bool {
 	return status == RunSucceeded || status == RunFailed || status == RunTimedOut || status == RunWaiting
 }
 
+func deleteTicketCheckpoints(ctx context.Context, q querier, ticketID, keepRunID string) error {
+	if keepRunID == "" {
+		_, err := q.ExecContext(ctx, `DELETE FROM run_checkpoints WHERE run IN (SELECT id FROM runs WHERE ticket_id=?)`, ticketID)
+		return err
+	}
+	_, err := q.ExecContext(ctx, `DELETE FROM run_checkpoints WHERE run IN (SELECT id FROM runs WHERE ticket_id=? AND id<>?)`, ticketID, keepRunID)
+	return err
+}
+
 func applyTransition(ctx context.Context, q querier, ticket Ticket, transition Transition, now time.Time, clearResume bool) error {
 	var shipping any
 	if transition.State == StatePRReady {
@@ -1994,6 +2003,11 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 	}
 	if transition.Message != "" {
 		if err := insertMessage(ctx, q, ticket, transition.Message, nil, now); err != nil {
+			return err
+		}
+	}
+	if transition.State == StateDone || transition.State == StateCancelled {
+		if err := deleteTicketCheckpoints(ctx, q, ticket.ID, ""); err != nil {
 			return err
 		}
 	}
@@ -2386,6 +2400,18 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 		}
 		if err = applyTransition(ctx, tx, ticket, transition, now, terminalRunStatus(status)); err != nil {
 			return err
+		}
+		if transition.State != StateDone && transition.State != StateCancelled {
+			if (status == RunWaiting && transition.State == StateWaiting) ||
+				((status == RunFailed || status == RunTimedOut) && transition.State == StateFailed) {
+				if err = deleteTicketCheckpoints(ctx, tx, ticket.ID, run.ID); err != nil {
+					return err
+				}
+			} else if terminalRunStatus(status) || transition.State != StateWorking {
+				if err = deleteTicketCheckpoints(ctx, tx, ticket.ID, ""); err != nil {
+					return err
+				}
+			}
 		}
 		updated, err = loadTicket(ctx, tx, ticket.ID)
 		if err != nil {
