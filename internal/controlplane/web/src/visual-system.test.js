@@ -141,3 +141,21 @@ test("primary pages and Settings Account/Team use shimmer skeletons instead of b
   const mainSource = await readFile(new URL("./main.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(mainSource, /if \(!session\.checked\) return null;/, "App boot must not render a blank screen");
 });
+
+test("reduced-motion skeleton override follows the base .skeleton rule and mobile gate rows keep chevron on one row", async () => {
+  const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+
+  const baseSkeletonIndex = styles.indexOf(".skeleton {");
+  assert.notEqual(baseSkeletonIndex, -1, "expected base .skeleton rule");
+  const reducedMotionAfterBase = styles.slice(baseSkeletonIndex);
+  assert.match(
+    reducedMotionAfterBase,
+    /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.skeleton \{[^}]*animation: none;[^}]*\}/,
+    "prefers-reduced-motion .skeleton rule must appear after base .skeleton so shimmer is actually disabled",
+  );
+
+  const phone = styles.slice(styles.indexOf("@media (max-width: 767px) {\n  .page {"));
+  const phoneBlock = phone.slice(0, phone.indexOf("\n}"));
+  assert.match(phoneBlock, /\.step-row \{ grid-template-columns: auto minmax\(0, 1fr\) auto auto; \}/);
+  assert.match(phoneBlock, /\.step-error,\s*\.step-note,\s*\.step-spend \{ display: none; \}/);
+});

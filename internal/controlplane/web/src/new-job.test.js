@@ -207,7 +207,13 @@ test("NewJobPage lets you pick an optional harness and model and clears model wh
   globalThis.fetch = async (url, options = {}) => {
     if (url === "/api/v1/presets") return reply(200, { default: "coding", presets: [{ name: "coding", description: "Implement.", steps: [] }] });
     if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/repo"] });
-    if (url === "/api/v1/runners") return reply(200, { runners: [{ name: "r1", harnesses: ["steps", "claude"] }], queue: { waiting: 0 } });
+    if (url === "/api/v1/runners") return reply(200, {
+      runners: [
+        { name: "r1", last_contact: new Date().toISOString(), harnesses: ["steps", "claude"] },
+        { name: "stale-codex", last_contact: "2026-01-01T00:00:00Z", harnesses: ["steps", "codex"] },
+      ],
+      queue: { waiting: 0 },
+    });
     if (url === "/machinist/run" && options.method === "POST") {
       submitted.push(JSON.parse(options.body));
       return reply(201, { id: "t_1", state: "queued" });
@@ -327,6 +333,8 @@ test("NewJobPage replaces form with role-aware empty state when 0 repos exist, a
   assert.ok(warning, "expected non-blocking 0-runner warning banner");
   assert.match(warning.textContent, /No runners are online/);
   assert.ok(warning.querySelector('a[href="#/runners"]'), "warning links to #/runners");
+  const staleHarnessOptions = [...document.querySelectorAll("#new-job-harness option")].map(opt => opt.textContent);
+  assert.deepEqual(staleHarnessOptions, ["Preset default", "Antigravity", "Claude Code", "Codex", "Pi"], "stale offline runner must not populate onlineHarnesses");
   await type("#new-job-prompt", "Queue even while offline");
   assert.equal(document.querySelector('form.new-job button[type="submit"]').disabled, false, "0-runner warning is non-blocking");
 

@@ -135,7 +135,8 @@ test("Dashboard renders skeletons + reserved header control on cold load, and pr
   assert.equal(document.querySelector("p.page-note[role='status']"), null);
   assert.ok(document.querySelector(".dashboard-controls .skeleton-repo-filter"), "reserves repo filter width during cold load");
   assert.equal(document.querySelector(".page-refresh"), null, "no refresh indicator during cold load");
-  assert.ok(document.querySelectorAll(".dashboard-skeleton .skeleton-stat-tile").length >= 6);
+  assert.equal(document.querySelectorAll(".dashboard-skeleton .skeleton-stat-tile").length, 4);
+  assert.equal(document.querySelectorAll(".dashboard-skeleton .skeleton-chart-body").length, 4);
 
   // Switching tabs during cold load switches skeleton layout cleanly.
   await act(async () => document.querySelector("#tab-spending").click());

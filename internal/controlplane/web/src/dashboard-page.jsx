@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
-import { ChartColumn, Plus, RefreshCw, RotateCcw } from "lucide-react";
+import { ChartColumn, ChevronRight, Plus, RefreshCw, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -10,9 +10,9 @@ import { Source } from "./source-mark.jsx";
 import {
   autoMergeRate, availableRepos, dailyTouchTrend, dashboardEmptyState, dayLabel, doneRate, formatCostPerPR, formatCount,
   formatMedianCost, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
-  handsFreeMerges, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, monthSpendOf,
+  handsFreeDetail, handsFreeMerges, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, monthSpendOf,
   niceMax, outcomes, plural, ranges, runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays,
-  stepSeries, stewardDetail, tabs, touchParts, unreportedNote,
+  stepSeries, tabs, touchParts, unreportedNote,
 } from "./dashboard.js";
 
 const refreshMillis = 15_000;
@@ -241,12 +241,34 @@ function SpendCell({ entry, unit = "run" }) {
 }
 
 function DailyTable({ days }) {
-  return <details className="panel daily">
-    <summary className="label">Daily numbers</summary>
-    <table>
-      <thead><tr><th scope="col">Day</th><th scope="col">Jobs started</th>{outcomes.map(([key, label]) => <th key={key} scope="col">{label}</th>)}<th scope="col">PRs opened</th><th scope="col">PRs merged</th><th scope="col">Spend</th></tr></thead>
-      <tbody>{[...days].reverse().map(day => <tr key={day.day}><th scope="row">{dayLabel(day.day)}</th><td>{day.jobs}</td>{outcomes.map(([key]) => <td key={key}>{day[key]}</td>)}<td>{day.opened || 0}</td><td>{day.merged || 0}</td><td>{formatSpend(day)}</td></tr>)}</tbody>
-    </table>
+  return <section className="dashboard-section daily" aria-labelledby="daily-heading">
+    <h2 id="daily-heading" className="label">Daily numbers</h2>
+    <div className="table-scroll">
+      <table>
+        <thead><tr><th scope="col">Day</th><th scope="col">Jobs started</th>{outcomes.map(([key, label]) => <th key={key} scope="col">{label}</th>)}<th scope="col">PRs opened</th><th scope="col">PRs merged</th><th scope="col">Spend</th></tr></thead>
+        <tbody>{[...days].reverse().map(day => <tr key={day.day}><th scope="row">{dayLabel(day.day)}</th><td>{day.jobs}</td>{outcomes.map(([key]) => <td key={key}>{day[key]}</td>)}<td>{day.opened || 0}</td><td>{day.merged || 0}</td><td>{formatSpend(day)}</td></tr>)}</tbody>
+      </table>
+    </div>
+  </section>;
+}
+
+function DetailedMetrics({ current }) {
+  const hasMergeGate = current.merge_gate?.evaluated > 0;
+  const summaryNote = hasMergeGate
+    ? "Merge gate, time-to-merge stages, execution latency, and daily numbers"
+    : "Time-to-merge stages, execution latency, and daily numbers";
+  return <details className="panel dashboard-details">
+    <summary className="dashboard-details-summary">
+      <ChevronRight className="dashboard-details-chevron size-4" aria-hidden="true" />
+      <span className="chart-title">Detailed metrics</span>
+      <span className="chart-note">{summaryNote}</span>
+    </summary>
+    <div className="dashboard-details-body">
+      <MergeGateSection mergeGate={current.merge_gate} days={current.days} />
+      <MergeSection cycle={current.cycle} touches={current.touches} days={current.days} daily={current.daily} />
+      <ExecutionSection current={current} />
+      <DailyTable days={current.daily} />
+    </div>
   </details>;
 }
 
@@ -256,7 +278,7 @@ function OverviewTab({ current }) {
   const handsFree = handsFreeMerges(current.cycle);
   const cycleToMerge = current.cycle?.to_merge || {};
   return <>
-    <div className="stat-tiles">
+    <div className="stat-tiles stat-tiles-4">
       <StatTile label="PRs merged" value={formatCount(current.prs?.merged || 0)}
         detail={`${formatCount(merged.today)} today · ${formatCount(merged.last7d)} last 7d`}
         trend={current.daily.map(day => day.merged || 0)} />
@@ -264,34 +286,28 @@ function OverviewTab({ current }) {
         detail={cycleToMerge.p90 != null ? `90% under ${formatMillis(cycleToMerge.p90)}` : "No merged PRs"}
         title="Started → merged" />
       <StatTile label="Hands-free merges" value={formatPercent(handsFree.rate)}
-        detail={handsFree.merged ? `${formatCount(handsFree.auto)} of ${plural(handsFree.merged, "merged PR")} without human review` : "No merged PRs"} />
-      <StatTile label="PR Steward saves" value={formatCount(current.steward?.rescued || 0)}
-        detail={stewardDetail(current.steward, current.prs || {})} />
-      <StatTile label="Merge rate" value={formatPercent(current.prs?.merge_rate)}
-        detail={current.prs?.opened ? `${formatCount(current.prs?.merged)} of ${formatCount(current.prs?.opened)} opened PRs` : "No opened PRs"} />
+        detail={handsFreeDetail(current.cycle, current.steward)}
+        title="Merged PRs landed without human review" />
       <StatTile label="Jobs" value={formatCount(current.jobs.total)}
-        detail={jobsDetail(current.jobs)}
+        detail={jobsDetail(current.jobs, current.success_rate)}
         trend={current.daily.map(day => day.jobs)} />
     </div>
-    <MergeSection cycle={current.cycle} touches={current.touches} days={current.days} daily={current.daily} />
-    <MergeGateSection mergeGate={current.merge_gate} days={current.days} />
-    <ExecutionSection current={current} />
     <div className="chart-row">
       <LineChart id="prs-chart" title="Pull requests per day" days={current.daily} series={prSeries}
         note={<p className="chart-note">Merge rate <b>{formatPercent(current.prs?.merge_rate)}</b>{current.prs?.opened ? ` of ${plural(current.prs.opened, "opened PR")}` : ""}</p>} />
-      <ColumnChart id="steps-chart" title="Step runs per day" days={stepDays(current.daily, steps)} series={steps}
-        note={!steps.length && <p className="chart-note">No steps ran in this range</p>} />
+      <ColumnChart id="runs-chart" title="Runs per day" days={current.daily} series={outcomes.map(([key, label]) => ({ key, label, color: outcomeColors[key] }))} />
     </div>
     <div className="chart-row">
-      <ColumnChart id="runs-chart" title="Runs per day" days={current.daily} series={outcomes.map(([key, label]) => ({ key, label, color: outcomeColors[key] }))} />
       <ColumnChart id="jobs-chart" title="Jobs started per day" days={current.daily} series={[{ key: "jobs", label: "Jobs", color: "var(--chart-1)" }]} />
+      <ColumnChart id="steps-chart" title="Step runs per day" days={stepDays(current.daily, steps)} series={steps}
+        note={!steps.length && <p className="chart-note">No steps ran in this range</p>} />
     </div>
     <div className="chart-row">
       <GroupTable id="presets-table" title="By preset" groups={current.presets} />
       <GroupTable id="repos-table" title="By repository" groups={current.repos} />
     </div>
     <GroupTable id="sources-table" title="By source" groups={current.sources} name={group => <Source source={group.name} />} />
-    <DailyTable days={current.daily} />
+    <DetailedMetrics current={current} />
   </>;
 }
 
@@ -511,34 +527,18 @@ function DashboardSkeleton({ tab }) {
       <TablePanelSkeleton titleWidth="124px" rows={3} />
     </div>}
     {tab === "overview" && <div className="dashboard-panel" aria-hidden="true">
-      <div className="stat-tiles">
+      <div className="stat-tiles stat-tiles-4">
         <StatTileSkeleton labelWidth="78px" valueWidth="48px" detailWidth="82%" />
         <StatTileSkeleton labelWidth="74px" valueWidth="68px" detailWidth="76%" />
         <StatTileSkeleton labelWidth="106px" valueWidth="56px" detailWidth="84%" />
-        <StatTileSkeleton labelWidth="98px" valueWidth="44px" detailWidth="68%" />
-        <StatTileSkeleton labelWidth="74px" valueWidth="54px" detailWidth="78%" />
         <StatTileSkeleton labelWidth="46px" valueWidth="48px" detailWidth="86%" />
       </div>
-      <section className="dashboard-section">
-        <span className="skeleton skeleton-label" style={{ width: "260px" }} />
-        <div className="stat-tiles stat-tiles-4">
-          <StatTileSkeleton labelWidth="88px" valueWidth="64px" detailWidth="72%" />
-          <StatTileSkeleton labelWidth="108px" valueWidth="68px" detailWidth="78%" />
-          <StatTileSkeleton labelWidth="104px" valueWidth="64px" detailWidth="72%" />
-          <StatTileSkeleton labelWidth="120px" valueWidth="52px" detailWidth="76%" />
-        </div>
-      </section>
-      <section className="dashboard-section">
-        <span className="skeleton skeleton-label" style={{ width: "172px" }} />
-        <div className="stat-tiles stat-tiles-4">
-          <StatTileSkeleton labelWidth="48px" valueWidth="52px" detailWidth="70%" />
-          <StatTileSkeleton labelWidth="82px" valueWidth="58px" detailWidth="74%" />
-          <StatTileSkeleton labelWidth="84px" valueWidth="68px" detailWidth="72%" />
-          <StatTileSkeleton labelWidth="82px" valueWidth="54px" detailWidth="68%" />
-        </div>
-      </section>
       <div className="chart-row">
         <ChartSkeleton titleWidth="156px" />
+        <ChartSkeleton titleWidth="112px" />
+      </div>
+      <div className="chart-row">
+        <ChartSkeleton titleWidth="144px" />
         <ChartSkeleton titleWidth="136px" />
       </div>
       <div className="chart-row">

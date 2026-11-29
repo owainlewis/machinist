@@ -496,7 +496,15 @@ a.source:hover span { text-decoration: underline; }
 .stat-detail { margin-top: 4px; color: var(--muted-foreground); font-size: 12px; }
 .dashboard-section { display: flex; flex-direction: column; gap: 10px; }
 .dashboard-section > .label, .dashboard-section-head > .label { margin: 0; }
+.dashboard-section > .label + * { margin-top: 0; }
 .dashboard-section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
+.dashboard-details-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; cursor: pointer; list-style: none; user-select: none; }
+.dashboard-details-summary::-webkit-details-marker { display: none; }
+.dashboard-details-chevron { flex: none; color: var(--faint); transition: transform .15s ease; }
+.dashboard-details[open] .dashboard-details-chevron { transform: rotate(90deg); }
+.dashboard-details-summary .chart-note { margin-left: auto; }
+.dashboard-details-body { display: flex; flex-direction: column; gap: 20px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border-subtle); }
+.dashboard-details .stat-tile { background: var(--background); }
 .stat-tiles-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 @media (max-width: 1180px) { .stat-tiles-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 520px) { .stat-tiles-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -556,7 +564,7 @@ a.source:hover span { text-decoration: underline; }
 .rate-track { display: inline-block; width: 48px; height: 6px; overflow: hidden; border-radius: 3px; background: var(--muted); }
 .rate-fill { display: block; height: 100%; border-radius: 3px; background: var(--success); }
 .rate-none { color: var(--faint); }
-.daily summary { cursor: pointer; list-style: revert; }
+.daily .table-scroll, .daily .table-scroll table { margin-top: 0; }
 
 /* Sign-in. */
 .sign-in { display: grid; min-height: 100vh; place-items: center; padding: 16px; }
@@ -564,7 +572,7 @@ a.source:hover span { text-decoration: underline; }
 .sign-in-card form { display: flex; flex-direction: column; align-items: stretch; }
 .sign-in .brand { padding: 0 0 24px; }
 .sign-in .form-error, .sign-in .page-error { margin-top: 12px; }
-.sign-in button { margin-top: 16px; }
+.sign-in form button { margin-top: 16px; }
 .sign-in-oauth-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; border-radius: 8px; background: var(--foreground); color: var(--background); font-size: 14px; font-weight: 500; text-decoration: none; transition: opacity .15s ease; }
 .sign-in-oauth-btn:hover { opacity: .9; }
 .sign-in-invite { margin: 0 0 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--muted); font-size: 13px; line-height: 1.45; }
@@ -578,7 +586,6 @@ a.source:hover span { text-decoration: underline; }
 @keyframes skeleton-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) {
   .board-dot, .live-dot, .board-card[data-state="running"]::before, .board-card[data-state="waiting_for_ci"]::before, .pipeline li[data-state="running"] .pipeline-node::after { animation: none; }
-  .skeleton { animation: none; background: var(--muted); }
   .board-card:hover { transform: none; }
 }
 
@@ -605,7 +612,7 @@ a.source:hover span { text-decoration: underline; }
   .job-head h1 { font-size: 19px; }
   .job-facts { gap: 8px 20px; }
   .step-row { grid-template-columns: auto minmax(0, 1fr) auto auto; }
-  .step-error, .step-spend { display: none; }
+  .step-error, .step-note, .step-spend { display: none; }
   .group-table:not(.spend-group-table) th:nth-child(3), .group-table:not(.spend-group-table) td:nth-child(3), .group-table:not(.spend-group-table) th:nth-child(4), .group-table:not(.spend-group-table) td:nth-child(4) { display: none; }
   .rate-track { display: none; }
   /* The last date label is centred on a narrow column, so it needs room past the plot's edge. */
@@ -990,6 +997,9 @@ a.source:hover span { text-decoration: underline; }
   .skeleton-hide-mobile { display: none; }
   .app-sidebar .boot-nav-item { height: 3.1rem; flex-direction: column; justify-content: center; gap: .3rem; padding: 0 .1rem; }
   .app-sidebar .boot-user { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; background: var(--muted); }
 }
 
 

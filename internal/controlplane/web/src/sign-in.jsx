@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
 import { Button } from "@/components/ui/button";
@@ -32,15 +32,33 @@ function buildOAuthStartURL(startUrl, hash) {
   return `${base}${sep}return_to=${encodeURIComponent("/" + hash)}`;
 }
 
-export function SignIn({ authStatus = { methods: [], token_signin_enabled: true }, onSignedIn }) {
+export function SignIn({ authStatus = { methods: [], token_signin_enabled: true }, error: initialError = "", onRetry, onSignedIn }) {
   const [token, setToken] = useState("");
-  const [error, setError] = useState(() => parseHashError(window.location.hash));
+  const [error, setError] = useState(() => parseHashError(window.location.hash) || initialError);
+  const [showingBootError, setShowingBootError] = useState(() => !parseHashError(window.location.hash) && Boolean(initialError));
+  const [retrying, setRetrying] = useState(false);
   const [invite, setInvite] = useState(null);
   const [preparingInvite, setPreparingInvite] = useState(false);
   const [pending, setPending] = useState(false);
 
   const githubEnabled = Array.isArray(authStatus.methods) && authStatus.methods.includes("github");
   const tokenEnabled = Boolean(authStatus.token_signin_enabled);
+
+  // Re-sync the banner only when the boot error prop itself changes. Local
+  // errors (token or invite failures) clear showingBootError and must not be
+  // overwritten by a boot error the user has already moved past.
+  const lastInitialError = useRef(initialError);
+  useEffect(() => {
+    if (lastInitialError.current === initialError) return;
+    lastInitialError.current = initialError;
+    if (initialError) {
+      setError(initialError);
+      setShowingBootError(true);
+    } else if (showingBootError) {
+      setError("");
+      setShowingBootError(false);
+    }
+  }, [initialError]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const secret = parseInviteSecret(window.location.hash);
@@ -49,6 +67,7 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
     window.history.replaceState(null, "", "#/sign-in");
     let cancelled = false;
     setPreparingInvite(true);
+    setShowingBootError(false);
     setError("");
     api("/api/v1/invites/prepare", { method: "POST", body: { token: secret } })
       .then(prepared => {
@@ -63,9 +82,20 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
     return () => { cancelled = true; };
   }, []);
 
+  async function retry() {
+    if (!onRetry) return;
+    setRetrying(true);
+    try {
+      await onRetry();
+    } finally {
+      setRetrying(false);
+    }
+  }
+
   async function submit(event) {
     event.preventDefault();
     setPending(true);
+    setShowingBootError(false);
     setError("");
     try {
       await api("/api/v1/session", { method: "POST", body: { token: token.trim() } });
@@ -97,7 +127,7 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
           {pending ? "Signing in" : "Sign in"}
         </Button>
       </form>}
-      {error && <ErrorBanner message={error} />}
+      {error && <ErrorBanner message={error} onRetry={showingBootError && onRetry ? retry : undefined} retrying={retrying} />}
     </div>
   </main>;
 }
