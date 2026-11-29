@@ -28,7 +28,8 @@ github:
   #   private_key_file: .machinist/github-app.pem
 
 # Start jobs from GitHub Issues by applying a label. Off until allowed_users is
-# set. Uses github.app installation tokens when configured, or GH_TOKEN.
+# set. Uses github.app installation tokens when configured, or GH_TOKEN. See
+# docs/github-issues.md.
 # github_issues:
 #   label: machinist
 #   allowed_users: [<your GitHub login>]

@@ -203,9 +203,10 @@ Rules for preset inputs:
   keeping a separate prefix from built-in `MACHINIST_*` variables.
 - **Inheritance:** A preset using `extends:` inherits its base preset's `inputs:` and can add new
   inputs or override the `description` or `default` of an inherited input.
-- **Non-interactive entrypoints:** Presets configured as `server.default_preset` or `linear.preset`
-  cannot declare required inputs (inputs without a `default:`), because issue trackers cannot
-  supply custom `vars`.
+- **Non-interactive entrypoints:** Presets configured as `server.default_preset`,
+  `linear.preset`, or `github_issues.preset` cannot declare required inputs (inputs without a
+  `default:`), because issue trackers ([GitHub Issues](github-issues.md) and
+  [Linear](linear.md)) cannot supply custom `vars`.
 - **Where inputs are supplied:**
   - **Web app:** The **New job** form renders one field per declared input on the selected preset
     (pre-filled with defaults and marking required fields). Non-empty inputs are displayed on the
@@ -247,7 +248,8 @@ Gate fields and syntax rules:
   step-level `timeout`, `idle_timeout`, `harness`, or `model` (put `timeout` inside `gate:`).
 - `message` is required: a non-empty UTF-8 string (trimmed, no NUL bytes, at most `1024` bytes).
 - `timeout` is optional: a positive Go duration such as `24h` or `72h`. When omitted on a manual,
-  Run API, MCP, or Linear job, the job waits until someone approves, denies, or cancels it.
+  Run API, MCP, GitHub Issues, or Linear job, the job waits until someone approves, denies, or
+  cancels it.
 - `details` is optional: a single safe filename inside `$MACHINIST_DIR` matching
   `^[A-Za-z0-9][A-Za-z0-9_.-]*$` (no `/`, no `..`, no symlinks), read as a regular file up to
   `64 KiB`. If the file was not written, `details` is empty; if it is non-regular or over
@@ -271,8 +273,9 @@ How pause and resume work:
    `Gate` badge, increment the Dashboard's waiting count, and show a **Gate** panel on the job
    page (displaying `message`, `details` in a safe `<pre>` block, timeout info, and **Approve** /
    **Deny** controls with an optional reason). If `notify.webhook` is set, Machinist posts an alert
-   with the static `gate.message` and job URL (never `details`). Linear-originated jobs also post a
-   comment on the Linear issue.
+   with the static `gate.message` and job URL (never `details`). Jobs started from
+   [GitHub Issues](github-issues.md) or [Linear](linear.md) also post a comment on the originating
+   issue.
 3. **Approve:** Approving (via the web UI, `POST /machinist/jobs/{id}/approve`, or MCP
    `approve_job`) requires `run` scope (`admin`/`member` users or `full`/`run` tokens). The control
    plane moves the job back to `working` and queues a resumed run starting at the step after the
@@ -415,7 +418,8 @@ steps:
 
 How a job flows through these two presets:
 
-1. Start a `feature` job from Linear, the web app, Run API, or MCP. It checks out the repo, runs
+1. Start a `feature` job from [GitHub Issues](github-issues.md), [Linear](linear.md), the web
+   app, Run API, or MCP. It checks out the repo, runs
    `spec` to write `$MACHINIST_DIR/spec.md`, saves a checkpoint, frees its runner slot, and pauses
    at `approve-spec`.
 2. A reviewer reads `spec.md` in the job's Gate panel and clicks **Approve**. Machinist resumes on
@@ -635,7 +639,8 @@ its number on the job.
 
 `init` installs one preset, `default`: `checkout`, `implement`, `review`, `revise`, `publish`,
 `merge-gate`, and `merge`. A job that names no preset uses it. Add a preset only when a job
-needs different steps, such as a separate test, approval gate, or deploy step.
+needs different steps, such as a separate test, approval gate, or deploy step. See
+[Preset recipes](presets.md) for copy-paste starter presets.
 
 ## Automations
 

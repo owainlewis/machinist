@@ -216,6 +216,192 @@ func TestWorkedExamplePresetsLoad(t *testing.T) {
 	}
 }
 
+func TestPresetGalleryLoads(t *testing.T) {
+	root := repoRoot(t)
+
+	// Verify examples/factory still ships only the default preset (machinist init stays minimal).
+	shippedPresets, err := filepath.Glob(filepath.Join(root, "examples", "factory", "presets", "*.yaml"))
+	if err != nil {
+		t.Fatalf("glob shipped presets: %v", err)
+	}
+	if len(shippedPresets) != 1 || filepath.Base(shippedPresets[0]) != "default.yaml" {
+		t.Fatalf("shipped presets = %v, want only default.yaml", shippedPresets)
+	}
+
+	presetFiles, err := filepath.Glob(filepath.Join(root, "examples", "presets", "*.yaml"))
+	if err != nil {
+		t.Fatalf("glob gallery presets: %v", err)
+	}
+	if len(presetFiles) == 0 {
+		t.Fatal("no preset recipes found in examples/presets")
+	}
+
+	tmpFactory := t.TempDir()
+	if err := os.CopyFS(tmpFactory, os.DirFS(filepath.Join(root, "examples", "factory"))); err != nil {
+		t.Fatalf("copy examples/factory: %v", err)
+	}
+	agentFiles, err := filepath.Glob(filepath.Join(root, "examples", "presets", "agents", "*.md"))
+	if err != nil {
+		t.Fatalf("glob gallery agents: %v", err)
+	}
+	for _, src := range agentFiles {
+		body, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatalf("read %s: %v", src, err)
+		}
+		dst := filepath.Join(tmpFactory, "agents", filepath.Base(src))
+		if err := os.WriteFile(dst, body, 0o644); err != nil {
+			t.Fatalf("write %s: %v", dst, err)
+		}
+	}
+	for _, src := range presetFiles {
+		body, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatalf("read %s: %v", src, err)
+		}
+		dst := filepath.Join(tmpFactory, "presets", filepath.Base(src))
+		if err := os.WriteFile(dst, body, 0o644); err != nil {
+			t.Fatalf("write %s: %v", dst, err)
+		}
+	}
+
+	loaded, err := factory.Load(tmpFactory)
+	if err != nil {
+		t.Fatalf("factory.Load(preset gallery): %v", err)
+	}
+
+	// Cross-model review recipe.
+	crossModel, ok := loaded.Preset("cross-model-review")
+	if !ok {
+		t.Fatal("cross-model-review preset missing")
+	}
+	if crossModel.Extends != "default" {
+		t.Fatalf("cross-model-review.Extends = %q, want default", crossModel.Extends)
+	}
+	var foundCodexReview bool
+	for _, s := range crossModel.Steps {
+		if s.Name == "review" && s.Harness == "codex" && s.Model == "gpt-5-codex" {
+			foundCodexReview = true
+		}
+	}
+	if !foundCodexReview {
+		t.Fatalf("cross-model-review review step did not override harness/model: %+v", crossModel.Steps)
+	}
+
+	// Spec with approval gate recipe.
+	specBuild, ok := loaded.Preset("spec-and-build")
+	if !ok {
+		t.Fatal("spec-and-build preset missing")
+	}
+	wantSpecSteps := []string{"checkout", "spec", "approve-spec", "implement", "review", "revise", "publish", "merge-gate", "merge"}
+	gotSpecSteps := make([]string, 0, len(specBuild.Steps))
+	for _, s := range specBuild.Steps {
+		gotSpecSteps = append(gotSpecSteps, s.Name)
+	}
+	if !slices.Equal(gotSpecSteps, wantSpecSteps) {
+		t.Fatalf("spec-and-build steps = %v, want %v", gotSpecSteps, wantSpecSteps)
+	}
+	if specBuild.Steps[2].Gate == nil || specBuild.Steps[2].Gate.Details != "spec.md" {
+		t.Fatalf("spec-and-build approve-spec gate = %+v, want details=spec.md", specBuild.Steps[2].Gate)
+	}
+
+	// on_merge staged deploy recipes.
+	shipDeploy, ok := loaded.Preset("ship-and-deploy")
+	if !ok {
+		t.Fatal("ship-and-deploy preset missing")
+	}
+	if len(shipDeploy.OnMerge) != 1 || shipDeploy.OnMerge[0].Preset != "staged-deploy" {
+		t.Fatalf("ship-and-deploy.OnMerge = %+v, want [{Preset:staged-deploy}]", shipDeploy.OnMerge)
+	}
+	stagedDeploy, ok := loaded.Preset("staged-deploy")
+	if !ok {
+		t.Fatal("staged-deploy preset missing")
+	}
+	if !slices.Equal(stagedDeploy.RunsOn, []string{"deploy"}) {
+		t.Fatalf("staged-deploy.RunsOn = %v, want [deploy]", stagedDeploy.RunsOn)
+	}
+	if envInput, ok := stagedDeploy.Inputs["environment"]; !ok || envInput.Default == nil || *envInput.Default != "staging" {
+		t.Fatalf("staged-deploy.Inputs[environment] = %+v, want default=staging", envInput)
+	}
+
+	// Parameterized inputs + trigger recipe.
+	releaseCut, ok := loaded.Preset("release-cut")
+	if !ok {
+		t.Fatal("release-cut preset missing")
+	}
+	if !slices.Equal(releaseCut.RequiredInputs(), []string{"release_tag"}) {
+		t.Fatalf("release-cut.RequiredInputs() = %v, want [release_tag]", releaseCut.RequiredInputs())
+	}
+	lastStep := releaseCut.Steps[len(releaseCut.Steps)-1]
+	if lastStep.Trigger == nil || lastStep.Trigger.Preset != "staged-deploy" {
+		t.Fatalf("release-cut last step trigger = %+v, want staged-deploy", lastStep.Trigger)
+	}
+
+	// PR-only / observe recipe.
+	prOnly, ok := loaded.Preset("pr-only-observe")
+	if !ok {
+		t.Fatal("pr-only-observe preset missing")
+	}
+	if prOnly.Extends != "default" {
+		t.Fatalf("pr-only-observe.Extends = %q, want default", prOnly.Extends)
+	}
+	mergeStep := prOnly.Steps[len(prOnly.Steps)-1]
+	if mergeStep.Name != "merge" || !strings.Contains(mergeStep.Run, "MACHINIST_AUTO_MERGE=false") {
+		t.Fatalf("pr-only-observe merge step = %+v, want MACHINIST_AUTO_MERGE=false", mergeStep)
+	}
+
+	// Verify standalone recipes also load cleanly on their own without needing
+	// unrelated gallery presets.
+	for _, tc := range []struct {
+		preset string
+		agents []string
+	}{
+		{preset: "cross-model-review.yaml"},
+		{preset: "spec-and-build.yaml", agents: []string{"spec.md"}},
+		{preset: "staged-deploy.yaml"},
+		{preset: "pr-only-observe.yaml"},
+	} {
+		t.Run("standalone/"+tc.preset, func(t *testing.T) {
+			soloDir := t.TempDir()
+			if err := os.CopyFS(soloDir, os.DirFS(filepath.Join(root, "examples", "factory"))); err != nil {
+				t.Fatalf("copy examples/factory: %v", err)
+			}
+			for _, ag := range tc.agents {
+				body, err := os.ReadFile(filepath.Join(root, "examples", "presets", "agents", ag))
+				if err != nil {
+					t.Fatalf("read agent %s: %v", ag, err)
+				}
+				if err := os.WriteFile(filepath.Join(soloDir, "agents", ag), body, 0o644); err != nil {
+					t.Fatalf("write agent %s: %v", ag, err)
+				}
+			}
+			body, err := os.ReadFile(filepath.Join(root, "examples", "presets", tc.preset))
+			if err != nil {
+				t.Fatalf("read preset %s: %v", tc.preset, err)
+			}
+			if err := os.WriteFile(filepath.Join(soloDir, "presets", tc.preset), body, 0o644); err != nil {
+				t.Fatalf("write preset %s: %v", tc.preset, err)
+			}
+			if _, err := factory.Load(soloDir); err != nil {
+				t.Fatalf("factory.Load(%s): %v", tc.preset, err)
+			}
+		})
+	}
+
+	// Every gallery preset file must be linked from docs/presets.md.
+	galleryDoc, err := os.ReadFile(filepath.Join(root, "docs", "presets.md"))
+	if err != nil {
+		t.Fatalf("read docs/presets.md: %v", err)
+	}
+	docText := string(galleryDoc)
+	for _, path := range presetFiles {
+		ref := "../examples/presets/" + filepath.Base(path)
+		if !strings.Contains(docText, ref) {
+			t.Errorf("docs/presets.md does not link gallery preset %s", ref)
+		}
+	}
+}
+
 func extractYAMLBlockAfterHeading(t *testing.T, doc, heading string) string {
 	t.Helper()
 	_, after, ok := strings.Cut(doc, heading)
