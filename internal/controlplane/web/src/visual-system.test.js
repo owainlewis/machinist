@@ -80,3 +80,15 @@ test("kanban board columns stretch to equal full height on desktop and reset cle
   assert.match(mobileBoardBlock, /\.board \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);
   assert.match(mobileBoardBlock, /\.board-column \{[^}]*min-height: (?:0|auto);/);
 });
+
+test("dashboard stat tile sparklines render as a clipped, subtle, full-width background layer behind tile text", async () => {
+  const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  assert.match(styles, /\.stat-tile \{[^}]*position: relative;[^}]*overflow: hidden;[^}]*isolation: isolate;/);
+  assert.match(styles, /\.stat-tile > :not\(\.sparkline\) \{[^}]*position: relative;[^}]*z-index: 1;/);
+  assert.match(styles, /\.sparkline \{[^}]*position: absolute;[^}]*right: 0;[^}]*bottom: 0;[^}]*left: 0;[^}]*z-index: 0;[^}]*width: 100%;[^}]*pointer-events: none;/);
+  assert.doesNotMatch(styles, /\.sparkline \{[^}]*top: 38px;/, "sparkline must not float over the tile middle");
+  assert.doesNotMatch(styles, /\.sparkline \{[^}]*width: 38%;/, "sparkline must span the full tile width");
+  assert.match(styles, /\.sparkline-stop-top \{[^}]*stop-color: var\(--info\);[^}]*stop-opacity: \.16;/);
+  assert.match(styles, /\.sparkline-stop-bottom \{[^}]*stop-color: var\(--info\);[^}]*stop-opacity: \.02;/);
+  assert.match(styles, /\.sparkline polyline \{[^}]*stroke: var\(--info\);[^}]*stroke-opacity: \.36;/);
+});

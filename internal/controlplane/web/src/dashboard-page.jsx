@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { Select } from "@/components/ui/select";
 import { harnessLabel } from "./agents.js";
 import { api, SignedOutError } from "./api.js";
@@ -24,24 +24,32 @@ const prSeries = [
 
 const spendSeries = [{ key: "cost", label: "Reported spend", color: "var(--chart-1)" }];
 
-// Sparkline is the shape of a daily series, drawn behind a tile's number. The
-// numbers are in the charts and the daily table, so it is hidden from readers.
+// Sparkline is a subtle Grafana-style daily trend layer anchored along the
+// bottom edge behind a tile's text. The exact numbers live in the charts and
+// daily table, so it stays hidden from assistive tech.
 function Sparkline({ values }) {
+  const gradientId = useId();
   const points = sparkPoints(values, 100, 32);
   if (!points.length) return null;
   const line = points.map(([x, y]) => `${x},${y}`).join(" ");
   return <svg className="sparkline" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true">
-    <polygon points={`0,32 ${line} 100,32`} />
+    <defs>
+      <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+        <stop className="sparkline-stop-top" offset="0%" />
+        <stop className="sparkline-stop-bottom" offset="100%" />
+      </linearGradient>
+    </defs>
+    <polygon points={`0,32 ${line} 100,32`} fill={`url(#${gradientId})`} />
     <polyline points={line} vectorEffect="non-scaling-stroke" />
   </svg>;
 }
 
 function StatTile({ label, value, detail, trend, title }) {
   return <div className="stat-tile" title={title}>
+    {trend && <Sparkline values={trend} />}
     <p className="label">{label}</p>
     <p className="stat-value">{value}</p>
     {detail && <p className="stat-detail">{detail}</p>}
-    {trend && <Sparkline values={trend} />}
   </div>;
 }
 
