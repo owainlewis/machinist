@@ -102,6 +102,7 @@ function App() {
   const [status, setStatus] = useState(emptyStatus);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
+  const [bootError, setBootError] = useState("");
   const role = session.me?.role || "admin";
   const isAdmin = role === "admin";
   const [route, setRoute] = useState(() => routeFromHash(followRedirect("admin"), "admin"));
@@ -113,6 +114,7 @@ function App() {
     setSession({ checked: true, signedIn: false, me: null });
     setStatus(emptyStatus);
     setLoaded(false);
+    setBootError("");
   }, []);
   const loader = useRef(null);
   if (!loader.current) loader.current = createStatusLoader({
@@ -128,6 +130,7 @@ function App() {
   });
 
   const checkSession = useCallback(async () => {
+    setBootError("");
     try {
       const found = await api("/api/v1/auth/status");
       setAuthStatus({
@@ -144,7 +147,7 @@ function App() {
       setRoute(routeFromHash(followRedirect(nextRole), nextRole));
     } catch (failure) {
       if (failure instanceof SignedOutError) signedOut();
-      else { setSession({ checked: true, signedIn: false, me: null }); setError(failure.message); }
+      else { setSession({ checked: true, signedIn: false, me: null }); setBootError(failure.message); }
     }
   }, [signedOut]);
   useEffect(() => { checkSession(); }, [checkSession]);
@@ -195,7 +198,7 @@ function App() {
   }
 
   if (!session.checked) return <AppBootSkeleton />;
-  if (!session.signedIn) return <SignIn authStatus={authStatus} onSignedIn={checkSession} />;
+  if (!session.signedIn) return <SignIn authStatus={authStatus} error={bootError} onRetry={checkSession} onSignedIn={checkSession} />;
   const active = route.view === "job" || route.view === "new" ? "jobs" : route.view;
   const user = session.me?.user;
   const handle = user ? `@${user.github_login}` : session.me?.token_name;

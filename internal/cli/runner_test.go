@@ -7,6 +7,8 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/dockerrunner"
 	"github.com/owainlewis/machinist/internal/fakegh"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -235,6 +238,9 @@ case "$1" in
     fi
     exit 0
     ;;
+  ps)
+    exit 0
+    ;;
   rm)
     exit 0
     ;;
@@ -307,6 +313,122 @@ func TestDockerRunnerStartAndCheckValidateRuntimeAndDefaults(t *testing.T) {
 			t.Fatalf("unexpected runc note when runsc is configured: %q", stderr.String())
 		}
 	})
+}
+
+func TestDockerRunnerStartSweepsOrphansAndCheckDoesNot(t *testing.T) {
+	t.Setenv("GH_TOKEN", "fixture")
+	t.Setenv("ANTHROPIC_API_KEY", "fixture-key")
+
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, ".machinist", "runner")
+	runnerID := dockerrunner.RunnerID(dataDir)
+	logFile := filepath.Join(t.TempDir(), "docker-calls.log")
+	orphanMarker := filepath.Join(t.TempDir(), "orphan-present")
+	if err := os.WriteFile(orphanMarker, []byte("alive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	bin := t.TempDir()
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "` + logFile + `"
+case "$1" in
+  info)
+    printf '%s' '{"runc":{"path":"runc"}}'
+    exit 0
+    ;;
+  ps)
+    if [ -f "` + orphanMarker + `" ] && echo "$*" | grep -q -- "label=machinist.managed-by=machinist" && echo "$*" | grep -q -- "label=machinist.runner-id=` + runnerID + `"; then
+      printf 'machinist-run_111111111111111111111111\n'
+    fi
+    exit 0
+    ;;
+  rm)
+    if [ "$3" = "machinist-run_111111111111111111111111" ]; then
+      rm -f "` + orphanMarker + `"
+    fi
+    exit 0
+    ;;
+  run)
+    if echo "$*" | grep -q -- "--entrypoint sh"; then
+      printf 'claude\n'
+      exit 0
+    fi
+    exchange=""
+    prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "-v" ]; then
+        case "$arg" in
+          *:/exchange:rw) exchange="${arg%:/exchange:rw}" ;;
+        esac
+      fi
+      prev="$arg"
+    done
+    if [ -n "$exchange" ]; then
+      printf '{"State":"succeeded"}' > "$exchange/result.json"
+    fi
+    exit 0
+    ;;
+esac
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var (
+		mu              sync.Mutex
+		sweptBeforePoll bool
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/runners/poll") {
+			_, err := os.Stat(orphanMarker)
+			mu.Lock()
+			sweptBeforePoll = os.IsNotExist(err)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			cancel()
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+
+	writeConfigFile(t, dir, "runner.token", "token\n")
+	cfgPath := writeConfigFile(t, dir, "runner.yaml", "control_plane: "+server.URL+"\ntoken_file: runner.token\ndocker:\n  image: ghcr.io/owainlewis/machinist-runner:latest\n  env: [ANTHROPIC_API_KEY]\n")
+
+	// 1. `machinist runner check` must NOT sweep or remove existing containers.
+	var checkOut, checkErr bytes.Buffer
+	if exitCode := Execute(t.Context(), []string{"runner", "check", "--repo=owner/repo", "--config=" + cfgPath}, strings.NewReader(""), &checkOut, &checkErr, "test"); exitCode != 0 {
+		t.Fatalf("check exit=%d stdout=%q stderr=%q", exitCode, checkOut.String(), checkErr.String())
+	}
+	if _, err := os.Stat(orphanMarker); err != nil {
+		t.Fatalf("runner check removed existing orphan container: %v", err)
+	}
+	callsAfterCheck, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(callsAfterCheck), "\nps ") || strings.HasPrefix(string(callsAfterCheck), "ps ") || strings.Contains(string(callsAfterCheck), "rm -f machinist-run_111111111111111111111111") {
+		t.Fatalf("runner check invoked orphan sweep:\n%s", callsAfterCheck)
+	}
+
+	// 2. `machinist runner start` sweeps this runner's orphaned containers before polling.
+	var startErr bytes.Buffer
+	if exitCode := Execute(ctx, []string{"runner", "start", "--config=" + cfgPath}, strings.NewReader(""), &bytes.Buffer{}, &startErr, "test"); exitCode != 0 {
+		t.Fatalf("start exit=%d stderr=%q", exitCode, startErr.String())
+	}
+	mu.Lock()
+	gotSwept := sweptBeforePoll
+	mu.Unlock()
+	if !gotSwept {
+		t.Fatal("runner start did not sweep orphan container before first poll")
+	}
+	if !strings.Contains(startErr.String(), "removed orphaned docker container machinist-run_111111111111111111111111") {
+		t.Fatalf("runner start stderr missing sweep log:\n%s", startErr.String())
+	}
 }
 
 func TestRunnerStartReadsTokenFileAndStopsOnCancellation(t *testing.T) {

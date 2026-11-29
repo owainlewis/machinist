@@ -15,7 +15,6 @@ import { ErrorBanner } from "@/components/ui/error-banner";
 const pollMillis = 2000;
 const eventPage = 128;
 
-// useRunEvents reads every event of a run, and keeps reading while it can send more.
 // PullRequest links the job's pull request and says whether it is open,
 // merged or closed, and since when.
 function PullRequest({ ticket, link }) {
@@ -26,46 +25,15 @@ function PullRequest({ ticket, link }) {
   </span>;
 }
 
-export function useRunEvents(run) {
-  const [snapshot, setSnapshot] = useState({ id: run.id, events: [], error: "", loaded: false });
-  const live = pollEvents(run);
-  useEffect(() => {
-    let stopped = false;
-    let cursor = 0;
-    let timer;
-    const controller = new AbortController();
-    setSnapshot({ id: run.id, events: [], error: "", loaded: false });
-    async function poll() {
-      let retry = false;
-      try {
-        let more = true;
-        while (more && !stopped) {
-          const page = await api(`/api/v1/runs/${encodeURIComponent(run.id)}/events?after=${cursor}`, { signal: controller.signal });
-          if (stopped) return;
-          setSnapshot(previous => ({ id: run.id, events: [...previous.events, ...page.events], error: "", loaded: true }));
-          cursor = page.cursor;
-          more = page.events.length === eventPage;
-        }
-      } catch (failure) {
-        if (stopped) return;
-        retry = !(failure instanceof SignedOutError);
-        setSnapshot(previous => ({ ...previous, error: failure.message }));
-      }
-      if (!stopped && (retry || live)) timer = window.setTimeout(poll, pollMillis);
-    }
-    poll();
-    return () => { stopped = true; window.clearTimeout(timer); controller.abort(); };
-  }, [run.id, live]);
-  return snapshot.id === run.id ? snapshot : { events: [], error: "", loaded: false };
-}
-
 // useRunsEvents reads events for every run in one logical execution, preserving
 // already-loaded pre-gate logs when a continuation run starts and doing one
 // final fetch when a live run finishes.
-export function useRunsEvents(runs = []) {
+export function useRunsEvents(runs = [], onSignedOut) {
   const [byRun, setByRun] = useState({});
   const stateRef = useRef(new Map());
   const cursorsRef = useRef(new Map());
+  const onSignedOutRef = useRef(onSignedOut);
+  onSignedOutRef.current = onSignedOut;
   const runsKey = runs.map(run => `${run.id}:${pollEvents(run) ? 1 : 0}`).join("|");
 
   useEffect(() => {
@@ -113,8 +81,12 @@ export function useRunsEvents(runs = []) {
             more = page.events.length === eventPage;
           }
         } catch (failure) {
-          if (stopped) return;
-          retry = !(failure instanceof SignedOutError);
+          if (stopped || failure?.name === "AbortError") return;
+          if (failure instanceof SignedOutError) {
+            onSignedOutRef.current?.();
+            return;
+          }
+          retry = true;
           setByRun(previous => {
             const prior = previous[runID] || { events: [], error: "", loaded: false };
             return { ...previous, [runID]: { ...prior, error: failure.message } };
@@ -359,8 +331,8 @@ function markHeldMerge(list, held) {
   return list.map(step => step.name === "merge" && step.state === "succeeded" ? { ...step, state: "held" } : step);
 }
 
-function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], held = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "" }) {
-  const { eventsByRun, error, loaded } = useRunsEvents(runs);
+function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], held = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "", onSignedOut }) {
+  const { eventsByRun, error, loaded } = useRunsEvents(runs, onSignedOut);
   const stitched = stitchExecution(runs, eventsByRun, { ticket, entries, isLatest, nextExecutionStartedAt });
   const list = markHeldMerge(stitched.list, held);
   const firstRun = runs[0];
@@ -450,7 +422,7 @@ export function resumableStep(state, latestRun, presetSteps = []) {
 
 // RunAgain starts the preset again from its first step, or resumes from a
 // failed step when a saved checkpoint is available.
-function RunAgain({ ticketID, fromStep = "", onDone }) {
+function RunAgain({ ticketID, fromStep = "", onDone, onSignedOut }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   async function rerun(step = "") {
@@ -461,6 +433,10 @@ function RunAgain({ ticketID, fromStep = "", onDone }) {
       await api(`/api/v1/tickets/${encodeURIComponent(ticketID)}/rerun`, options);
       await onDone?.();
     } catch (failure) {
+      if (failure instanceof SignedOutError) {
+        onSignedOut?.();
+        return;
+      }
       setError(failure.message);
     } finally {
       setBusy("");
@@ -482,7 +458,7 @@ function RunAgain({ ticketID, fromStep = "", onDone }) {
 }
 
 // CancelJob stops an active or needs_you job.
-function CancelJob({ ticketID, onDone }) {
+function CancelJob({ ticketID, onDone, onSignedOut }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function cancel() {
@@ -492,6 +468,10 @@ function CancelJob({ ticketID, onDone }) {
       await api(`/api/v1/tickets/${encodeURIComponent(ticketID)}/cancel`, { method: "POST" });
       await onDone?.();
     } catch (failure) {
+      if (failure instanceof SignedOutError) {
+        onSignedOut?.();
+        return;
+      }
       setError(failure.message);
     } finally {
       setBusy(false);
@@ -741,8 +721,8 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <h1>{ticket.title || ticket.id}</h1>
       <div className="job-actions">
         <State value={state} />
-        {canRun && finished && <RunAgain ticketID={ticket.id} fromStep={retryStep} onDone={onChange} />}
-        {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} />}
+        {canRun && finished && <RunAgain ticketID={ticket.id} fromStep={retryStep} onDone={onChange} onSignedOut={onSignedOut} />}
+        {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}
         {isAdmin && finished && <DeleteJob ticketID={ticket.id} onSignedOut={onSignedOut} />}
       </div>
     </header>
@@ -781,6 +761,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
           entries={entries}
           isLatest={index === 0}
           nextExecutionStartedAt={nextExecutionStartedAt}
+          onSignedOut={onSignedOut}
         />
         {index === 0 && <ChainedPipelines children={children} parentTitle={ticket.title} />}
       </Fragment>

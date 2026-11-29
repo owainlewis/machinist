@@ -6,8 +6,8 @@ import { createServer } from "vite";
 import {
   autoMergeRate, availableRepos, dailyTouchTrend, dashboardEmptyState, dayLabel, doneRate, formatCostPerPR,
   formatMedianCost, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
-  handsFreeMerges, hasDashboardActivity, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, niceMax,
-  runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays, stepSeries, stewardDetail,
+  handsFreeDetail, handsFreeMerges, hasDashboardActivity, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, niceMax,
+  runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays, stepSeries,
   touchParts, unreportedNote,
 } from "./dashboard.js";
 
@@ -61,7 +61,7 @@ test("spend formatting never presents unknown-cost harnesses as $0.00", () => {
   assert.equal(unreportedNote(3, "step"), "3 steps unreported");
 });
 
-test("overview factory output helpers compute today/7d merges, hands-free rate, and steward detail", () => {
+test("overview factory output helpers compute today/7d merges, hands-free detail, and empty states", () => {
   assert.deepEqual(mergedWindow([]), { today: 0, last7d: 0 });
   assert.deepEqual(mergedWindow([{ merged: 2 }, { merged: 1 }]), { today: 1, last7d: 3 });
   assert.deepEqual(
@@ -79,12 +79,11 @@ test("overview factory output helpers compute today/7d merges, hands-free rate, 
   assert.equal(noMerges.auto, 0);
   assert.ok(Number.isNaN(noMerges.rate));
 
-  assert.equal(stewardDetail({ retries: 0, rescued: 0 }), "No conflicts or CI fixes needed");
-  assert.equal(stewardDetail({ retries: 0, rescued: 0 }, { opened: 0, merged: 0 }), "No opened PRs");
-  assert.equal(stewardDetail({ retries: 0, rescued: 0 }, { opened: 2, merged: 0 }), "No conflicts or CI fixes needed");
-  assert.equal(stewardDetail({ retries: 0, rescued: 0 }, { opened: 0, merged: 1 }), "No conflicts or CI fixes needed");
-  assert.equal(stewardDetail({ retries: 1, rescued: 1 }, { opened: 1, merged: 1 }), "1 auto-retry");
-  assert.equal(stewardDetail({ retries: 4, rescued: 2 }, { opened: 4, merged: 2 }), "4 auto-retries");
+  assert.equal(handsFreeDetail({ merged: 3, reviewed: 2 }, { rescued: 2 }), "1 of 3 merged PRs · 2 PR Steward saves");
+  assert.equal(handsFreeDetail({ merged: 1, reviewed: 0 }, { rescued: 1 }), "1 of 1 merged PR · 1 PR Steward save");
+  assert.equal(handsFreeDetail({ merged: 2, reviewed: 1 }, { rescued: 0 }), "1 of 2 merged PRs · 0 PR Steward saves");
+  assert.equal(handsFreeDetail({ merged: 0, reviewed: 0 }, { rescued: 1 }), "No merged PRs · 1 PR Steward save");
+  assert.equal(handsFreeDetail({ merged: 0, reviewed: 0 }, { rescued: 0 }), "No merged PRs");
 
   assert.equal(hasDashboardActivity({ jobs: { total: 0 }, runs: { total: 0 }, prs: { opened: 0, merged: 0 } }), false);
   assert.equal(hasDashboardActivity({ jobs: { total: 1 }, runs: { total: 0 }, prs: { opened: 0, merged: 0 } }), true);
@@ -123,9 +122,10 @@ test("done rate leaves out jobs still running or waiting at a gate", () => {
 });
 
 test("jobsDetail and runsActiveDetail surface waiting counts only when waiting jobs exist", () => {
-  assert.equal(jobsDetail({ done: 5, active: 1, waiting: 0, failed: 2 }), "5 done · 1 active · 2 failed");
-  assert.equal(jobsDetail({ done: 5, active: 1, failed: 2 }), "5 done · 1 active · 2 failed");
-  assert.equal(jobsDetail({ done: 5, active: 1, waiting: 3, failed: 2 }), "5 done · 1 active · 3 waiting · 2 failed");
+  assert.equal(jobsDetail({ done: 5, active: 1, waiting: 0, failed: 2 }, 0.875), "1 active · 88% run success");
+  assert.equal(jobsDetail({ done: 5, active: 1, failed: 2 }, 1), "1 active · 100% run success");
+  assert.equal(jobsDetail({ done: 5, active: 1, waiting: 3, failed: 2 }, 0.8), "1 active · 3 waiting · 80% run success");
+  assert.equal(jobsDetail({ done: 0, active: 2, waiting: 0, failed: 0 }, null), "2 active · No finished runs");
   assert.equal(runsActiveDetail({ active: 2, waiting: 0 }), "2 jobs active");
   assert.equal(runsActiveDetail({ active: 2 }), "2 jobs active");
   assert.equal(runsActiveDetail({ active: 2, waiting: 3 }), "2 jobs active · 3 waiting");
@@ -298,22 +298,24 @@ test("Dashboard tabs show Overview, Models (with By step & cost_unknown), Spendi
   const { DashboardPage } = await server.ssrLoadModule("/src/dashboard-page.jsx");
   await act(async () => root.render(React.createElement(DashboardPage, { onSignedOut: () => {} })));
 
-  // 1. Overview tab: Factory output hero row + Time to merge + Execution row (no Spend this month on Overview).
+  // 1. Overview tab: 4 KPI tiles, charts immediately below, breakdown tables, and collapsible detailed telemetry.
   await eventually(() => assert.ok(document.querySelector('[role="tabpanel"]#panel-overview')));
   assert.deepEqual([...document.querySelectorAll('[role="tab"]')].map(el => el.textContent), ["Overview", "Models", "Spending"]);
-  const heroTiles = [...document.querySelectorAll("#panel-overview > .stat-tiles .stat-tile")];
-  assert.equal(heroTiles.length, 6);
+  const heroTiles = [...document.querySelectorAll("#panel-overview > .stat-tiles.stat-tiles-4 .stat-tile")];
+  assert.equal(heroTiles.length, 4);
   assert.match(heroTiles[0].textContent, /PRs merged.*3.*1 today · 3 last 7d/);
   assert.ok(heroTiles[0].querySelector("svg.sparkline"), "PRs merged renders a daily sparkline");
   assert.match(heroTiles[1].textContent, /Cycle time.*1h 0m.*90% under 2h 0m/);
-  assert.match(heroTiles[2].textContent, /Hands-free merges.*33%.*1 of 3 merged PRs without human review/);
-  assert.match(heroTiles[3].textContent, /PR Steward saves.*2.*3 auto-retries/);
-  assert.match(heroTiles[4].textContent, /Merge rate.*75%.*3 of 4 opened PRs/);
-  assert.match(heroTiles[5].textContent, /Jobs.*6.*5 done · 0 active · 1 failed/);
-  assert.ok(heroTiles[5].querySelector("svg.sparkline"), "Jobs renders a daily sparkline");
+  assert.match(heroTiles[2].textContent, /Hands-free merges.*33%.*1 of 3 merged PRs · 2 PR Steward saves/);
+  assert.match(heroTiles[3].textContent, /Jobs.*6.*0 active · 88% run success/);
+  assert.ok(heroTiles[3].querySelector("svg.sparkline"), "Jobs renders a daily sparkline");
   assert.doesNotMatch(document.querySelector("#panel-overview").textContent, /Spend this month/);
 
-  const mergeTiles = [...document.querySelectorAll('[aria-labelledby="merge-heading"] .stat-tile')];
+  const detailsPanel = document.querySelector("#panel-overview > details.dashboard-details");
+  assert.ok(detailsPanel, "expected collapsible Detailed metrics section");
+  assert.equal(detailsPanel.open, false, "Detailed metrics starts collapsed");
+
+  const mergeTiles = [...detailsPanel.querySelectorAll('[aria-labelledby="merge-heading"] .stat-tile')];
   assert.equal(mergeTiles.length, 4);
   assert.ok(mergeTiles[3].querySelector("svg.sparkline"), "Human touches per PR renders a daily sparkline");
 
@@ -459,7 +461,7 @@ test("Dashboard Overview surfaces waiting gate counts in Jobs and Runs tiles whe
   await eventually(() => assert.ok(document.querySelector('[role="tabpanel"]#panel-overview')));
 
   const heroTiles = [...document.querySelectorAll("#panel-overview > .stat-tiles .stat-tile")];
-  assert.match(heroTiles[5].textContent, /Jobs.*9.*5 done · 1 active · 2 waiting · 1 failed/);
+  assert.match(heroTiles[3].textContent, /Jobs.*9.*1 active · 2 waiting · 89% run success/);
 
   const execTiles = [...document.querySelectorAll('[aria-labelledby="execution-heading"] .stat-tile')];
   assert.match(execTiles[0].textContent, /Runs.*10.*1 jobs active · 2 waiting/);
@@ -550,9 +552,9 @@ test("Dashboard renders role-aware empty state for zero jobs, one-click reset fo
   await act(async () => resetBtn.click());
   await eventually(() => assert.ok(document.querySelector("#panel-overview > .stat-tiles")));
   assert.ok(asked.includes("/api/v1/stats?days=30"), "Reset filters requests 30-day all-repos view");
-  const stewardTile = [...document.querySelectorAll("#panel-overview > .stat-tiles .stat-tile")][3];
-  assert.match(stewardTile.textContent, /PR Steward saves.*0.*No opened PRs/);
-  assert.doesNotMatch(stewardTile.textContent, /No conflicts or CI fixes needed/);
+  const handsFreeTile = [...document.querySelectorAll("#panel-overview > .stat-tiles .stat-tile")][2];
+  assert.match(handsFreeTile.textContent, /Hands-free merges.*None yet.*No merged PRs/);
+  assert.doesNotMatch(handsFreeTile.textContent, /No conflicts or CI fixes needed/);
 
   // 4. Filtering to a repo with 0 jobs shows repo-specific filtered empty state and resets back cleanly.
   const repoSelect = document.querySelector('select[aria-label="Repository"]');

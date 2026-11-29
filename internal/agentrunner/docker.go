@@ -36,8 +36,9 @@ func NewDocker(ctx context.Context, runnerConfig config.Runner, log io.Writer) (
 		}
 	}
 	connector := dockerrunner.Connector{
-		Config: cfg,
-		Env:    effectiveEnv,
+		Config:   cfg,
+		Env:      effectiveEnv,
+		RunnerID: dockerrunner.RunnerID(runnerConfig.DataDirectory),
 	}
 	if err := connector.CheckRuntime(ctx, log); err != nil {
 		return nil, err
@@ -54,4 +55,11 @@ func (d *Docker) Execute(ctx context.Context, request runner.RunRequest) runner.
 
 func (d *Docker) ProbeHarnesses(ctx context.Context) ([]string, error) {
 	return d.connector.ProbeHarnesses(ctx)
+}
+
+// SweepOrphans removes Docker containers left behind by a prior crashed daemon
+// sharing this runner's data directory.
+func (d *Docker) SweepOrphans(ctx context.Context, log io.Writer) error {
+	_, err := d.connector.SweepOrphans(ctx, log)
+	return err
 }

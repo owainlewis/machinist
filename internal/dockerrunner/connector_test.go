@@ -1042,3 +1042,266 @@ func TestExecutePassesGateStepAndReturnsWaitingResultUnchanged(t *testing.T) {
 		t.Fatalf("result.Checkpoint = %+v", result.Checkpoint)
 	}
 }
+
+func TestReadRequestAllowsLargeCheckpointAndRejectsOversize(t *testing.T) {
+	t.Run("accepts 4 MiB factory files plus 4 MiB raw checkpoint", func(t *testing.T) {
+		req := fixtureRequest()
+		req.Files = map[string]string{
+			"prompts/large.md": strings.Repeat("f", 4<<20),
+		}
+		req.ResumeFromStep = "verify"
+		req.Checkpoint = &protocol.Checkpoint{
+			FailedStep: "verify",
+			HeadSHA:    strings.Repeat("a", 40),
+			BaseRef:    "origin/HEAD",
+			BaseSHA:    strings.Repeat("b", 40),
+			Patch:      bytes.Repeat([]byte("p"), 3<<20),
+			Worktree:   bytes.Repeat([]byte("w"), 1<<20),
+		}
+		body, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(body) <= 8<<20 || len(body) > 16<<20 {
+			t.Fatalf("expected realistic resumed payload between 8 MiB and 16 MiB, got %d bytes", len(body))
+		}
+		exchange := t.TempDir()
+		if err := os.WriteFile(filepath.Join(exchange, "request.json"), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readRequest(exchange)
+		if err != nil {
+			t.Fatalf("readRequest rejected valid %d-byte resumed request: %v", len(body), err)
+		}
+		if got.ResumeFromStep != "verify" || len(got.Files["prompts/large.md"]) != 4<<20 {
+			t.Fatalf("decoded request files/resume mismatch: resume=%q fileLen=%d", got.ResumeFromStep, len(got.Files["prompts/large.md"]))
+		}
+		if got.Checkpoint == nil || len(got.Checkpoint.Patch) != 3<<20 || len(got.Checkpoint.Worktree) != 1<<20 {
+			t.Fatalf("decoded checkpoint mismatch")
+		}
+	})
+
+	t.Run("rejects request larger than 16 MiB", func(t *testing.T) {
+		exchange := t.TempDir()
+		oversize := `"` + strings.Repeat("x", 16<<20) + `"`
+		if err := os.WriteFile(filepath.Join(exchange, "request.json"), []byte(oversize), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := readRequest(exchange)
+		if err == nil || !strings.Contains(err.Error(), "size limit") {
+			t.Fatalf("expected size limit error, got %v", err)
+		}
+	})
+}
+
+func TestRunnerIDIsDeterministicAndDistinctPerDataDirectory(t *testing.T) {
+	if got := RunnerID(""); got != "" {
+		t.Fatalf("empty RunnerID = %q, want empty", got)
+	}
+	if got := RunnerID("   "); got != "" {
+		t.Fatalf("whitespace RunnerID = %q, want empty", got)
+	}
+	base := t.TempDir()
+	dirA := filepath.Join(base, "runner-a")
+	dirAAlias := filepath.Join(base, "runner-a", "nested", "..")
+	dirB := filepath.Join(base, "runner-b")
+
+	idA := RunnerID(dirA)
+	idAAlias := RunnerID(dirAAlias)
+	idB := RunnerID(dirB)
+
+	if len(idA) != 24 {
+		t.Fatalf("RunnerID length = %d (%q), want 24 hex chars", len(idA), idA)
+	}
+	if idA != idAAlias {
+		t.Fatalf("equivalent paths produced different RunnerIDs: %q vs %q", idA, idAAlias)
+	}
+	if idA == idB {
+		t.Fatalf("distinct data directories collided on RunnerID %q", idA)
+	}
+}
+
+func TestBuildRunArgsAndExecuteEmitRunnerIDLabel(t *testing.T) {
+	t.Run("BuildRunArgs includes machinist.runner-id when set", func(t *testing.T) {
+		c := Connector{
+			Config:   fixtureConfig(),
+			RunnerID: "abc123runner",
+			hostEnv:  func() []string { return nil },
+		}
+		dirs := RunDirs{Workspace: "/w", Control: "/c", Home: "/h", Tmp: "/t", Exchange: "/e"}
+		args, _ := c.BuildRunArgs(ContainerName(fixtureRun), dirs, "", "1000:1000")
+		joined := strings.Join(args, " ")
+		for _, want := range []string{
+			"--label machinist.managed-by=machinist",
+			"--label machinist.run-id=" + fixtureRun,
+			"--label machinist.runner-id=abc123runner",
+		} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("missing %q in args:\n%s", want, joined)
+			}
+		}
+	})
+
+	t.Run("Execute derives machinist.runner-id from dataDirectory when Connector.RunnerID is unset", func(t *testing.T) {
+		dataDir := t.TempDir()
+		var gotArgs []string
+		c := Connector{
+			Config: fixtureConfig(),
+			getenv: func(k string) string { return map[string]string{"GH_TOKEN": "tok"}[k] },
+			startContainer: func(_ []string, args ...string) (containerProcess, error) {
+				gotArgs = append([]string(nil), args...)
+				var exchangeDir string
+				for i := 0; i < len(args)-1; i++ {
+					if args[i] == "-v" && strings.HasSuffix(args[i+1], ":/exchange:rw") {
+						exchangeDir = strings.TrimSuffix(args[i+1], ":/exchange:rw")
+					}
+				}
+				return &fakeProc{
+					waitFn: func() error {
+						res, _ := json.Marshal(runner.RunResult{State: runner.StateSucceeded})
+						return os.WriteFile(filepath.Join(exchangeDir, "result.json"), res, 0o600)
+					},
+				}, nil
+			},
+		}
+		res := c.Execute(t.Context(), fixtureRequest(), dataDir)
+		if res.State != runner.StateSucceeded {
+			t.Fatalf("result = %+v", res)
+		}
+		want := "--label machinist.runner-id=" + RunnerID(dataDir)
+		if !strings.Contains(strings.Join(gotArgs, " "), want) {
+			t.Fatalf("missing %q in docker run args:\n%v", want, gotArgs)
+		}
+	})
+}
+
+func TestSweepOrphansRemovesOnlyScopedManagedContainers(t *testing.T) {
+	t.Run("removes matching machinist containers and ignores unexpected names", func(t *testing.T) {
+		const id = "runner-scope-a"
+		var calls [][]string
+		var log bytes.Buffer
+		c := Connector{
+			Config:   fixtureConfig(),
+			RunnerID: id,
+			runCmd: func(_ context.Context, _ []string, _ int, args ...string) ([]byte, error) {
+				calls = append(calls, append([]string(nil), args...))
+				if len(args) > 0 && args[0] == "ps" {
+					// Include a leading slash, duplicates, a non-machinist name, and two orphans.
+					return []byte("/machinist-run_111111111111111111111111\nunrelated-db\nmachinist-run_222222222222222222222222\nmachinist-run_111111111111111111111111\n"), nil
+				}
+				if len(args) == 3 && args[0] == "rm" && args[1] == "-f" {
+					return []byte(args[2] + "\n"), nil
+				}
+				return nil, fmt.Errorf("unexpected docker args: %v", args)
+			},
+		}
+
+		removed, err := c.SweepOrphans(t.Context(), &log)
+		if err != nil {
+			t.Fatalf("SweepOrphans error = %v", err)
+		}
+		wantRemoved := []string{
+			"machinist-run_111111111111111111111111",
+			"machinist-run_222222222222222222222222",
+		}
+		if !slices.Equal(removed, wantRemoved) {
+			t.Fatalf("removed = %v, want %v", removed, wantRemoved)
+		}
+		if len(calls) != 3 {
+			t.Fatalf("expected 3 docker calls (ps + 2 rm), got %d: %v", len(calls), calls)
+		}
+		psLine := strings.Join(calls[0], " ")
+		for _, want := range []string{
+			"ps -a",
+			"--filter label=machinist.managed-by=machinist",
+			"--filter label=machinist.runner-id=" + id,
+			"--format {{.Names}}",
+		} {
+			if !strings.Contains(psLine, want) {
+				t.Fatalf("ps args missing %q: %s", want, psLine)
+			}
+		}
+		if strings.Join(calls[1], " ") != "rm -f machinist-run_111111111111111111111111" ||
+			strings.Join(calls[2], " ") != "rm -f machinist-run_222222222222222222222222" {
+			t.Fatalf("rm calls = %v", calls[1:])
+		}
+		for _, name := range wantRemoved {
+			if !strings.Contains(log.String(), "removed orphaned docker container "+name) {
+				t.Fatalf("log missing removal of %s: %q", name, log.String())
+			}
+		}
+	})
+
+	t.Run("ignores already-exited container disappearing before rm", func(t *testing.T) {
+		var log bytes.Buffer
+		c := Connector{
+			Config:   fixtureConfig(),
+			RunnerID: "runner-scope-a",
+			runCmd: func(_ context.Context, _ []string, _ int, args ...string) ([]byte, error) {
+				if args[0] == "ps" {
+					return []byte("machinist-run_gone\n"), nil
+				}
+				return nil, errors.New("Error response from daemon: No such container: machinist-run_gone")
+			},
+		}
+		removed, err := c.SweepOrphans(t.Context(), &log)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(removed) != 0 || log.Len() != 0 {
+			t.Fatalf("removed=%v log=%q, want empty", removed, log.String())
+		}
+	})
+
+	t.Run("continues removing remaining orphans after partial rm failure", func(t *testing.T) {
+		var log bytes.Buffer
+		c := Connector{
+			Config:   fixtureConfig(),
+			RunnerID: "runner-scope-a",
+			runCmd: func(_ context.Context, _ []string, _ int, args ...string) ([]byte, error) {
+				if args[0] == "ps" {
+					return []byte("machinist-run_fail\nmachinist-run_ok\n"), nil
+				}
+				if args[2] == "machinist-run_fail" {
+					return nil, errors.New("permission denied")
+				}
+				return nil, nil
+			},
+		}
+		removed, err := c.SweepOrphans(t.Context(), &log)
+		if err == nil || !strings.Contains(err.Error(), "machinist-run_fail") {
+			t.Fatalf("expected error for machinist-run_fail, got %v", err)
+		}
+		if !slices.Equal(removed, []string{"machinist-run_ok"}) {
+			t.Fatalf("removed = %v, want [machinist-run_ok]", removed)
+		}
+	})
+
+	t.Run("empty RunnerID is a safe no-op", func(t *testing.T) {
+		called := false
+		c := Connector{
+			Config: fixtureConfig(),
+			runCmd: func(context.Context, []string, int, ...string) ([]byte, error) {
+				called = true
+				return nil, nil
+			},
+		}
+		removed, err := c.SweepOrphans(t.Context(), &bytes.Buffer{})
+		if err != nil || len(removed) != 0 || called {
+			t.Fatalf("removed=%v err=%v called=%v", removed, err, called)
+		}
+	})
+
+	t.Run("surfaces docker ps failure", func(t *testing.T) {
+		c := Connector{
+			Config:   fixtureConfig(),
+			RunnerID: "runner-scope-a",
+			runCmd: func(context.Context, []string, int, ...string) ([]byte, error) {
+				return nil, errors.New("daemon unreachable")
+			},
+		}
+		if _, err := c.SweepOrphans(t.Context(), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "list orphaned docker containers") {
+			t.Fatalf("error = %v", err)
+		}
+	})
+}
