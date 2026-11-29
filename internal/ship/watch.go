@@ -14,7 +14,8 @@ import (
 
 // StartGrace is how long checks have to appear, on a new pull request or on
 // an updated branch, before a repository counts as having none. It is also
-// how long an updated branch has to show its new head commit.
+// how long an updated branch has to show its new head commit, and how long
+// GitHub has to finish computing mergeability when mergeStateStatus is UNKNOWN.
 const StartGrace = 150 * time.Second
 
 // maxBranchUpdates is how many times the branch is brought up to date before
@@ -91,6 +92,9 @@ type Watch struct {
 	// leaves the pull request for a person. It is empty for a watch an older
 	// Machinist started.
 	Head string `json:"head,omitempty"`
+	// UnknownSince is when LookOnce first waited on GitHub reporting
+	// MergeStateStatus == "UNKNOWN" after checks had passed.
+	UnknownSince time.Time `json:"unknown_since,omitzero"`
 }
 
 // NewWatch starts watching a pull request a run handed over. autoMerge is
@@ -183,7 +187,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			}
 			return waiting(watch), nil
 		}
-		watch.OldHead, watch.Since, watch.Head = "", now, pr.HeadRefOid
+		watch.OldHead, watch.Since, watch.Head, watch.UnknownSince = "", now, pr.HeadRefOid, time.Time{}
 	}
 	if watch.Head != "" && pr.HeadRefOid != watch.Head {
 		return leaveOpen(pr, "the branch has commits pushed after the review"), nil
@@ -245,6 +249,9 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	if watch.Head == "" {
 		watch.Head = pr.HeadRefOid
 	}
+	if pr.MergeStateStatus == "UNKNOWN" {
+		return waitForMergeState(pr, watch, now), nil
+	}
 	if pr.MergeStateStatus != "BEHIND" {
 		mergeSHA, err := github.Merge(ctx, watch.Head)
 		if err == nil {
@@ -268,6 +275,9 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		}
 		if pr.MergeStateStatus == "DIRTY" {
 			return mergeConflict(pr, "the branch has merge conflicts with the base branch"), nil
+		}
+		if pr.MergeStateStatus == "UNKNOWN" {
+			return waitForMergeState(pr, watch, now), nil
 		}
 		if pr.MergeStateStatus != "BEHIND" {
 			return leaveOpen(pr, refused), nil
@@ -308,6 +318,16 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 }
 
 func waiting(watch Watch) Look { return Look{Outcome: Waiting, Watch: watch} }
+
+func waitForMergeState(pr PullRequest, watch Watch, now time.Time) Look {
+	if watch.UnknownSince.IsZero() {
+		watch.UnknownSince = now
+	}
+	if now.Sub(watch.UnknownSince) >= StartGrace {
+		return leaveOpen(pr, "GitHub did not finish computing whether the pull request can be merged")
+	}
+	return waiting(watch)
+}
 
 func leaveOpen(pr PullRequest, reason string) Look {
 	reason = strings.TrimRight(reason, ". ")

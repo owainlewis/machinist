@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,7 +20,14 @@ import (
 	"github.com/owainlewis/machinist/internal/runner"
 )
 
-const callTimeout = 15 * time.Second
+const (
+	callTimeout              = defaultRequestTimeout
+	completeTimeout          = completeRequestTimeout
+	defaultRetryInterval     = 2 * time.Second
+	defaultRetryMaxBackoff   = 30 * time.Second
+	defaultRetryTimeout      = 5 * time.Minute
+	defaultEventRetryTimeout = 30 * time.Second
+)
 
 // Daemon polls the control plane and runs what it is given, one run per slot.
 type Daemon struct {
@@ -31,6 +39,10 @@ type Daemon struct {
 	heartbeatInterval time.Duration
 	eventInterval     time.Duration
 	retryInterval     time.Duration
+	retryMaxBackoff   time.Duration
+	retryTimeout      time.Duration
+	retryMaxAttempts  int
+	completeTimeout   time.Duration
 	// maxBackoff caps the wait between polls while the control plane
 	// rejects the runner's token.
 	maxBackoff time.Duration
@@ -62,7 +74,10 @@ func NewDaemon(runnerConfig config.Runner, executor Executor, log io.Writer) (*D
 		pollInterval:      2 * time.Second,
 		heartbeatInterval: 30 * time.Second,
 		eventInterval:     time.Second,
-		retryInterval:     2 * time.Second,
+		retryInterval:     defaultRetryInterval,
+		retryMaxBackoff:   defaultRetryMaxBackoff,
+		retryTimeout:      defaultRetryTimeout,
+		completeTimeout:   completeTimeout,
 		maxBackoff:        time.Minute,
 	}
 	// Steps on a local runner run the harnesses found on this PATH. A Docker
@@ -216,7 +231,10 @@ func (d *Daemon) keepLease(ctx context.Context, runID string, stopRun context.Ca
 }
 
 func (d *Daemon) report(ctx context.Context, runID string, result runner.RunResult) {
-	if err := d.retry(ctx, func(call context.Context) error { return d.flushRunEvents(call, runID) }); err != nil {
+	eventBudget := min(d.retryBudget(), defaultEventRetryTimeout)
+	if err := d.retry(ctx, callTimeout, eventBudget, func(call context.Context) error {
+		return d.flushRunEvents(call, runID)
+	}); err != nil {
 		fmt.Fprintf(d.log, "machinist: send events for run %s: %v\n", runID, err)
 	}
 	completion := protocol.Completion{
@@ -233,28 +251,98 @@ func (d *Daemon) report(ctx context.Context, runID string, result runner.RunResu
 		Triggers:    result.Triggers,
 	}
 	completion.Tokens, completion.Cost = protocol.Totals(result.Stages)
-	if err := d.retry(ctx, func(call context.Context) error {
-		return d.client.Post(call, "/api/v1/runs/"+runID+"/complete", completion, nil)
+	attemptTimeout := d.completionTimeout()
+	if err := d.retry(ctx, attemptTimeout, d.retryBudget(), func(call context.Context) error {
+		return d.client.PostWithTimeout(call, attemptTimeout, "/api/v1/runs/"+runID+"/complete", completion, nil)
 	}); err != nil {
 		fmt.Fprintf(d.log, "machinist: report run %s: %v\n", runID, err)
 	}
 }
 
-// retry repeats work while the control plane is unreachable. Once ctx has ended
-// it makes one more attempt and gives up, and the lease then expires.
-func (d *Daemon) retry(ctx context.Context, work func(context.Context) error) error {
-	for {
-		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), callTimeout)
+func (d *Daemon) completionTimeout() time.Duration {
+	if d.completeTimeout > 0 {
+		return d.completeTimeout
+	}
+	return completeTimeout
+}
+
+func (d *Daemon) retryInitialInterval() time.Duration {
+	if d.retryInterval > 0 {
+		return d.retryInterval
+	}
+	return defaultRetryInterval
+}
+
+func (d *Daemon) retryBackoffCap() time.Duration {
+	if d.retryMaxBackoff > 0 {
+		return d.retryMaxBackoff
+	}
+	return defaultRetryMaxBackoff
+}
+
+func (d *Daemon) retryBudget() time.Duration {
+	if d.retryTimeout > 0 {
+		return d.retryTimeout
+	}
+	return defaultRetryTimeout
+}
+
+// retry repeats work while the control plane is unreachable, using exponential
+// backoff with jitter within totalBudget (and optional retryMaxAttempts). Once
+// ctx has ended it makes at most one attempt and gives up so the lease can
+// expire and the runner slot is freed.
+func (d *Daemon) retry(ctx context.Context, attemptTimeout, totalBudget time.Duration, work func(context.Context) error) error {
+	deadline := time.Now().Add(totalBudget)
+	backoff := d.retryInitialInterval()
+	maxBackoff := max(d.retryBackoffCap(), backoff)
+	for attempt := 1; ; attempt++ {
+		timeout := attemptTimeout
+		if remaining := time.Until(deadline); remaining > 0 && remaining < timeout {
+			timeout = remaining
+		}
+		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 		err := work(call)
 		cancel()
 		if err == nil || !retryable(err) || ctx.Err() != nil {
 			return err
 		}
-		sleep(ctx, d.retryInterval)
+		if d.retryMaxAttempts > 0 && attempt >= d.retryMaxAttempts {
+			return err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return err
+		}
+		wait := jitteredBackoff(backoff)
+		if wait >= remaining {
+			return err
+		}
+		sleep(ctx, wait)
+		if time.Until(deadline) <= 0 {
+			return err
+		}
+		if backoff <= maxBackoff/2 {
+			backoff *= 2
+		} else {
+			backoff = maxBackoff
+		}
 	}
 }
 
+// jitteredBackoff returns a duration in [backoff/2, backoff] to spread retries
+// without collapsing delays to zero.
+func jitteredBackoff(backoff time.Duration) time.Duration {
+	if backoff <= 1 {
+		return backoff
+	}
+	half := backoff / 2
+	return half + time.Duration(rand.Int64N(int64(backoff-half)+1))
+}
+
 func retryable(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
 	var response *ResponseError
 	if errors.As(err, &response) {
 		return response.Retryable()
