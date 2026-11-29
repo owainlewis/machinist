@@ -310,15 +310,47 @@ func TestOnlyALocalRunnerProbesItsHarnesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if local.installed == nil {
+	if _, probed := local.InstalledHarnesses(); !probed {
 		t.Fatal("a local runner did not probe")
 	}
 	kube, err := NewDaemon(config.Runner{ControlPlane: "http://127.0.0.1:1", TokenFile: tokenFile, Kubernetes: &config.Kubernetes{}}, nil, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kube.installed != nil {
-		t.Fatalf("a Kubernetes runner reported %v from its own PATH", kube.installed)
+	if harnesses, probed := kube.InstalledHarnesses(); probed || harnesses != nil {
+		t.Fatalf("a Kubernetes runner reported (%v, %v) from its own PATH", harnesses, probed)
+	}
+}
+
+func TestDaemonInstalledHarnessesReflectsPath(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("runner-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	emptyBin := t.TempDir()
+	t.Setenv("PATH", emptyBin)
+	emptyDaemon, err := NewDaemon(config.Runner{ControlPlane: "http://127.0.0.1:1", TokenFile: tokenFile}, nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, probed := emptyDaemon.InstalledHarnesses()
+	if !probed || len(got) != 0 {
+		t.Fatalf("empty PATH InstalledHarnesses = (%v, %v), want ([], true)", got, probed)
+	}
+
+	for _, name := range []string{"claude", "codex"} {
+		if err := os.WriteFile(filepath.Join(emptyBin, name), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	populatedDaemon, err := NewDaemon(config.Runner{ControlPlane: "http://127.0.0.1:1", TokenFile: tokenFile}, nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, probed = populatedDaemon.InstalledHarnesses()
+	if !probed || strings.Join(got, ",") != "claude,codex" {
+		t.Fatalf("populated PATH InstalledHarnesses = (%v, %v), want ([claude codex], true)", got, probed)
 	}
 }
 

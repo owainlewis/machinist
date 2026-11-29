@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	machinistexamples "github.com/owainlewis/machinist/examples"
@@ -25,13 +28,24 @@ const (
 	gitignoreEntry  = "/" + config.StateDir + "/"
 )
 
-var initialFiles = []string{
-	"config.yaml",
-	"runner.yaml",
+var (
+	initialFiles = []string{
+		"config.yaml",
+		"runner.yaml",
+	}
+	initHandlePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
+	initRepoPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
+)
+
+type initOptions struct {
+	repos  []string
+	handle string
+	login  bool
 }
 
 func newInitCommand(options *commandOptions) *cobra.Command {
-	return &cobra.Command{
+	var initOpts initOptions
+	command := &cobra.Command{
 		Use:   "init [directory]",
 		Short: "Create the default Machinist configuration in a directory, the current one by default",
 		Args:  cobra.MaximumNArgs(1),
@@ -40,17 +54,51 @@ func newInitCommand(options *commandOptions) *cobra.Command {
 			if len(args) == 1 {
 				directory = args[0]
 			}
-			return initializeMachinist(command.Context(), directory, options.stdout)
+			validated, err := validateInitOptions(initOpts, command.Flags().Changed("handle"))
+			if err != nil {
+				return err
+			}
+			return initializeMachinist(command.Context(), directory, validated, options.stdout)
 		},
 	}
+	command.Flags().StringSliceVar(&initOpts.repos, "repo", nil, "GitHub repository to allow, as owner/name (repeatable)")
+	command.Flags().StringVar(&initOpts.handle, "handle", "", "GitHub login that commits and comments are made under")
+	command.Flags().BoolVar(&initOpts.login, "login", false, "configure runner.yaml with env: [] and login: true to use a local CLI login")
+	return command
+}
+
+func validateInitOptions(opts initOptions, handleChanged bool) (initOptions, error) {
+	cleaned := initOptions{login: opts.login}
+	handle := strings.TrimSpace(opts.handle)
+	if handleChanged || handle != "" {
+		if !initHandlePattern.MatchString(handle) {
+			return initOptions{}, fmt.Errorf("invalid --handle %q: expected a GitHub login", opts.handle)
+		}
+		cleaned.handle = handle
+	}
+	if len(opts.repos) > 0 {
+		repos := make([]string, 0, len(opts.repos))
+		for _, raw := range opts.repos {
+			repo := strings.TrimSpace(raw)
+			if !initRepoPattern.MatchString(repo) || strings.Contains(repo, "..") {
+				return initOptions{}, fmt.Errorf("invalid --repo %q: expected owner/name", raw)
+			}
+			if slices.ContainsFunc(repos, func(existing string) bool { return strings.EqualFold(existing, repo) }) {
+				continue
+			}
+			repos = append(repos, repo)
+		}
+		cleaned.repos = repos
+	}
+	return cleaned, nil
 }
 
 // initializeMachinist writes the configuration and factory, which belong in
 // git, and the state directory, which does not.
-func initializeMachinist(ctx context.Context, directory string, output io.Writer) error {
-	directory, err := filepath.Abs(directory)
+func initializeMachinist(ctx context.Context, rawDirectory string, initOpts initOptions, output io.Writer) error {
+	directory, err := filepath.Abs(rawDirectory)
 	if err != nil {
-		return fmt.Errorf("resolve %s: %w", directory, err)
+		return fmt.Errorf("resolve %s: %w", rawDirectory, err)
 	}
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		return fmt.Errorf("create directory %s: %w", directory, err)
@@ -67,6 +115,10 @@ func initializeMachinist(ctx context.Context, directory string, output io.Writer
 		if err != nil {
 			return fmt.Errorf("read default %s: %w", name, err)
 		}
+		body, err = customizeInitialFile(name, body, initOpts)
+		if err != nil {
+			return err
+		}
 		if err := installFile(directory, name, body, output); err != nil {
 			return err
 		}
@@ -79,8 +131,102 @@ func initializeMachinist(ctx context.Context, directory string, output io.Writer
 	}
 	fmt.Fprintf(output, "Machinist configuration is ready in %s\n", directory)
 	fmt.Fprintf(output, "Commit config.yaml, runner.yaml and factory/. %s/ holds the database and tokens and stays out of git.\n", config.StateDir)
-	fmt.Fprintln(output, "Set github.handle and repositories in config.yaml, and env in runner.yaml.")
+	printInitNextSteps(output, rawDirectory, initOpts)
 	return nil
+}
+
+func customizeInitialFile(name string, body []byte, opts initOptions) ([]byte, error) {
+	switch name {
+	case "config.yaml":
+		return customizeInitConfig(body, opts)
+	case "runner.yaml":
+		return customizeInitRunner(body, opts)
+	default:
+		return body, nil
+	}
+}
+
+func customizeInitConfig(body []byte, opts initOptions) ([]byte, error) {
+	if opts.handle != "" {
+		target := []byte("\n  handle: machinist-bot\n")
+		if !bytes.Contains(body, target) {
+			return nil, errors.New("customize config.yaml: default github.handle placeholder not found")
+		}
+		body = bytes.Replace(body, target, []byte("\n  handle: "+opts.handle+"\n"), 1)
+	}
+	if len(opts.repos) > 0 {
+		target := []byte("\n  repositories: []\n")
+		if !bytes.Contains(body, target) {
+			return nil, errors.New("customize config.yaml: default github.repositories placeholder not found")
+		}
+		body = bytes.Replace(body, target, []byte("\n  repositories: ["+strings.Join(opts.repos, ", ")+"]\n"), 1)
+	}
+	return body, nil
+}
+
+func customizeInitRunner(body []byte, opts initOptions) ([]byte, error) {
+	if !opts.login {
+		return body, nil
+	}
+	envTarget := []byte("\nenv: [ANTHROPIC_API_KEY]\n")
+	if !bytes.Contains(body, envTarget) {
+		return nil, errors.New("customize runner.yaml: default env placeholder not found")
+	}
+	body = bytes.Replace(body, envTarget, []byte("\nenv: []\n"), 1)
+	loginTarget := []byte("\n# login: true\n")
+	if !bytes.Contains(body, loginTarget) {
+		return nil, errors.New("customize runner.yaml: default login placeholder not found")
+	}
+	body = bytes.Replace(body, loginTarget, []byte("\nlogin: true\n"), 1)
+	return body, nil
+}
+
+func printInitNextSteps(output io.Writer, rawDirectory string, opts initOptions) {
+	fmt.Fprintln(output, "\nNext steps:")
+	step := 1
+	if rawDirectory != "." {
+		target := rawDirectory
+		if strings.ContainsAny(target, " \t'\"\\") {
+			target = fmt.Sprintf("%q", target)
+		}
+		fmt.Fprintf(output, "  %d. Enter the configuration directory:\n       cd %s\n", step, target)
+		step++
+	}
+	if note := initConfigStepNote(opts); note != "" {
+		fmt.Fprintf(output, "  %d. %s\n", step, note)
+		step++
+	}
+	fmt.Fprintf(output, "  %d. Create an operator token to sign in:\n       machinist token create \"$USER\"\n", step)
+	step++
+	fmt.Fprintf(output, "  %d. Start the control plane:\n       GH_TOKEN=$(gh auth token) machinist start\n", step)
+	step++
+	fmt.Fprintf(output, "  %d. In another terminal, start the local runner:\n       GH_TOKEN=$(gh auth token) machinist runner start\n", step)
+}
+
+func initConfigStepNote(opts initOptions) string {
+	needHandle := opts.handle == ""
+	needRepo := len(opts.repos) == 0
+	needRunner := !opts.login
+
+	var configPart string
+	switch {
+	case needHandle && needRepo:
+		configPart = "Set github.handle and repositories in config.yaml"
+	case needHandle:
+		configPart = "Set github.handle in config.yaml"
+	case needRepo:
+		configPart = "Set github.repositories in config.yaml"
+	}
+	switch {
+	case configPart != "" && needRunner:
+		return configPart + ", and configure env (or set env: [] and login: true) in runner.yaml."
+	case configPart != "":
+		return configPart + "."
+	case needRunner:
+		return "Export ANTHROPIC_API_KEY for the runner, or set env: [] and login: true in runner.yaml to use a local CLI login."
+	default:
+		return ""
+	}
 }
 
 // ignoreStateDirectory adds the state directory to .gitignore, so the database

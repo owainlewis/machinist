@@ -55,23 +55,22 @@ machinist update --nightly  # latest nightly build (alias: machinist upgrade)
 
 ## Quick start
 
-This runs the control plane and one runner on your machine. You need Go 1.26.6, Git, the
-GitHub CLI signed in with `gh auth login`, and Claude Code signed in. Give the GitHub CLI
-the `workflow` scope too, so jobs can push changes to `.github/workflows/`:
+This runs the control plane and one local runner on your machine using the `machinist` binary
+from [Install](#install) (to build from source instead, see [Development](docs/development.md)).
+You need Git, the GitHub CLI signed in with `gh auth login`, and a supported coding agent CLI on
+your `PATH` (`claude`, `codex`, `pi`, or `agy`). Give the GitHub CLI the `workflow` scope too, so
+jobs can push changes to `.github/workflows/`:
 
 ```sh
 gh auth refresh -s workflow
-git clone https://github.com/owainlewis/machinist.git
-cd machinist
-go build -o ./bin/machinist ./cmd/machinist
-export PATH="$PWD/bin:$PATH"
-mkdir ../my-machinist && cd ../my-machinist
+mkdir my-machinist && cd my-machinist
 git init
-machinist init
+machinist init --repo owner/name --handle "$(gh api user --jq .login)" --login
 ```
 
-Machinist runs from the directory that holds its configuration, so keep that directory in
-git and start Machinist there. `init` writes these, all meant to be committed:
+Replace `owner/name` with a repository you control. Machinist runs from the directory that holds
+its configuration, so keep that directory in git and run every command below from there (or pass
+`--config`). `machinist init` writes these files, all meant to be committed:
 
 ```text
 config.yaml          the control plane
@@ -82,25 +81,28 @@ factory/prompts/     rules every agent follows
 factory/scripts/     the shell those steps run
 ```
 
-It also makes `.machinist/`, which holds the database and a token for the local runner,
-and adds it to `.gitignore`. Run every command below from this directory, or pass
-`--config`.
+It also creates `.machinist/`, which holds the database and a token for the local runner, and adds
+it to `.gitignore`.
 
-1.  In `config.yaml`, set `handle` to the GitHub login that owns your token,
-    which `gh api user --jq .login` prints, and list the repositories jobs may work on.
-    Commits are made under that handle:
+- **Local login vs. API keys:** Passing `--login` sets `env: []` and `login: true` in
+  `runner.yaml` so steps reuse an existing CLI login on your own machine. To use API keys instead
+  (such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`), omit `--login` (or list the variable names in
+  `env:` in `runner.yaml`, e.g. `env: [ANTHROPIC_API_KEY]`) and export them in the runner's
+  environment. Running `machinist init` with no flags writes starter templates where you can set
+  `github.handle`, `github.repositories`, and `env` by hand. See [Credentials](docs/credentials.md).
+- **Other harnesses:** The default starter agents use `claude`. To run `codex`, `pi`, or `agy`
+  instead (or mix harnesses across steps), set `harness` in `factory/agents/*.md` and make sure
+  that CLI is on `PATH`. See [Factory files](docs/factory.md).
 
-    ```yaml
-    github:
-      handle: your-login
-      repositories: [owner/name]
+1.  Create an operator token and print it so you can sign in to the web app (and reuse `$TOKEN`
+    from the shell):
+
+    ```sh
+    TOKEN=$(machinist token create "$USER")
+    echo "$TOKEN"
     ```
 
-2.  In `runner.yaml`, set `env: []` and uncomment `login: true`, so steps
-    use your own Claude Code login. To use an API key instead, keep
-    `env: [ANTHROPIC_API_KEY]` and set it in the runner's environment. See
-    [Credentials](docs/credentials.md).
-3.  Start the control plane in one terminal and the runner in another:
+2.  Start the control plane in one terminal and the local runner in another:
 
     ```sh
     GH_TOKEN=$(gh auth token) machinist start
@@ -110,15 +112,12 @@ and adds it to `.gitignore`. Run every command below from this directory, or pas
     GH_TOKEN=$(gh auth token) machinist runner start
     ```
 
-4.  Create a token for yourself:
+    `machinist start` prints the control plane URL (`http://127.0.0.1:7331`), and
+    `machinist runner start` logs the harnesses it discovered on `PATH`.
 
-    ```sh
-    TOKEN=$(machinist token create "$USER" | tail -n 1)
-    ```
-
-5.  Open `http://127.0.0.1:7331`, sign in with the token and select **New job**. Pick the
-    repository, type what you want done, and select **Start job**. Claude Code does the
-    work, opens a pull request, and merges it once its checks pass. The same from `curl`:
+3.  Open `http://127.0.0.1:7331`, paste the printed token to sign in, and select **New job**. Pick
+    the repository, type what you want done, and select **Start job**. The agent does the work,
+    opens a pull request, and merges it once its checks pass. The same from `curl`:
 
     ```sh
     curl -sS -X POST http://127.0.0.1:7331/machinist/run \
@@ -133,8 +132,6 @@ lasts an hour, and no runner holds a GitHub token.
 To start jobs by assigning Linear issues to Machinist, follow the
 [Linear setup guide](docs/linear.md#set-it-up). It makes a Linear app with client
 credentials, so Machinist gets and renews its own Linear token.
-
-The production UI is committed, so this build does not need Node.
 
 ## Using it
 

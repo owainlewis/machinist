@@ -195,8 +195,10 @@ test('repository quick start links to guides that exist', async () => {
   const { access } = await import('node:fs/promises');
   const source = await read('../../README.md');
 
-  assert.match(source, /go build -o \.\/bin\/machinist \.\/cmd\/machinist/);
+  assert.match(source, /curl -fsSL https:\/\/machinist\.sh\/install\.sh \| sh/);
+  assert.match(source, /machinist init/);
   assert.match(source, /machinist start/);
+  assert.doesNotMatch(source, /go build -o \.\/bin\/machinist/);
   const guides = [...new Set(source.match(/docs\/[\w./-]+\.md/g))];
   assert.ok(guides.includes('docs/README.md'));
   for (const guide of guides) {

@@ -14,6 +14,7 @@ import (
 	"github.com/owainlewis/machinist/internal/controlplane"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/ghclient"
+	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/tickets"
 	"github.com/spf13/cobra"
 )
@@ -45,6 +46,10 @@ func newStartCommand(options *commandOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			warnNoOperatorToken := !machinistConfig.Auth.GitHub.Enabled && !hasActiveOperatorToken(command.Context(), store)
+			warnNoGitHubAuth := machinistConfig.GitHub.App == nil &&
+				strings.TrimSpace(os.Getenv(config.GitHubTokenEnv)) == "" &&
+				strings.TrimSpace(os.Getenv("GITHUB_TOKEN")) == ""
 			var cleanupState func()
 			defer func() {
 				if cleanupState != nil {
@@ -53,10 +58,30 @@ func newStartCommand(options *commandOptions) *cobra.Command {
 			}()
 			return server.Serve(command.Context(), func(address net.Addr) {
 				cleanupState = writeControlPlaneState(machinistConfig, address)
-				fmt.Fprintf(log, "machinist: control plane listening on %s\n", address)
+				listenURL := controlPlaneURL(address.String(), machinistConfig.Server.TLSCert != "")
+				fmt.Fprintf(log, "machinist: control plane listening on %s\n", listenURL)
+				if warnNoOperatorToken {
+					fmt.Fprintln(log, "machinist: hint: no operator tokens exist yet; create one to sign in with: machinist token create <name>")
+				}
+				if warnNoGitHubAuth {
+					fmt.Fprintln(log, "machinist: warning: neither github.app nor GH_TOKEN is configured; configure github.app in config.yaml or export GH_TOKEN so GitHub operations work")
+				}
 			})
 		},
 	}
+}
+
+func hasActiveOperatorToken(ctx context.Context, store *tickets.Store) bool {
+	tokens, err := store.ListTokens(ctx)
+	if err != nil {
+		return true
+	}
+	for _, token := range tokens {
+		if token.RevokedAt == nil && tickets.Allows(token.Role, tickets.RoleOperator) {
+			return true
+		}
+	}
+	return false
 }
 
 func newRunnerCommand(options *commandOptions) *cobra.Command {
@@ -75,6 +100,7 @@ func newRunnerCommand(options *commandOptions) *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(options.stderr, "machinist: runner connecting to %s\n", runnerConfig.ControlPlane)
+			logRunnerStartup(options.stderr, runnerConfig, daemon)
 			return daemon.Run(command.Context())
 		},
 	})
@@ -150,5 +176,29 @@ func warnAboutTokenScopes(stderr io.Writer, scopes []string) {
 	}
 	if !hasWorkflow {
 		fmt.Fprintln(stderr, "machinist: warning: the GitHub token has no workflow scope, so jobs cannot push changes to .github/workflows/; run gh auth refresh -s workflow")
+	}
+}
+
+func logRunnerStartup(stderr io.Writer, runnerConfig config.Runner, daemon *agentrunner.Daemon) {
+	harnesses, probed := daemon.InstalledHarnesses()
+	harnessSummary := "unprobed (" + runnerConfig.Kind() + ")"
+	if probed {
+		if len(harnesses) == 0 {
+			harnessSummary = "none"
+		} else {
+			harnessSummary = strings.Join(harnesses, ", ")
+		}
+	}
+	labelSummary := "none"
+	if len(runnerConfig.Labels) > 0 {
+		labelSummary = strings.Join(runnerConfig.Labels, ", ")
+	}
+	fmt.Fprintf(stderr, "machinist: runner harnesses: %s; labels: %s\n", harnessSummary, labelSummary)
+	if probed && len(harnesses) == 0 {
+		if runnerConfig.Kind() == "local" {
+			fmt.Fprintf(stderr, "machinist: warning: no agent harnesses found on PATH (checked: %s); install a supported agent CLI and ensure it is on PATH\n", strings.Join(harness.Names(), ", "))
+		} else {
+			fmt.Fprintf(stderr, "machinist: warning: no agent harnesses found in runner image (checked: %s); agent steps will not be scheduled to this runner\n", strings.Join(harness.Names(), ", "))
+		}
 	}
 }
