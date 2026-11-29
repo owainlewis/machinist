@@ -1,5 +1,5 @@
 import React, { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, CircleAlert, Copy, ExternalLink, FileCode2, GitFork, LoaderCircle, Plus, RefreshCw, ShieldCheck, ShieldOff, Terminal, Trash2, X } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, CirclePause, Copy, ExternalLink, FileCode2, GitFork, LoaderCircle, Plus, RefreshCw, ShieldCheck, ShieldOff, Terminal, Trash2, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -10,7 +10,8 @@ import { AgentBadge, AgentBadges } from "./agent-badge.jsx";
 import { agentSummary, harnessLabel } from "./agents.js";
 import { relativeTime } from "./display.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
-import { agentFrontMatter, agentOverridden, dayLabel, durationShort, factoryUpdateLine, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, stepKind, stepKindLabel, stepShellPreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
+import { presetInputs } from "./new-job.js";
+import { agentFrontMatter, agentOverridden, dayLabel, durationShort, factoryUpdateLine, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 import { sentence, SettingsHead } from "./setup-page.jsx";
 
 // resourceCache keeps the last loaded response per API key so switching
@@ -223,6 +224,7 @@ const docs = "https://github.com/owainlewis/machinist/blob/main/docs/";
 export function GitHubPage({ onSignedOut }) {
   const { data, error, refreshing, retrying, retry } = useResource(["/api/v1/settings/github"], onSignedOut);
   const settings = data?.[0];
+  const issues = settings?.github_issues;
   const loading = !settings && !error;
   return <>
     <SettingsHead title="GitHub" sub={settings && githubLine(settings)} loading={loading} refreshing={Boolean(settings && refreshing)} />
@@ -244,6 +246,33 @@ export function GitHubPage({ onSignedOut }) {
           <OnOff on={settings.auto_merge} labels={["On", "Observe mode"]} />
         </Fact>
       </Facts>
+      <section className="settings-section" aria-labelledby="github-issues-title">
+        <div className="section-head">
+          <h2 id="github-issues-title" className="chart-title">GitHub Issues</h2>
+          <OnOff on={Boolean(issues?.enabled)} />
+        </div>
+        {issues?.enabled
+          ? <>
+            <p className="page-note">Open GitHub issues with the trigger label start jobs when labeled by an allowed user.</p>
+            <Facts label="GitHub Issues settings">
+              <Fact name="Trigger label" hint="github_issues.label: applying this label to an open issue queues a job."><code>{issues.label}</code></Fact>
+              {issues.in_progress_label && <Fact name="In-progress label" hint="github_issues.in_progress_label: applied while a job is running."><code>{issues.in_progress_label}</code></Fact>}
+              <Fact name="Watched repositories" hint="Open issues in these repositories are polled.">
+                <ul className="settings-values">{(issues.repositories || []).map(repo => <li key={repo}><code>{repo}</code></li>)}</ul>
+              </Fact>
+              <Fact name="Allowed users" hint="Only their label applications and follow-up comments start jobs.">
+                <ul className="settings-values">{(issues.allowed_users || []).map(user => <li key={user}><code>{user}</code></li>)}</ul>
+              </Fact>
+              {issues.preset && <Fact name="Preset"><code>{issues.preset}</code></Fact>}
+              {issues.poll_seconds > 0 && <Fact name="Poll interval">{pollLabel(issues.poll_seconds)}</Fact>}
+              {issues.max_jobs_per_hour > 0 && <Fact name="Limit">{issues.max_jobs_per_hour} jobs an hour</Fact>}
+            </Facts>
+          </>
+          : <p className="page-note">
+            Off. Add a <code>github_issues</code> section to config.yaml with <code>allowed_users</code> and run <code>machinist reload</code> to start jobs from labeled GitHub issues.{" "}
+            <DocsLink href={issues?.docs || `${docs}github-issues.md#set-it-up`}>Read the setup guide</DocsLink>
+          </p>}
+      </section>
       <section className="settings-section" aria-labelledby="branches-title">
         <h2 id="branches-title" className="chart-title">Default branches</h2>
         <p className="page-note">Branch protection is what stops a pull request merging before its checks pass. Machinist does not change it.</p>
@@ -274,6 +303,8 @@ export function LinearPage({ onSignedOut }) {
   const { data, error, refreshing, retrying, retry } = useResource(["/api/v1/settings/linear"], onSignedOut);
   const linear = data?.[0];
   const loading = !linear && !error;
+  const projects = linear?.projects || [];
+  const teams = linear?.teams || [];
   return <>
     <SettingsHead
       title="Linear"
@@ -291,8 +322,8 @@ export function LinearPage({ onSignedOut }) {
       <ol>
         <li>Make a Linear app for Machinist with client credentials on, and note its user ID.</li>
         <li>Set <EnvNames names={linear.credential_env} /> where the control plane runs. Machinist gets and renews its own access token. They never go in config.yaml.</li>
-        <li>In config.yaml, add a <code>linear</code> section with <code>app_user_id</code>, <code>allowed_users</code> and <code>teams</code>, which maps each team key to a repository.</li>
-        <li>Restart the control plane, and assign a test issue to the app.</li>
+        <li>In config.yaml, add a <code>linear</code> section with <code>app_user_id</code>, <code>allowed_users</code> and <code>projects</code> or <code>teams</code>, which maps each project or team key to a repository.</li>
+        <li>Restart the control plane if you changed environment variables, or run <code>machinist reload</code>, and assign a test issue to the app.</li>
       </ol>
       <DocsLink href={linear.docs}>Read the setup guide</DocsLink>
     </section>}
@@ -307,13 +338,20 @@ export function LinearPage({ onSignedOut }) {
         <Fact name="Limit">{linear.max_jobs_per_hour} jobs an hour</Fact>
         <Fact name="Sign-in" hint={linear.renews ? "Machinist gets and renews its own access token. The secret is never shown." : "A fixed access token, read from the environment. It is never shown."}><EnvNames names={linear.credential_env} /></Fact>
       </Facts>
-      <section className="settings-section" aria-labelledby="teams-title">
+      {projects.length > 0 && <section className="settings-section" aria-labelledby="linear-projects-title">
+        <h2 id="linear-projects-title" className="chart-title">Projects</h2>
+        <p className="page-note">{teams.length > 0 ? "An issue works in its project's repository. Project mappings take precedence over team mappings." : "An issue works in its project's repository. Issues from other projects are ignored."}</p>
+        <ul className="list">{projects.map(project => <li key={project.project} className="settings-row settings-map"><strong>{project.project}</strong><span aria-hidden="true">→</span><span>{project.repo}</span></li>)}</ul>
+      </section>}
+      {teams.length > 0 && <section className="settings-section" aria-labelledby="teams-title">
         <h2 id="teams-title" className="chart-title">Teams</h2>
-        <p className="page-note">An issue works in its team's repository. Issues from other teams are ignored.</p>
-        {linear.teams.length
-          ? <ul className="list">{linear.teams.map(team => <li key={team.team} className="settings-row settings-map"><strong>{team.team}</strong><span aria-hidden="true">→</span><span>{team.repo}</span></li>)}</ul>
-          : <p className="empty">No teams are mapped. Add <code>teams</code> to the <code>linear</code> section of config.yaml, with each team key and its repository.</p>}
-      </section>
+        <p className="page-note">{projects.length > 0 ? "An issue whose project is not mapped above works in its team's repository. Issues matching neither are ignored." : "An issue works in its team's repository. Issues from other teams are ignored."}</p>
+        <ul className="list">{teams.map(team => <li key={team.team} className="settings-row settings-map"><strong>{team.team}</strong><span aria-hidden="true">→</span><span>{team.repo}</span></li>)}</ul>
+      </section>}
+      {projects.length === 0 && teams.length === 0 && <section className="settings-section" aria-labelledby="teams-title">
+        <h2 id="teams-title" className="chart-title">Projects and teams</h2>
+        <p className="empty">No projects or teams are mapped. Add <code>projects</code> or <code>teams</code> to the <code>linear</code> section of config.yaml, mapping each project or team key to its repository.</p>
+      </section>}
     </>}
   </>;
 }
@@ -560,6 +598,9 @@ function PresetCard({ preset, isDefault, agentsByName }) {
   const [selectedIndex, setSelectedIndex] = useState(null);
   const selectedStep = selectedIndex !== null ? preset.steps[selectedIndex] : null;
   const timeout = durationShort(preset.timeout_millis);
+  const runsOn = preset.runs_on || [];
+  const inputs = presetInputs(preset);
+  const onMerge = preset.on_merge || [];
   const toggleStep = index => setSelectedIndex(current => (current === index ? null : index));
 
   return <li className="panel preset-card">
@@ -574,6 +615,10 @@ function PresetCard({ preset, isDefault, agentsByName }) {
           {preset.model && <span className="agent-badge-model">{preset.model}</span>}
         </span>}
         {timeout && <span className="pill">{timeout}</span>}
+        {runsOn.length > 0 && <span className="preset-runs-on" aria-label={`Runs on ${runsOn.join(", ")}`}>
+          <span className="ticket-meta">Runs on</span>
+          {runsOn.map(label => <span key={label} className="runner-label">{label}</span>)}
+        </span>}
       </div>
       {preset.description && <p className="ticket-meta">{preset.description}</p>}
     </div>
@@ -581,8 +626,8 @@ function PresetCard({ preset, isDefault, agentsByName }) {
       <ol className="preset-step-list" aria-label={`Steps of ${preset.name}`}>{preset.steps.map((step, index) => {
         const kind = stepKind(step);
         const kindText = stepKindLabel(step);
-        const stepTimeout = durationShort(step.timeout_millis);
-        const shellPreview = stepShellPreview(step);
+        const stepTimeout = durationShort(step.timeout_millis || step.gate?.timeout_millis);
+        const preview = stepNodePreview(step);
         const selected = selectedIndex === index;
         const overridden = (step.agents || []).some(agent => agentOverridden(agent, agentsByName.get(agent.name)));
         return <li key={`${step.name}-${index}`} data-kind={kind} data-selected={selected || undefined}>
@@ -592,26 +637,58 @@ function PresetCard({ preset, isDefault, agentsByName }) {
             <span className="pipeline-name step-name">{step.name}</span>
             <span className="pipeline-meta">
               {kind === "shell" && <Terminal className="size-3 inline-icon" aria-hidden="true" />}
+              {kind === "gate" && <CirclePause className="size-3 inline-icon" aria-hidden="true" />}
+              {kind === "trigger" && <Zap className="size-3 inline-icon" aria-hidden="true" />}
               {kindText}
               {stepTimeout ? ` · ${stepTimeout}` : ""}
               {overridden ? " · overridden" : ""}
             </span>
             {step.agents?.length > 0
               ? <AgentBadges agents={step.agents} step={step.name} compact className="pipeline-agents" />
-              : shellPreview && <span className="pipeline-shell-cmd" title={shellPreview}>{shellPreview}</span>}
+              : preview && <span className="pipeline-shell-cmd" title={preview}>{preview}</span>}
           </button>
         </li>;
       })}</ol>
     </section>
+    {(inputs.length > 0 || onMerge.length > 0) && <dl className="preset-meta" aria-label={`Metadata for ${preset.name}`}>
+      {inputs.length > 0 && <div className="preset-meta-row">
+        <dt>Inputs</dt>
+        <dd>
+          <ul className="preset-meta-list">{inputs.map(input => <li key={input.name} className="preset-meta-item">
+            <code>{input.name}</code>
+            {input.required
+              ? <span className="pill pill-warning">Required</span>
+              : input.default !== ""
+                ? <span className="ticket-meta">default <code>{input.default}</code></span>
+                : <span className="ticket-meta">optional</span>}
+            {input.description && <span className="ticket-meta">{input.description}</span>}
+          </li>)}</ul>
+        </dd>
+      </div>}
+      {onMerge.length > 0 && <div className="preset-meta-row">
+        <dt>On merge</dt>
+        <dd>
+          <ul className="preset-meta-list">{onMerge.map((spec, index) => {
+            const vars = sortedEntries(spec.vars);
+            return <li key={`${spec.preset}-${index}`} className="preset-meta-item">
+              <Zap className="size-3" aria-hidden="true" />
+              <code>{spec.preset}</code>
+              {vars.length > 0 && <span className="preset-meta-vars">{vars.map(([name, value]) => <code key={name}>{name}={value}</code>)}</span>}
+            </li>;
+          })}</ul>
+        </dd>
+      </div>}
+    </dl>}
     {selectedStep && <StepInspector step={selectedStep} index={selectedIndex} agentsByName={agentsByName} onClose={() => setSelectedIndex(null)} />}
   </li>;
 }
 
 function StepInspector({ step, index, agentsByName, onClose }) {
   const kind = stepKind(step);
-  const timeout = durationShort(step.timeout_millis);
+  const timeout = durationShort(step.timeout_millis || step.gate?.timeout_millis);
   const idleTimeout = durationShort(step.idle_timeout_millis);
   const scripts = step.scripts || [];
+  const triggerVars = sortedEntries(step.trigger?.vars);
   const uniqueAgents = [];
   const seen = new Set();
   for (const agent of step.agents || []) {
@@ -621,17 +698,47 @@ function StepInspector({ step, index, agentsByName, onClose }) {
       uniqueAgents.push(agent);
     }
   }
+  const kindPillClass = kind === "gate" ? "pill pill-warning" : kind === "trigger" ? "pill pill-info" : "pill";
   return <section className="inspector step-inspector" aria-label={`Details for step ${step.name}`}>
     <div className="inspector-head">
       <div className="settings-row-main">
         <span className="preset-step-number" aria-hidden="true">{index + 1}</span>
         <strong className="step-name">{step.name}</strong>
-        <span className="pill">{stepKindLabel(step)}</span>
+        <span className={kindPillClass}>
+          {kind === "gate" && <CirclePause className="size-3" aria-hidden="true" />}
+          {kind === "trigger" && <Zap className="size-3" aria-hidden="true" />}
+          {stepKindLabel(step)}
+        </span>
         {timeout && <span className="ticket-meta">Timeout {timeout}</span>}
         {idleTimeout && <span className="ticket-meta">Idle timeout {idleTimeout}</span>}
       </div>
       <Button type="button" variant="ghost" size="sm" onClick={onClose} aria-label="Close step details"><X className="size-3.5" aria-hidden="true" />Close</Button>
     </div>
+    {step.gate && <>
+      {step.gate.message && <div className="inspector-block">
+        <h3 className="label">Gate message</h3>
+        <pre className="inspector-prompt">{step.gate.message}</pre>
+      </div>}
+      {step.gate.details && <div className="inspector-block">
+        <h3 className="label">Details file</h3>
+        <span className="inspector-file-label"><FileCode2 className="size-3.5" aria-hidden="true" /><code>{step.gate.details}</code></span>
+      </div>}
+    </>}
+    {step.trigger && <>
+      <div className="inspector-block">
+        <h3 className="label">Target preset</h3>
+        <span className="inspector-file-label"><Zap className="size-3.5" aria-hidden="true" /><code>{step.trigger.preset}</code></span>
+      </div>
+      {triggerVars.length > 0 && <div className="inspector-block">
+        <h3 className="label">Variables</h3>
+        <dl className="inspector-vars">
+          {triggerVars.map(([name, value]) => <div key={name} className="inspector-var">
+            <dt><code>{name}</code></dt>
+            <dd><code>{value}</code></dd>
+          </div>)}
+        </dl>
+      </div>}
+    </>}
     {step.run && <div className="inspector-block">
       <h3 className="label">{kind === "agent" ? "Invocation" : "Command"}</h3>
       <pre className="inspector-code">{step.run}</pre>
@@ -663,7 +770,7 @@ function StepInspector({ step, index, agentsByName, onClose }) {
         </div>
       </div>;
     })}
-    {!step.run && !scripts.length && !uniqueAgents.length && <p className="ticket-meta">No command or script details available.</p>}
+    {!step.run && !step.gate && !step.trigger && !scripts.length && !uniqueAgents.length && <p className="ticket-meta">No command or script details available.</p>}
   </section>;
 }
 
@@ -770,9 +877,9 @@ export function PresetsPage({ onSignedOut }) {
       loading={loading}
       refreshing={Boolean(data && refreshing)}
     />
-    <p className="page-note">These come from <code>factory/presets</code> and <code>factory/agents</code>. Click any step or agent to inspect its script, front matter, or prompt. Change them in git and restart the control plane.</p>
+    <p className="page-note">These come from <code>factory/presets</code> and <code>factory/agents</code>. Click any step or agent to inspect its script, front matter, or prompt. Change them in git and run <code>machinist reload</code>.</p>
     {updates.length > 0 && <div className="page-warning factory-warning" role="status">
-      <p><strong>{factoryUpdateLine(updates)}</strong> Run <code>machinist factory upgrade</code> and restart the control plane.</p>
+      <p><strong>{factoryUpdateLine(updates)}</strong> Run <code>machinist factory upgrade</code>, then <code>machinist reload</code>.</p>
       <ul className="factory-warning-files">
         {updates.map(file => <li key={file.path}>
           <code>{file.path}</code>

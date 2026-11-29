@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentFrontMatter, agentOverridden, checkLink, dayLabel, durationShort, factoryUpdateLine, githubLine, githubWarnings, groupAgents, pollLabel, roleLabel, scopeLabel, settingsPages, stepKind, stepKindLabel, stepShellPreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
+import { agentFrontMatter, agentOverridden, checkLink, dayLabel, durationShort, factoryUpdateLine, githubLine, githubWarnings, groupAgents, pollLabel, roleLabel, scopeLabel, settingsPages, sortedEntries, stepKind, stepKindLabel, stepNodePreview, stepShellPreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 
 test("the side nav lists one page per topic, overview first", () => {
   assert.deepEqual(settingsPages.map(([page]) => page), ["overview", "projects", "github", "linear", "tokens", "team", "presets", "account"]);
@@ -8,6 +8,7 @@ test("the side nav lists one page per topic, overview first", () => {
 
 test("a setup check links to the page that holds more about it", () => {
   assert.deepEqual(checkLink("GitHub"), ["#/settings/github", "Open GitHub settings"]);
+  assert.deepEqual(checkLink("GitHub Issues"), ["#/settings/github", "Open GitHub settings"]);
   assert.deepEqual(checkLink("Projects"), ["#/settings/projects", "Open Projects settings"]);
   assert.deepEqual(checkLink("Agents"), ["#/settings/presets", "Open Agents settings"]);
   assert.deepEqual(checkLink("Factory"), ["#/settings/presets", "Open Presets and agents"]);
@@ -68,19 +69,40 @@ test("factory updates read as a sentence", () => {
   assert.equal(factoryUpdateLine([{ path: "a", status: "outdated" }, { path: "b", status: "missing" }]), "2 factory files are out of date.");
 });
 
-test("preset steps distinguish direct agent, script+agent, and shell steps", () => {
+test("preset steps distinguish gate, trigger, direct agent, script+agent, and shell steps", () => {
   const shell = { name: "checkout", run: "checkout.sh\n# comment", agents: [] };
   const agent = { name: "implement", run: "machinist agent implement", agents: [{ name: "implement", harness: "claude" }] };
   const scriptAgent = { name: "review", run: "review.sh", scripts: [{ path: "scripts/review.sh", content: "machinist agent review" }], agents: [{ name: "review", harness: "claude" }] };
+  const gate = { name: "approve-prod", gate: { message: "Promote to production?\nSecond line", timeout_millis: 86400000, details: "smoke.md" }, agents: [] };
+  const trigger = { name: "deploy-staging", trigger: { preset: "deploy", vars: { env: "staging", region: "us" } }, agents: [] };
+
   assert.equal(stepKind(shell), "shell");
   assert.equal(stepKindLabel(shell), "Shell");
   assert.equal(stepShellPreview(shell), "checkout.sh");
+  assert.equal(stepNodePreview(shell), "checkout.sh");
+
   assert.equal(stepKind(agent), "agent");
   assert.equal(stepKindLabel(agent), "Agent");
   assert.equal(stepShellPreview(agent), "");
+  assert.equal(stepNodePreview(agent), "");
+
   assert.equal(stepKind(scriptAgent), "script_agent");
   assert.equal(stepKindLabel(scriptAgent), "Script · Agent");
   assert.equal(stepShellPreview(scriptAgent), "");
+  assert.equal(stepNodePreview(scriptAgent), "");
+
+  assert.equal(stepKind(gate), "gate");
+  assert.equal(stepKindLabel(gate), "Gate");
+  assert.equal(stepShellPreview(gate), "");
+  assert.equal(stepNodePreview(gate), "Promote to production?");
+
+  assert.equal(stepKind(trigger), "trigger");
+  assert.equal(stepKindLabel(trigger), "Trigger");
+  assert.equal(stepShellPreview(trigger), "");
+  assert.equal(stepNodePreview(trigger), "→ deploy");
+
+  assert.deepEqual(sortedEntries({ z: "1", a: "2" }), [["a", "2"], ["z", "1"]]);
+  assert.deepEqual(sortedEntries(null), []);
 });
 
 test("durations, front matter, and override detection format cleanly", () => {

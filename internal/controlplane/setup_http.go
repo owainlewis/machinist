@@ -159,10 +159,26 @@ func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 		linear.Detail = "On. Issues assigned to the Machinist app start jobs."
 	} else {
 		linear.Detail = "Off. This is optional."
-		linear.Fix = "Set linear.teams in config.yaml, and the Linear app's LINEAR_CLIENT_ID and LINEAR_CLIENT_SECRET, to start jobs from Linear."
+		linear.Fix = "Set linear.projects or linear.teams in config.yaml, and the Linear app's LINEAR_CLIENT_ID and LINEAR_CLIENT_SECRET, to start jobs from Linear."
 		linear.Link = docs + "linear.md#set-it-up"
 	}
 	setup.Checks = append(setup.Checks, linear)
+
+	ghIssues := SetupCheck{Name: "GitHub Issues", OK: st.githubIssues != nil}
+	if st.githubIssues != nil {
+		label := st.config.GitHubIssues.EffectiveLabel()
+		watched := watchedGitHubIssueRepos(st.config)
+		repoWord := "repositories"
+		if len(watched) == 1 {
+			repoWord = "repository"
+		}
+		ghIssues.Detail = fmt.Sprintf("On. Open issues labeled %q in %d watched %s start jobs.", label, len(watched), repoWord)
+	} else {
+		ghIssues.Detail = "Off. This is optional."
+		ghIssues.Fix = "Add a github_issues section to config.yaml with allowed_users to start jobs from labeled GitHub issues."
+		ghIssues.Link = docs + "github-issues.md#set-it-up"
+	}
+	setup.Checks = append(setup.Checks, ghIssues)
 
 	if check, ok := factoryCheck(st.factory); ok {
 		setup.Checks = append(setup.Checks, check)
@@ -345,6 +361,6 @@ func factoryCheck(loaded *factory.Factory) (SetupCheck, bool) {
 		OK:      false,
 		Warning: true,
 		Detail:  fmt.Sprintf("%s out of date: %s.", noun, strings.Join(names, ", ")),
-		Fix:     "Run machinist factory upgrade and restart the control plane.",
+		Fix:     "Run machinist factory upgrade, then machinist reload.",
 	}, true
 }

@@ -29,6 +29,7 @@ export function defaultSettingsPage(role = "admin") {
 // link is called. Most are Settings pages. Runners have a page of their own.
 const checkLinks = {
   GitHub: ["#/settings/github", "Open GitHub settings"],
+  "GitHub Issues": ["#/settings/github", "Open GitHub settings"],
   Projects: ["#/settings/projects", "Open Projects settings"],
   Linear: ["#/settings/linear", "Open Linear settings"],
   Agents: ["#/settings/presets", "Open Agents settings"],
@@ -158,9 +159,11 @@ export function factoryUpdateLine(updates = []) {
     : `${updates.length} factory files are out of date.`;
 }
 
-// stepKind classifies a preset step as a direct agent step, a shell script
-// that invokes agents, or a pure shell step.
+// stepKind classifies a preset step as a gate, a downstream trigger, a direct
+// agent step, a shell script that invokes agents, or a pure shell step.
 export function stepKind(step) {
+  if (step?.gate) return "gate";
+  if (step?.trigger) return "trigger";
   const agents = step?.agents || [];
   if (!agents.length) return "shell";
   const run = (step?.run || "").trim();
@@ -173,6 +176,8 @@ export function stepKind(step) {
 
 export function stepKindLabel(step) {
   const kind = stepKind(step);
+  if (kind === "gate") return "Gate";
+  if (kind === "trigger") return "Trigger";
   if (kind === "agent") return "Agent";
   if (kind === "script_agent") return "Script · Agent";
   return "Shell";
@@ -181,8 +186,24 @@ export function stepKindLabel(step) {
 // stepShellPreview is the first line of a shell-only step's command, for its
 // compact pipeline node.
 export function stepShellPreview(step) {
-  if ((step?.agents || []).length > 0) return "";
+  if (step?.gate || step?.trigger || (step?.agents || []).length > 0) return "";
   return (step?.run || "").trim().split("\n")[0]?.trim() || "";
+}
+
+// stepNodePreview is the short preview shown inside a compact pipeline node for
+// non-agent steps (gate message, trigger target preset, or shell command).
+export function stepNodePreview(step) {
+  const kind = stepKind(step);
+  if (kind === "gate") return (step?.gate?.message || "").trim().split("\n")[0]?.trim() || "";
+  if (kind === "trigger") return step?.trigger?.preset ? `→ ${step.trigger.preset}` : "";
+  if (kind === "shell") return stepShellPreview(step);
+  return "";
+}
+
+// sortedEntries returns [key, value] pairs of an object in alphabetical key order.
+export function sortedEntries(map) {
+  if (!map || typeof map !== "object") return [];
+  return Object.entries(map).sort(([a], [b]) => a.localeCompare(b));
 }
 
 // durationShort formats milliseconds as a compact duration such as "5m" or "1h 30m".

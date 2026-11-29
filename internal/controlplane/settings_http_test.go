@@ -224,17 +224,65 @@ func TestGitHubSettingsCachesLookupsUntilTTLAndInvalidatesOnProjectChanges(t *te
 	}
 }
 
+func TestGitHubSettingsIncludeGitHubIssuesStatusWithoutLeakingToken(t *testing.T) {
+	f := newFixture(t)
+	f.connect(t)
+	status, body := f.get(t, "/api/v1/settings/github")
+	off := decodeAs[GitHubSettings](t, status, http.StatusOK, body)
+	if off.GitHubIssues.Enabled || off.GitHubIssues.AllowedUsers == nil || off.GitHubIssues.Repositories == nil || !strings.HasSuffix(off.GitHubIssues.Docs, "github-issues.md#set-it-up") {
+		t.Fatalf("github_issues off = %+v", off.GitHubIssues)
+	}
+
+	// Enabled with inherited github.repositories and default label/preset/poll/limit.
+	f.server.config.GitHub.Repositories = []string{"owner/repo", "owner/docs"}
+	f.server.config.GitHubIssues = config.GitHubIssues{
+		AllowedUsers: []string{"alice", "bob"},
+		Token:        "ghp_super_secret_token",
+	}
+	f.server.githubIssues = &sources.Poller{}
+	status, body = f.get(t, "/api/v1/settings/github")
+	on := decodeAs[GitHubSettings](t, status, http.StatusOK, body)
+	got := on.GitHubIssues
+	if !got.Enabled || got.Label != "machinist" || got.InProgressLabel != "" || !slices.Equal(got.AllowedUsers, []string{"alice", "bob"}) || !slices.Equal(got.Repositories, []string{"owner/repo", "owner/docs"}) || got.Preset != "default" || got.PollSeconds != 60 || got.MaxJobsPerHour != 10 {
+		t.Fatalf("github_issues on (defaults) = %+v", got)
+	}
+	if strings.Contains(string(body), "ghp_super_secret_token") {
+		t.Fatalf("GitHub Issues token leaked: %s", body)
+	}
+
+	// Enabled with explicit repository subset and custom settings.
+	f.server.config.GitHubIssues = config.GitHubIssues{
+		Label:           "agent-work",
+		InProgressLabel: "in-progress",
+		AllowedUsers:    []string{"alice"},
+		Repositories:    []string{"owner/repo"},
+		Preset:          "quick",
+		PollSeconds:     30,
+		MaxJobsPerHour:  5,
+		Token:           "ghp_another_secret",
+	}
+	status, body = f.get(t, "/api/v1/settings/github")
+	custom := decodeAs[GitHubSettings](t, status, http.StatusOK, body).GitHubIssues
+	if !custom.Enabled || custom.Label != "agent-work" || custom.InProgressLabel != "in-progress" || !slices.Equal(custom.AllowedUsers, []string{"alice"}) || !slices.Equal(custom.Repositories, []string{"owner/repo"}) || custom.Preset != "quick" || custom.PollSeconds != 30 || custom.MaxJobsPerHour != 5 {
+		t.Fatalf("github_issues on (custom) = %+v", custom)
+	}
+	if strings.Contains(string(body), "ghp_another_secret") {
+		t.Fatalf("GitHub Issues token leaked: %s", body)
+	}
+}
+
 func TestLinearSettingsSayHowToTurnItOnAndNeverShowTheToken(t *testing.T) {
 	f := newFixture(t)
 	status, body := f.get(t, "/api/v1/settings/linear")
 	off := decodeAs[LinearSettings](t, status, http.StatusOK, body)
-	if off.Enabled || !slices.Equal(off.CredentialEnv, []string{"LINEAR_CLIENT_ID", "LINEAR_CLIENT_SECRET"}) || !strings.HasSuffix(off.Docs, "linear.md#set-it-up") || off.Teams == nil || off.AllowedUsers == nil {
+	if off.Enabled || !slices.Equal(off.CredentialEnv, []string{"LINEAR_CLIENT_ID", "LINEAR_CLIENT_SECRET"}) || !strings.HasSuffix(off.Docs, "linear.md#set-it-up") || off.Projects == nil || off.Teams == nil || off.AllowedUsers == nil {
 		t.Fatalf("settings = %+v", off)
 	}
 
 	f.server.config.Linear = config.Linear{
 		AppUserID:      "app-user",
 		AllowedUsers:   []string{"alice-id", "bob-id"},
+		Projects:       map[string]string{"Web App": "owner/web", "Machinist": "owner/repo"},
 		Teams:          map[string]string{"WEB": "owner/web", "ENG": "owner/repo"},
 		Poll:           90 * time.Second,
 		MaxJobsPerHour: 20,
@@ -243,8 +291,9 @@ func TestLinearSettingsSayHowToTurnItOnAndNeverShowTheToken(t *testing.T) {
 	f.server.linear = &sources.Poller{}
 	status, body = f.get(t, "/api/v1/settings/linear")
 	on := decodeAs[LinearSettings](t, status, http.StatusOK, body)
-	want := []LinearTeam{{Team: "ENG", Repo: "owner/repo"}, {Team: "WEB", Repo: "owner/web"}}
-	if !on.Enabled || on.AppUserID != "app-user" || !slices.Equal(on.AllowedUsers, []string{"alice-id", "bob-id"}) || !slices.Equal(on.Teams, want) || on.PollSeconds != 90 || on.Preset != "default" || on.MaxJobsPerHour != 20 {
+	wantProjects := []LinearProject{{Project: "Machinist", Repo: "owner/repo"}, {Project: "Web App", Repo: "owner/web"}}
+	wantTeams := []LinearTeam{{Team: "ENG", Repo: "owner/repo"}, {Team: "WEB", Repo: "owner/web"}}
+	if !on.Enabled || on.AppUserID != "app-user" || !slices.Equal(on.AllowedUsers, []string{"alice-id", "bob-id"}) || !slices.Equal(on.Projects, wantProjects) || !slices.Equal(on.Teams, wantTeams) || on.PollSeconds != 90 || on.Preset != "default" || on.MaxJobsPerHour != 20 {
 		t.Fatalf("settings = %+v", on)
 	}
 	if on.Renews || !slices.Equal(on.CredentialEnv, []string{"LINEAR_API_TOKEN"}) {
@@ -252,6 +301,14 @@ func TestLinearSettingsSayHowToTurnItOnAndNeverShowTheToken(t *testing.T) {
 	}
 	if strings.Contains(string(body), "lin_api_secret_value") {
 		t.Fatalf("the Linear token leaked: %s", body)
+	}
+
+	// Project-only mappings return projects with an empty teams slice.
+	f.server.config.Linear.Teams = nil
+	status, body = f.get(t, "/api/v1/settings/linear")
+	projectsOnly := decodeAs[LinearSettings](t, status, http.StatusOK, body)
+	if !projectsOnly.Enabled || !slices.Equal(projectsOnly.Projects, wantProjects) || projectsOnly.Teams == nil || len(projectsOnly.Teams) != 0 {
+		t.Fatalf("project-only settings = %+v", projectsOnly)
 	}
 
 	f.server.config.Linear.Token = ""
