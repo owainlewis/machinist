@@ -25,3 +25,8 @@
 
 `merge-policies/` holds starter `.machinist/merge-policy.md` templates (`conservative`,
 `balanced`, `fast-startup`, and `strict-fintech`). See [Merge policies](../docs/merge-policies.md).
+
+`presets/` holds copy-paste preset recipes (cross-model review, spec with approval gate,
+`on_merge` staged deploy, parameterized `inputs` with `trigger`, and PR-only observe mode).
+They are not installed by `machinist init`; copy the ones you want into `factory/presets/` and
+run `machinist reload`. See [Preset recipes](../docs/presets.md).

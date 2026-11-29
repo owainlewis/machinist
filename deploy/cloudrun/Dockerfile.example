@@ -5,7 +5,7 @@
 # Linear secrets, or webhook URLs) into this image — inject them via GCP Secret
 # Manager on Cloud Run.
 
-FROM ghcr.io/owainlewis/machinist:v0.6.0
+FROM ghcr.io/owainlewis/machinist:v0.5.0
 
 COPY --chmod=0644 config.yaml /srv/machinist/config.yaml
 COPY --chmod=0755 factory/ /srv/machinist/factory/

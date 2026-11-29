@@ -30,7 +30,7 @@ The reply is the job, with `201` when it was created and `200` when the key alre
 
 | Route | Does |
 | --- | --- |
-| `GET /machinist/jobs` | Lists the newest jobs. `?repo=owner/name` and `?source=linear` filter them |
+| `GET /machinist/jobs` | Lists the newest jobs. `?repo=owner/name` and `?source=linear` (or `?source=github`) filter them |
 | `GET /machinist/jobs/{id}` | Returns one job, including any direct triggered `children` |
 | `POST /machinist/jobs/{id}/approve` | Approves a job paused at a gate (`state: "waiting"`) so it resumes from the next step. Optional JSON body `{"reason": "..."}` (trimmed, max 1024 bytes). Requires `run` scope (`403` for `read` tokens or `viewer` users); returns `409` if the job is not `waiting` or the gate can no longer be resumed |
 | `POST /machinist/jobs/{id}/deny` | Denies a job paused at a gate (`state: "waiting"`), cancelling it. Optional JSON body `{"reason": "..."}` (trimmed, max 1024 bytes). Requires `run` scope (`403` for `read` tokens or `viewer` users); returns `409` if the job is not `waiting` |
@@ -77,8 +77,8 @@ A job looks like this:
 | --- | --- |
 | `id` | Machinist's ID for the job. Use it in the routes above |
 | `key` | The key the job was started with. A job that came from somewhere else, such as a schedule or trigger, shows that source's key |
-| `source` | Where the job came from: `web` for the web app, `api` for a call with a token such as `curl`, `mcp` for a bot calling the [MCP endpoint](mcp.md), `schedule` for an automation, `trigger` for a child job started by a [`trigger:` step or `on_merge`](factory.md#triggers-and-on_merge), or a tracker such as `linear`. See [job sources](designs/issue-sources.md) |
-| `source_url` | The original issue, parent job, or message, such as a Linear issue or parent Machinist job link. Left out when there is none, as for a job started with `curl` |
+| `source` | Where the job came from: `web` for the web app, `api` for a call with a token such as `curl`, `mcp` for a bot calling the [MCP endpoint](mcp.md), `schedule` for an automation, `trigger` for a child job started by a [`trigger:` step or `on_merge`](factory.md#triggers-and-on_merge), or an issue tracker such as `github` ([GitHub Issues](github-issues.md)) or `linear` ([Linear](linear.md)). See [job sources](designs/issue-sources.md) |
+| `source_url` | The original issue, parent job, or message, such as a GitHub issue, Linear issue, or parent Machinist job link. Left out when there is none, as for a job started with `curl` |
 | `preset`, `vars`, `title` | What the job runs, as in the request (`vars` includes `repo` plus resolved preset inputs) |
 | `state` | Where the job is. See the table below |
 | `gate` | Present when a job is waiting at an [approval gate](factory.md#approval-gates) or has a recorded gate decision. While `waiting`, includes `step`, `message`, optional `details`, `waiting_since`, and optional `timeout_at`. Once decided, retains decision history (`decided_by`, `decided_at`, `decision`, and optional `reason`) |

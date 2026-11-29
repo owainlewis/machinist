@@ -253,14 +253,43 @@ class InstallScriptTest(unittest.TestCase):
         self.assertNotEqual(conflict.returncode, 0)
         self.assertIn("cannot set both MACHINIST_VERSION and MACHINIST_CHANNEL=nightly", conflict.stderr)
 
-    def test_site_public_install_script_matches_scripts_copy(self):
+    def test_site_and_root_install_scripts_match_scripts_copy(self):
         scripts_copy = (SCRIPTS / "install.sh").read_bytes()
         site_copy = (REPO_ROOT / ".github" / "site" / "public" / "install.sh").read_bytes()
+        root_copy = (REPO_ROOT / "install.sh").read_bytes()
         self.assertEqual(
             scripts_copy,
             site_copy,
             ".github/site/public/install.sh must match scripts/install.sh",
         )
+        self.assertEqual(
+            scripts_copy,
+            root_copy,
+            "install.sh must match scripts/install.sh",
+        )
+
+    def test_root_install_script_supports_nightly_channel(self):
+        nightly = "v0.5.1-nightly.20261124.abc1234"
+        self.routes["/api/releases?per_page=30"] = json.dumps([
+            {"tag_name": nightly, "draft": False, "prerelease": True, "published_at": "2026-11-24T15:10:24Z"},
+        ])
+        self.register_release(nightly, b"#!/bin/sh\necho root-nightly\n")
+
+        env = {
+            **os.environ,
+            "MACHINIST_API_BASE": f"http://127.0.0.1:{self.port}/api",
+            "MACHINIST_RELEASE_BASE": f"http://127.0.0.1:{self.port}/downloads",
+            "MACHINIST_INSTALL_DIR": str(self.install_dir),
+            "MACHINIST_CHANNEL": "nightly",
+        }
+        res = subprocess.run(
+            ["sh", str(REPO_ROOT / "install.sh")],
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((self.install_dir / "machinist").read_bytes(), b"#!/bin/sh\necho root-nightly\n")
 
 
 if __name__ == "__main__":

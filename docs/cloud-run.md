@@ -8,7 +8,7 @@ This guide deploys Machinist's control plane as a stateless container on **Googl
 *   **PostgreSQL (`DATABASE_URL`):** Persistent storage for jobs, runs, tokens, users, invites, sessions, and `leader_leases`. SQLite is refused on Cloud Run (`K_SERVICE` set) so a misconfigured secret can never silently fall back to an ephemeral local database.
 *   **Rolling deploy safety:** Cloud Run's `--max-instances=1` is per revision, so rolling deploys briefly overlap Revision `N-1` and Revision `N`. Machinist coordinates this automatically:
     *   Default PostgreSQL pool is `MaxOpenConns=8` (`2 × 8 = 16` connections during overlap, fitting comfortably inside Cloud SQL `db-f1-micro`; override with `DATABASE_MAX_OPEN_CONNS` `1..100`).
-    *   `leader_leases` guarantees only one revision runs periodic background loops (`engine.Run`, `schedule.Run`, `runLinear`, `runAuthPrune`) at a time, with `<2s` handoff on clean `SIGTERM` shutdown.
+    *   `leader_leases` guarantees only one revision runs periodic background loops (`engine.Run`, `schedule.Run`, `runLinear`, `runGitHubIssues`, `runAuthPrune`) at a time, with `<2s` handoff on clean `SIGTERM` shutdown.
     *   Startup migrations run inside a single transaction-scoped `pg_advisory_xact_lock` with `lock_timeout = 5s` before binding `$PORT`.
 *   **External dial-out runners:** Agent runners stay on dedicated compute (Hetzner/GCE VM, Docker + gVisor, or Kubernetes) and poll Cloud Run over HTTPS using a typed `--runner` bearer token.
 
@@ -89,10 +89,10 @@ Optional secrets:
 
 ## 4. Build Your Baked-Config Image & Deploy
 
-Cloud Run deploys from **GCP Artifact Registry**. Create a small team config repository containing `config.yaml`, `factory/`, and a `Dockerfile` based on [`deploy/cloudrun/Dockerfile.example`](../deploy/cloudrun/Dockerfile.example) and [`deploy/cloudrun/config.example.yaml`](../deploy/cloudrun/config.example.yaml):
+Cloud Run deploys from **GCP Artifact Registry**. Create a small team config repository containing `config.yaml`, `factory/`, and a `Dockerfile` based on [`deploy/cloudrun/Dockerfile.example`](../deploy/cloudrun/Dockerfile.example) and [`deploy/cloudrun/config.example.yaml`](../deploy/cloudrun/config.example.yaml) (replacing `v0.5.0` with the published release tag you want):
 
 ```dockerfile
-FROM ghcr.io/owainlewis/machinist:v0.6.0
+FROM ghcr.io/owainlewis/machinist:v0.5.0
 COPY --chmod=0644 config.yaml /srv/machinist/config.yaml
 COPY --chmod=0755 factory/ /srv/machinist/factory/
 ```

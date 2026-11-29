@@ -13,8 +13,9 @@ outside, so the control plane needs no public address.
 
 ## Set it up
 
-This takes about ten minutes. You need to be a Linear workspace admin, and able to restart
-the control plane.
+This takes about ten minutes. You need to be a Linear workspace admin, and able to set
+environment variables on the control plane for the initial credentials (later edits to the
+`linear` section of `config.yaml` apply live with `machinist reload`).
 
 Machinist signs in to Linear as its own app, with the app's client ID and secret. It gets an
 access token with them when it starts, and gets a new one before that token expires, so
@@ -135,8 +136,11 @@ preset does not exist, or if the preset declares required inputs with no `defaul
 
 ### 5. Check that it works
 
-1. Restart the control plane. Open **Settings → Linear** in the web app. It should say
-   **On** and list your teams.
+1. If you just added or changed `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET` in the
+   environment, restart the control plane so it reads them. Once the credentials are loaded,
+   future edits to the `linear` section in `config.yaml` (`projects`, `teams`, `allowed_users`,
+   `preset`, `poll_interval`, `max_jobs_per_hour`) apply live with `machinist reload` without a
+   restart. Open **Settings → Linear** in the web app. It should say **On** and list your teams.
 2. In Linear, make a small test issue in a connected team, such as "Add a sentence to the
    README saying hello". Delegate or assign it to Machinist.
 3. Within a minute, the issue moves to **In Progress** and Machinist comments that it is

@@ -13,11 +13,13 @@ early-access, open-source software.
   one on a Mac, a VM, Docker (with optional gVisor), or Kubernetes. The control plane treats
   them all the same.
 - **Steps you define.** A preset is a list of steps: clone, implement, review, revise, open a
-  pull request, check risk with a merge gate, and merge. Each step runs an agent (`claude`,
-  `codex`, `pi`, or `agy`, with its own model and prompt) or a shell command. A test step is a
-  check an agent cannot skip.
-- **Any trigger.** The web app (**New job** and **Automations**), [Linear](docs/linear.md), a
-  schedule, an [MCP](docs/mcp.md) bot, or `curl` against the [run API](docs/run-api.md).
+  pull request, check risk with a merge gate, and merge — or pause at an explicit approval gate
+  (`gate:`) and chain downstream jobs with `trigger:` and `on_merge:`. Each step runs an agent
+  (`claude`, `codex`, `pi`, or `agy`, with its own model and prompt) or a shell command. A test
+  step is a check an agent cannot skip. See [Preset recipes](docs/presets.md).
+- **Any trigger.** The web app (**New job** and **Automations**),
+  [GitHub Issues](docs/github-issues.md), [Linear](docs/linear.md), a schedule, an
+  [MCP](docs/mcp.md) bot, or `curl` against the [run API](docs/run-api.md).
 
 <img src=".github/assets/screenshot-job.png" alt="A job started from a Linear issue, running on vm-runner. Its pipeline shows checkout passed, implement running, and review, revise, publish and merge waiting, each step with its model." width="100%">
 
@@ -25,8 +27,8 @@ early-access, open-source software.
 
 **Supported harnesses:** <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-claude-dark.svg"><img src=".github/assets/harness-claude-light.svg" alt="Claude logo" height="20" align="top"></picture> Claude Code by Anthropic, <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-openai-dark.svg"><img src=".github/assets/harness-openai-light.svg" alt="OpenAI logo" height="20" align="top"></picture> Codex by OpenAI, <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-google-dark.svg"><img src=".github/assets/harness-google-light.svg" alt="Google logo" height="20" align="top"></picture> Antigravity by Google, and Pi. Logos belong to their owners. Machinist is not made by or tied to these companies.
 
-Send the work to the [run API](docs/run-api.md), or let an automation start it. The job works on its own branch, and the default preset opens one pull request.
-A job runs headless from start to finish and never stops to ask a question.
+Send the work to the [run API](docs/run-api.md), or let an automation or issue tracker start it. The job works on its own branch, and the default preset opens one pull request.
+Each step runs headless without mid-step Q&A; add a [`gate:` step](docs/factory.md#approval-gates) to a preset when you want a job to pause for human approval before continuing.
 
 See [Vision](VISION.md) for what Machinist is for, where it is, and what comes next.
 
@@ -129,26 +131,29 @@ The pull request comes from whoever owns `GH_TOKEN`. For a team, use a
 [GitHub App](docs/github-app.md) instead: each run gets a token for its own repository that
 lasts an hour, and no runner holds a GitHub token.
 
-To start jobs by assigning Linear issues to Machinist, follow the
-[Linear setup guide](docs/linear.md#set-it-up). It makes a Linear app with client
-credentials, so Machinist gets and renews its own Linear token.
+To start jobs by labeling GitHub issues, see the
+[GitHub Issues guide](docs/github-issues.md#set-it-up). To start jobs by assigning Linear issues
+to Machinist, follow the [Linear setup guide](docs/linear.md#set-it-up). It makes a Linear app
+with client credentials, so Machinist gets and renews its own Linear token.
 
 ## Using it
 
 Jobs start from the web app (**New job** or **Automations**), the [run API](docs/run-api.md),
-[MCP](docs/mcp.md), a schedule, or [Linear](docs/linear.md). Each job runs headless from start
-to finish. When an agent has to guess, it lists each guess under **Assumptions** in the pull
-request.
+[MCP](docs/mcp.md), a schedule, [GitHub Issues](docs/github-issues.md),
+[Linear](docs/linear.md), or downstream [`trigger:` / `on_merge`](docs/factory.md#triggers-and-on_merge)
+presets. Steps run headless; a job pauses only when its preset defines an explicit
+[approval gate](docs/factory.md#approval-gates). When an agent has to guess, it lists each guess
+under **Assumptions** in the pull request.
 
 | Page | What it does |
 | --- | --- |
-| Dashboard | Counts and rates over 7, 14, or 30 days: time to merge, human touches, pull requests opened and merged, success rate, run and wait times, tokens, cost, and runs per day |
-| Jobs | Every job as a 4-column board (**Queued**, **Running**, **Review**, **Done**) or list, with repository, preset, pull request, state (`Waiting for CI` or `Needs you`), and merge-gate risk badge (`Low`, `Medium`, `High`) |
-| Automations | Saved and scheduled jobs from the database or `factory/automations/`. Create, edit, and run them on demand, as-is or with one-off prompt, harness, or model overrides |
-| New job | Pick a repository, choose a preset, write a prompt, and start a job |
-| Job | One job: result, merge-gate verdict and reason, prompt, steps and their status (including `Held` when waiting for a person), and every run with live step output. **Run again** starts an ended job again |
-| Runners | Each runner (`local`, `docker`, `docker (runsc)`, or `kubernetes`), its harnesses, busy slots, and queue wait times |
-| Settings | Setup checks, projects (repositories), GitHub App, Linear, tokens (including `read` and `run` scopes), team and invites, presets and agents, and account |
+| Dashboard | Three views (**Overview**, **Models**, and **Spending**) over 7, 14, or 30 days: time to merge, human touches, waiting gate count, pull requests opened and merged, success rate, run and wait times, per-harness/model comparisons, daily spend, cost per merged pull request, and tokens |
+| Jobs | Every job as a 4-column board (**Queued**, **Running**, **Review**, **Done**) or paginated list, with source (`Web`, `API`, `Schedule`, `Trigger`, `GitHub`, `Linear`), repository, preset, pull request, state (`Waiting` with a `Gate` badge for approval gates, `Waiting for CI`, or `Needs you`), and merge-gate risk badge (`Low`, `Medium`, `High`) |
+| Automations | Saved and scheduled jobs from the database or `factory/automations/`. Create, edit, and run them on demand, as-is or with one-off prompt, harness, model, `runs_on`, or preset input overrides |
+| New job | Pick a repository, choose a preset (with fields for any declared preset `inputs`), write a prompt, and start a job |
+| Job | One job: result, **Gate** panel when `Waiting` (showing details and **Approve** / **Deny** controls), merge-gate verdict and reason, parent and triggered child job links, prompt, steps and their status (including `Waiting` and `Held`), and every run with live step output. **Run again** starts an ended job again |
+| Runners | Each runner (`local`, `docker`, `docker (runsc)`, or `kubernetes`), its labels, harnesses, busy slots, and queue wait times |
+| Settings | Setup checks (`Overview`), projects (repositories), GitHub App and auto-merge mode (`GitHub`), Linear, tokens (including `read` and `run` scopes), team and invites, presets and agents, and account |
 
 To stop a job, call `POST /machinist/jobs/{id}/cancel`. To run an ended job again, call
 `POST /machinist/jobs/{id}/rerun`. After editing `config.yaml` or `factory/`, run
@@ -166,9 +171,17 @@ or a parallel merge causes a conflict, **PR Steward** starts a fix run on the sa
 `.machinist/merge-policy.md` to a repository's default branch to override
 `factory/prompts/merge-policy.md`. Set `github.auto_merge: false` for **observe mode**:
 `merge-gate` still comments its verdict on every pull request, and leaves every pull request
-open for a person. See [Merge gate and policy](docs/factory.md#merge-gate-and-policy) and
-[Merge policies](docs/merge-policies.md). Add a preset to `factory/presets/` only when a job
-needs different steps.
+open for a person. See [Merge gate and policy](docs/factory.md#merge-gate-and-policy),
+[Merge policies](docs/merge-policies.md), and [Preset recipes](docs/presets.md). Add a preset to
+`factory/presets/` only when a job needs different steps.
+
+### Start jobs from GitHub Issues
+
+1. Configure a [GitHub App](docs/github-app.md) (with **Issues: Read and write**) or set `GH_TOKEN` where the control plane runs.
+2. Add a `github_issues` section to `config.yaml` with `allowed_users` (the GitHub logins allowed to trigger jobs) and an optional `label` (defaults to `machinist`), then run `machinist reload`.
+3. Apply the `machinist` label to an open GitHub issue in a watched repository. Machinist verifies who applied the label from the issue's timeline and starts a job within a minute.
+
+See the [GitHub Issues guide](docs/github-issues.md#set-it-up) for each step.
 
 ### Start jobs from Linear
 
@@ -212,7 +225,10 @@ runs. See [Architecture](ARCHITECTURE.md).
 | [Vision](VISION.md) | What Machinist is for, where it is, and what comes next |
 | [Run API](docs/run-api.md) | Starting jobs from any system |
 | [MCP](docs/mcp.md) | Letting bots list, run, watch and cancel jobs over MCP |
-| [Factory files](docs/factory.md) | Presets, agents, merge gate, PR Steward and automations |
+| [GitHub Issues](docs/github-issues.md) | Starting jobs by labeling GitHub issues |
+| [Linear](docs/linear.md) | Starting jobs by delegating or assigning Linear issues |
+| [Factory files](docs/factory.md) | Presets, agents, gates, triggers, merge gate, PR Steward and automations |
+| [Preset recipes](docs/presets.md) | Copy-paste presets for cross-model review, approval gates, deploys, inputs and observe mode |
 | [Merge policies](docs/merge-policies.md) | Risk-based merge policies and starter templates |
 | [Runners](docs/runners.md) | Adding local, Docker (with optional gVisor), and Kubernetes runners |
 | [Credentials](docs/credentials.md) | Which credential to use, and why |
