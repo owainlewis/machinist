@@ -8,7 +8,7 @@ import { failureReason, formatDuration, isFinished, jobState, linkParts, mergeGa
 import { RiskBadge } from "./risk-badge.jsx";
 import { jobHref } from "./routes.js";
 import { Source } from "./source-mark.jsx";
-import { latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepTime, steps } from "./step-log.js";
+import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepTime, steps, stitchExecution } from "./step-log.js";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 
@@ -59,12 +59,98 @@ export function useRunEvents(run) {
   return snapshot.id === run.id ? snapshot : { events: [], error: "", loaded: false };
 }
 
+// useRunsEvents reads events for every run in one logical execution, preserving
+// already-loaded pre-gate logs when a continuation run starts and doing one
+// final fetch when a live run finishes.
+export function useRunsEvents(runs = []) {
+  const [byRun, setByRun] = useState({});
+  const stateRef = useRef(new Map());
+  const cursorsRef = useRef(new Map());
+  const runsKey = runs.map(run => `${run.id}:${pollEvents(run) ? 1 : 0}`).join("|");
+
+  useEffect(() => {
+    const active = new Map(runs.map(run => [run.id, pollEvents(run)]));
+    for (const [id, entry] of stateRef.current.entries()) {
+      if (!active.has(id) || entry.live !== active.get(id)) {
+        entry.stop();
+        stateRef.current.delete(id);
+      }
+      if (!active.has(id)) {
+        cursorsRef.current.delete(id);
+      }
+    }
+
+    for (const run of runs) {
+      if (stateRef.current.has(run.id)) continue;
+      const runID = run.id;
+      const live = pollEvents(run);
+      let stopped = false;
+      let cursor = cursorsRef.current.get(runID) || 0;
+      let timer;
+      const controller = new AbortController();
+      const entry = {
+        live,
+        stop: () => { stopped = true; window.clearTimeout(timer); controller.abort(); },
+      };
+      stateRef.current.set(runID, entry);
+
+      async function poll() {
+        let retry = false;
+        try {
+          let more = true;
+          while (more && !stopped) {
+            const page = await api(`/api/v1/runs/${encodeURIComponent(runID)}/events?after=${cursor}`, { signal: controller.signal });
+            if (stopped) return;
+            cursor = page.cursor;
+            cursorsRef.current.set(runID, cursor);
+            setByRun(previous => {
+              const prior = previous[runID] || { events: [], error: "", loaded: false };
+              return {
+                ...previous,
+                [runID]: { events: [...prior.events, ...page.events], error: "", loaded: true },
+              };
+            });
+            more = page.events.length === eventPage;
+          }
+        } catch (failure) {
+          if (stopped) return;
+          retry = !(failure instanceof SignedOutError);
+          setByRun(previous => {
+            const prior = previous[runID] || { events: [], error: "", loaded: false };
+            return { ...previous, [runID]: { ...prior, error: failure.message } };
+          });
+        }
+        if (!stopped && (retry || live)) timer = window.setTimeout(poll, pollMillis);
+      }
+      poll();
+    }
+  }, [runsKey]);
+
+  useEffect(() => () => {
+    for (const entry of stateRef.current.values()) entry.stop();
+    stateRef.current.clear();
+  }, []);
+
+  const eventsByRun = {};
+  let error = "";
+  let loaded = runs.length > 0;
+  for (const run of runs) {
+    const snap = byRun[run.id];
+    eventsByRun[run.id] = snap?.events || [];
+    if (snap?.error) error = snap.error;
+    if (!snap?.loaded) loaded = false;
+  }
+  return { eventsByRun, error, loaded };
+}
+
 const stepIcons = {
   succeeded: [Check, "text-success"],
+  approved: [Check, "text-success"],
   held: [CircleAlert, "text-warning"],
   waiting: [CirclePause, "text-warning"],
   running: [LoaderCircle, "text-info state-working"],
   failed: [CircleAlert, "text-danger"],
+  denied: [X, "text-danger"],
   timed_out: [CircleAlert, "text-danger"],
   cancelled: [Minus, "text-muted-foreground"],
   skipped: [Minus, "text-faint"],
@@ -72,30 +158,37 @@ const stepIcons = {
   unknown: [Minus, "text-faint"],
 };
 
-const stateWords = { succeeded: "Passed", held: "Held", waiting: "Waiting", running: "Running", failed: "Failed", timed_out: "Timed out", cancelled: "Cancelled", skipped: "Skipped", pending: "Pending", unknown: "" };
+const stateWords = { succeeded: "Passed", approved: "Approved", held: "Held", waiting: "Waiting", running: "Running", failed: "Failed", denied: "Denied", timed_out: "Timed out", cancelled: "Cancelled", skipped: "Skipped", pending: "Pending", unknown: "" };
+
+function stepStatusText(step, now, fallbackToWord = false) {
+  if (step.state === "approved") return "Approved";
+  if (step.state === "denied") return "Denied";
+  if (step.state === "held") return "Held";
+  if (step.state === "waiting") return "Waiting";
+  if (step.state === "pending") return "Pending";
+  if (step.state === "skipped") return step.outcome === "resumed" ? "Resumed" : "Skipped";
+  if (step.state === "timed_out") return stepTime(step, now) || "Timed out";
+  if (step.state === "cancelled") return stepTime(step, now) || "Cancelled";
+  const timed = stepTime(step, now);
+  return timed || (fallbackToWord ? stateWords[step.state] || "" : "");
+}
 
 // Pipeline draws the preset's steps left to right, joined in the order they
 // run. Each node shows how far the latest attempt got. Choosing one opens its
 // output below.
-function Pipeline({ nodes, onChoose, now = Date.now() }) {
-  return <section className="pipeline" aria-label="Pipeline">
+function Pipeline({ nodes, onChoose, now = Date.now(), compact = false, ariaLabel = "Pipeline" }) {
+  return <section className={compact ? "pipeline pipeline-compact" : "pipeline"} aria-label={ariaLabel}>
     <ol>{nodes.map((step, index) => {
       const [Icon, tone] = stepIcons[step.state] || stepIcons.unknown;
-      const empty = !step.output && !step.error;
-      const meta = step.state === "held"
-        ? stateWords.held
-        : step.state === "waiting"
-          ? stateWords.waiting
-          : step.state === "skipped" && step.outcome === "resumed"
-            ? "Resumed"
-            : step.state !== "skipped" && stepTime(step, now) || stateWords[step.state];
+      const empty = !onChoose || (!step.output && !step.error);
+      const meta = stepStatusText(step, now, true);
       return <li key={step.name} data-state={step.state}>
         {index > 0 && <span className="pipeline-edge" aria-hidden="true" />}
-        <button type="button" className="pipeline-node" disabled={empty} onClick={() => onChoose(step.name)} aria-label={`${step.name}: ${stateWords[step.state] || step.state}`}>
+        <button type="button" className="pipeline-node" disabled={empty} onClick={onChoose ? () => onChoose(step.name) : undefined} aria-label={`${step.name}: ${stateWords[step.state] || step.state}`}>
           <Icon className={`size-4 shrink-0 ${tone}`} aria-hidden="true" />
           <span className="pipeline-name">{step.name}</span>
           <span className="pipeline-meta">{meta}</span>
-          <AgentBadges agents={step.agents} step={step.name} compact className="pipeline-agents" />
+          {!compact && <AgentBadges agents={step.agents} step={step.name} compact className="pipeline-agents" />}
         </button>
       </li>;
     })}</ol>
@@ -116,6 +209,47 @@ function StepOutput({ text }) {
   return <pre ref={pane} className="step-output" onScroll={scrolled}>{text}</pre>;
 }
 
+// WorkspaceRestore tucks behind-the-scenes checkpoint restore (resumed checkout)
+// output into a collapsed detail/note below the approved gate, only
+// auto-expanding if the restore itself fails.
+function WorkspaceRestore({ restore, now }) {
+  const failed = restore.state === "failed" || restore.state === "timed_out";
+  const running = restore.state === "running";
+  const [open, setOpen] = useState(failed);
+  useEffect(() => { if (failed) setOpen(true); }, [failed]);
+  const hasOutput = Boolean(restore.output || restore.error);
+  const duration = stepTime(restore, now);
+  const label = failed
+    ? `Workspace restore failed${restore.runner ? ` on ${restore.runner}` : ""}`
+    : running
+      ? `Restoring workspace${restore.runner ? ` on ${restore.runner}` : ""}`
+      : `Workspace restored${restore.runner ? ` on ${restore.runner}` : ""}`;
+  const [Icon, tone] = failed
+    ? [CircleAlert, "text-danger"]
+    : running
+      ? [LoaderCircle, "text-info state-working"]
+      : [Check, "text-muted-foreground"];
+
+  if (!hasOutput) {
+    return <div className="step-restore step-restore-note" data-state={restore.state}>
+      <Icon className={`size-3.5 shrink-0 ${tone}`} aria-hidden="true" />
+      <span className="step-restore-label">{label}</span>
+      {duration && <span className="step-restore-time">{duration}</span>}
+    </div>;
+  }
+
+  return <details className="step-restore" data-state={restore.state} open={open}>
+    <summary className="step-restore-summary" onClick={event => { event.preventDefault(); setOpen(value => !value); }}>
+      <ChevronRight className="step-restore-chevron size-3.5 shrink-0" aria-hidden="true" />
+      <Icon className={`size-3.5 shrink-0 ${tone}`} aria-hidden="true" />
+      <span className="step-restore-label">{label}</span>
+      {restore.error && <span className="step-restore-error">{restore.error}</span>}
+      {duration && <span className="step-restore-time">{duration}</span>}
+    </summary>
+    {open && <StepOutput text={restore.output || restore.error} />}
+  </details>;
+}
+
 function Step({ step, chosen, now }) {
   const [Icon, tone] = stepIcons[step.state] || stepIcons.unknown;
   const empty = !step.output && !step.error;
@@ -127,16 +261,22 @@ function Step({ step, chosen, now }) {
     setOpen(true);
     item.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   }, [chosen]);
+  const gateNote = gateDecisionNote(step);
   return <li ref={item} className="step" data-state={step.state}>
     <button type="button" className="step-row" aria-expanded={open} disabled={empty} onClick={() => setOpen(value => !value)}>
       <Icon className={`size-4 shrink-0 ${tone}`} aria-hidden="true" />
       <span className="step-name">{step.name}</span>
-      <span className="step-error">{step.error}</span>
+      {step.error
+        ? <span className="step-error">{step.error}</span>
+        : gateNote
+          ? <span className="step-note" title={gateNote}>{gateNote}</span>
+          : <span className="step-error" />}
       <span className="step-spend" title={spendTitle(step.cost_unknown)}>{spend(step)}</span>
-      <span className="step-time">{step.state === "skipped" ? (step.outcome === "resumed" ? "Resumed" : "Skipped") : step.state === "held" ? "Held" : step.state === "waiting" ? "Waiting" : stepTime(step, now)}</span>
+      <span className="step-time">{stepStatusText(step, now, false)}</span>
       <ChevronRight className="step-chevron size-4" aria-hidden="true" />
     </button>
     {open && !empty && <StepOutput text={step.output || step.error} />}
+    {step.restore && <WorkspaceRestore restore={step.restore} now={now} />}
   </li>;
 }
 
@@ -149,32 +289,50 @@ function markHeldMerge(list, held) {
   return list.map(step => step.name === "merge" && step.state === "succeeded" ? { ...step, state: "held" } : step);
 }
 
-function Run({ run, number, presetSteps, waitingFor, waitingForLabels = [], held = false }) {
-  const { events, error, loaded } = useRunEvents(run);
-  const list = markHeldMerge(steps(events, run.stages || [], run.status), held);
-  const now = useNow(run.status === "running");
-  const current = run.status === "running" ? list.find(step => step.state === "running") : null;
+function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], held = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "" }) {
+  const { eventsByRun, error, loaded } = useRunsEvents(runs);
+  const stitched = stitchExecution(runs, eventsByRun, { ticket, entries, isLatest, nextExecutionStartedAt });
+  const list = markHeldMerge(stitched.list, held);
+  const firstRun = runs[0];
+  const lastRun = runs[runs.length - 1];
+  const now = useNow(stitched.status === "running");
+  const current = stitched.status === "running" ? list.find(step => step.state === "running") : null;
   const action = current ? latestAction(current.output) : "";
-  const nodes = presetSteps ? markHeldMerge(pipeline(presetSteps, list, run.status), held) : [];
+  const nodes = presetSteps ? markHeldMerge(pipeline(presetSteps, list, stitched.status), held) : [];
+  const allStages = runs.flatMap(run => run.stages || []);
+  const duration = executionDuration(runs, now);
+  const patchRun = [...runs].reverse().find(run => run.patch);
+  const statusText = stitched.status === "queued"
+    ? waitingForRunner(waitingFor, waitingForLabels)
+    : stitched.status === "denied"
+      ? "denied"
+      : stitched.status === "timed_out"
+        ? "timed out"
+        : stitched.status === "cancelled"
+          ? "cancelled"
+          : `${stitched.status.replaceAll("_", " ")} on ${lastRun.runner || "a runner"}`;
   // chosen counts each choice, so choosing the same step twice still opens it.
   const [chosen, setChosen] = useState({ name: "", times: 0 });
   const choose = name => setChosen(previous => ({ name, times: previous.times + 1 }));
   return <section className="run" aria-label={`Attempt ${number}`}>
     <div className="run-head">
       <h2>Attempt {number}</h2>
-      <span>{run.status === "queued" ? waitingForRunner(waitingFor, waitingForLabels) : `${run.status.replaceAll("_", " ")} on ${run.runner || "a runner"}`}</span>
-      {run.resume_from_step && <span>resumed from {run.resume_from_step}</span>}
-      {run.started_at && <span>{formatDuration((run.ended_at ? Date.parse(run.ended_at) : now) - Date.parse(run.started_at))}</span>}
-      {runSpend(run.stages) && <span title={spendTitle((run.stages || []).some(stage => stage.cost_unknown))}>{runSpend(run.stages)}</span>}
+      <span>{statusText}</span>
+      {firstRun.resume_from_step && <span>resumed from {firstRun.resume_from_step}</span>}
+      {duration && <span>{duration}</span>}
+      {runSpend(allStages) && <span title={spendTitle(allStages.some(stage => stage.cost_unknown))}>{runSpend(allStages)}</span>}
     </div>
-    {run.patch && <p className="run-patch">
-      <a href={`/api/v1/runs/${encodeURIComponent(run.id)}/patch`} download><Download className="size-3.5" aria-hidden="true" />Download the change as a patch</a>
+    {patchRun && <p className="run-patch">
+      <a href={`/api/v1/runs/${encodeURIComponent(patchRun.id)}/patch`} download><Download className="size-3.5" aria-hidden="true" />Download the change as a patch</a>
       <span>This attempt could not push its work. Apply it with <code>git am</code>.</span>
     </p>}
-    {current && <p className="run-now" aria-live="polite"><span className="run-now-step">{current.name}</span>{action || "Working"}</p>}
+    {current
+      ? <p className="run-now" aria-live="polite"><span className="run-now-step">{current.name}</span>{action || "Working"}</p>
+      : stitched.activeRestore && <p className="run-now" aria-live="polite"><span className="run-now-step">restore</span>Restoring workspace</p>}
     {error && <ErrorBanner message={error} />}
     {nodes.length > 0 && <Pipeline nodes={nodes} onChoose={choose} now={now} />}
-    {list.length > 0 ? <ol className="steps">{list.map(step => <Step key={step.name} step={step} chosen={chosen.name === step.name ? chosen.times : 0} now={now} />)}</ol> : <p className="page-note">{noStepsNote(run.status, loaded)}</p>}
+    {stitched.orphanRestores?.map(restore => <WorkspaceRestore key={restore.run_id} restore={restore} now={now} />)}
+    {list.length > 0 ? <ol className="steps">{list.map(step => <Step key={step.name} step={step} chosen={chosen.name === step.name ? chosen.times : 0} now={now} />)}</ol> : <p className="page-note">{noStepsNote(stitched.status, loaded)}</p>}
   </section>;
 }
 
@@ -418,21 +576,51 @@ function MergeGatePanel({ ticket }) {
   </section>;
 }
 
-// TriggeredJobs lists direct child jobs started by this job's trigger steps.
-function TriggeredJobs({ children = [] }) {
+// ChainedPipelines renders direct downstream child jobs connected directly
+// below the parent pipeline, showing each child's preset, live state, runner,
+// inline step pipeline nodes, concise summary or gate prompt, and a link to
+// open the full child job page.
+function ChainedPipelines({ children = [], parentTitle = "" }) {
   if (!children.length) return null;
-  return <section className="panel triggered-jobs" aria-labelledby="job-triggered">
-    <h2 id="job-triggered" className="label"><Zap className="size-3.5" aria-hidden="true" />Triggered jobs</h2>
-    <ul className="triggered-jobs-list">{children.map(child => {
+  return <section className="chained-pipelines" aria-labelledby="job-chained">
+    <div className="chained-connector" aria-hidden="true" />
+    <h2 id="job-chained" className="label chained-heading"><Zap className="size-3.5" aria-hidden="true" />Chained pipelines</h2>
+    <ol className="chained-list">{children.map(child => {
       const childState = stateLabels[child.state] ? child.state : jobState(child);
-      return <li key={child.id} className="triggered-job">
-        <a className="triggered-job-link" href={jobHref(child.id)}>{child.title || child.id}</a>
-        <div className="triggered-job-meta">
-          {child.preset && <span className="preset-badge">{child.preset}</span>}
-          <State value={childState} />
+      const childSteps = Array.isArray(child.steps) ? child.steps : [];
+      const originLabel = child.trigger_origin === "on_merge"
+        ? "on merge"
+        : child.trigger_origin
+          ? <>from <code>{child.trigger_origin}</code></>
+          : null;
+      const waitingAtGate = childState === "waiting";
+      const distinctTitle = child.title && child.title !== parentTitle ? child.title : "";
+      return <li key={child.id} className="chained-card" data-state={childState}>
+        <div className="chained-card-head">
+          <div className="chained-card-meta">
+            {child.preset && <span className="preset-badge">{child.preset}</span>}
+            <State value={childState} />
+            {originLabel && <span className="chained-origin">{originLabel}</span>}
+            {child.runner && <span className="chained-runner">on {child.runner}</span>}
+          </div>
+          <a className="chained-job-link" href={jobHref(child.id)} title={child.title || child.id}>
+            <span>Open job</span>
+            <ArrowUpRight className="size-3.5" aria-hidden="true" />
+          </a>
         </div>
+        {distinctTitle && <p className="chained-title">{distinctTitle}</p>}
+        {childSteps.length > 0 && <Pipeline nodes={childSteps} compact ariaLabel={`${child.preset || child.id} pipeline`} />}
+        {waitingAtGate && <div className="chained-gate">
+          <CirclePause className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
+          <span className="chained-gate-text">
+            {child.gate_step && <>Waiting at <code>{child.gate_step}</code>{child.gate_message ? " — " : ""}</>}
+            {child.gate_message || (!child.gate_step ? "Waiting for approval" : "")}
+          </span>
+          <a className="chained-gate-link" href={jobHref(child.id)}>Review gate</a>
+        </div>}
+        {!waitingAtGate && child.summary && <p className={`chained-summary${childState === "failed" ? " chained-summary-failed" : ""}`}>{child.summary}</p>}
       </li>;
-    })}</ul>
+    })}</ol>
   </section>;
 }
 
@@ -453,7 +641,13 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const prompt = entries.find(entry => entry.kind === "request")?.body || "";
   const result = [...runs].reverse().find(run => run.report?.summary)?.report.summary || "";
   const failure = state === "failed" ? failureReason(entries) : "";
-  const attempts = runs.map((run, index) => ({ run, number: index + 1 })).reverse();
+  const grouped = groupExecutions(runs);
+  const executions = grouped
+    .map((group, idx) => ({
+      ...group,
+      nextExecutionStartedAt: grouped[idx + 1]?.runs[0]?.started_at || "",
+    }))
+    .reverse();
   const retryStep = resumableStep(state, runs[runs.length - 1], presetSteps);
   const elapsedMillis = typeof figures?.elapsed === "number" && figures.elapsed > 0 ? figures.elapsed / 1e6 : 0;
   const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
@@ -499,11 +693,27 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     </section>}
     <MergeGatePanel ticket={ticket} />
     {result && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><p className="prose"><Linked text={result} /></p></section>}
-    <TriggeredJobs children={children} />
     {prompt && <details className="panel prompt"><summary className="label">Prompt</summary><p className="prose">{prompt}</p></details>}
-    {attempts.length ? attempts.map(({ run, number }, index) => <Run key={run.id} run={run} number={number} presetSteps={index === 0 ? presetSteps : null} waitingFor={index === 0 ? waitingFor : []} waitingForLabels={index === 0 ? waitingForLabels : []} held={index === 0 && state === "needs_you"} />) : <>
+    {executions.length ? executions.map(({ runs: execRuns, number, nextExecutionStartedAt }, index) => (
+      <Fragment key={execRuns[0].id}>
+        <Run
+          runs={execRuns}
+          number={number}
+          presetSteps={index === 0 ? presetSteps : null}
+          waitingFor={index === 0 ? waitingFor : []}
+          waitingForLabels={index === 0 ? waitingForLabels : []}
+          held={index === 0 && state === "needs_you"}
+          ticket={ticket}
+          entries={entries}
+          isLatest={index === 0}
+          nextExecutionStartedAt={nextExecutionStartedAt}
+        />
+        {index === 0 && <ChainedPipelines children={children} parentTitle={ticket.title} />}
+      </Fragment>
+    )) : <>
       {presetSteps.length > 0 && <Pipeline nodes={pipeline(presetSteps, [], "")} onChoose={() => {}} />}
       <p className="page-note">Waiting for a runner.</p>
+      <ChainedPipelines children={children} parentTitle={ticket.title} />
     </>}
     <History entries={entries} />
   </div>;
