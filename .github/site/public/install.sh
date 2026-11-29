@@ -10,13 +10,15 @@
 #   MACHINIST_CHANNEL      stable (default) or nightly
 #   MACHINIST_VERSION      exact release tag, e.g. v0.5.0 (cannot combine with nightly)
 #   MACHINIST_INSTALL_DIR  target directory (default /usr/local/bin if writable, else ~/.local/bin)
+#   MACHINIST_REPOSITORY   GitHub repository owner/name (default owainlewis/machinist)
 #   MACHINIST_API_BASE     override GitHub API base URL (for testing/mirrors)
 #   MACHINIST_RELEASE_BASE override GitHub Releases download base URL
 
 set -eu
 
-API_BASE=${MACHINIST_API_BASE:-https://api.github.com/repos/owainlewis/machinist}
-RELEASE_BASE=${MACHINIST_RELEASE_BASE:-https://github.com/owainlewis/machinist/releases/download}
+REPOSITORY=${MACHINIST_REPOSITORY:-owainlewis/machinist}
+API_BASE=${MACHINIST_API_BASE:-https://api.github.com/repos/${REPOSITORY}}
+RELEASE_BASE=${MACHINIST_RELEASE_BASE:-https://github.com/${REPOSITORY}/releases/download}
 CHANNEL=${MACHINIST_CHANNEL:-}
 VERSION=${MACHINIST_VERSION:-}
 INSTALL_DIR=${MACHINIST_INSTALL_DIR:-}

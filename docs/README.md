@@ -8,8 +8,10 @@ Start with the [quick start](../README.md#quick-start).
 | --- | --- |
 | [Run API](run-api.md) | Start and follow jobs from any system |
 | [MCP](mcp.md) | Let a bot run and watch jobs over Model Context Protocol |
+| [GitHub Issues](github-issues.md) | Start a job by labeling a GitHub issue |
 | [Linear](linear.md) | Start a job by assigning a Linear issue to Machinist |
-| [Factory files](factory.md) | Write presets, configure merge gate and PR Steward, and add automations |
+| [Factory files](factory.md) | Write presets, configure gates, triggers, merge gate and PR Steward, and add automations |
+| [Preset recipes](presets.md) | Copy-paste presets for cross-model review, approval gates, deploys, inputs and observe mode |
 | [Merge policies](merge-policies.md) | Configure risk-based auto-merge and starter policies |
 
 ## Run it

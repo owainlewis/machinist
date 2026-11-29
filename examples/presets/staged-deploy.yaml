@@ -1,0 +1,45 @@
+# Staged deploy on dedicated runners: runs only on runners advertising the
+# `deploy` label so production credentials stay isolated from coding runners.
+# Checks out the exact merged commit ($MACHINIST_MERGE_SHA when started via
+# on_merge), deploys and smoke-tests staging, pauses at a human approval gate,
+# then promotes that pinned commit to production.
+#
+# Copy to factory/presets/staged-deploy.yaml, add your own deploy.sh and
+# smoke-test.sh scripts to factory/scripts/, and run `machinist reload`.
+description: Deploy a merged commit to staging, smoke-test it, and promote to production after human approval.
+runs_on: [deploy]
+timeout: 30m
+
+inputs:
+  environment:
+    description: Initial deployment environment before production promotion
+    default: staging
+
+steps:
+  - name: checkout
+    timeout: 5m
+    run: |
+      checkout.sh
+      git checkout --detach "${MACHINIST_MERGE_SHA:-origin/HEAD}"
+
+  - name: deploy-staging
+    timeout: 10m
+    run: deploy.sh "$MACHINIST_INPUT_ENVIRONMENT"
+
+  - name: smoke-staging
+    timeout: 5m
+    run: smoke-test.sh "$MACHINIST_INPUT_ENVIRONMENT" > "$MACHINIST_DIR/smoke.md"
+
+  - name: approve-production
+    gate:
+      message: Promote this release to production?
+      details: smoke.md
+      timeout: 24h
+
+  - name: deploy-production
+    timeout: 10m
+    run: deploy.sh production
+
+  - name: smoke-production
+    timeout: 5m
+    run: smoke-test.sh production

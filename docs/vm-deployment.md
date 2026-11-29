@@ -7,7 +7,7 @@ GitHub and Linear rather than taking webhooks.
 
 ## Set up with the script
 
-As root, on Ubuntu or Debian, with the release you want:
+As root, on Ubuntu or Debian, replacing `v0.5.0` with the published release tag you want:
 
 ```sh
 MACHINIST_VERSION=v0.5.0 bash scripts/setup-vm.sh
@@ -69,9 +69,9 @@ systemctl enable --now machinist-runner
 systemctl status machinist-control-plane machinist-runner
 ```
 
-Later edits to `config.yaml` (repositories, automations, Linear mapping, `github.auto_merge`,
-`github.steward_retries`) or files under `factory/` can be applied live without restarting the
-control plane or interrupting running jobs:
+Later edits to `config.yaml` (repositories, automations, GitHub Issues, Linear mapping,
+`github.auto_merge`, `github.steward_retries`) or files under `factory/` can be applied live
+without restarting the control plane or interrupting running jobs:
 
 ```sh
 su - machinist -c 'cd && machinist reload'
@@ -89,7 +89,7 @@ Neither needs a GitHub token when a GitHub App is set.
 
 | File | Holds |
 | --- | --- |
-| `/etc/machinist/control-plane.env` | `GH_TOKEN` for the bot, only without a GitHub App. `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET`, to [start jobs from Linear](linear.md#set-it-up) |
+| `/etc/machinist/control-plane.env` | `GH_TOKEN` for the bot (and [GitHub Issues](github-issues.md)), only without a GitHub App. `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET`, to [start jobs from Linear](linear.md#set-it-up) |
 | `/etc/machinist/runner.env` | The variables listed in `env` in `runner.yaml`, such as `ANTHROPIC_API_KEY`. `GH_TOKEN` only without a GitHub App |
 
 See [Credentials](credentials.md).
