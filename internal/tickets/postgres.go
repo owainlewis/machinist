@@ -333,6 +333,26 @@ var postgresMigrations = []postgresMigration{
 			`CREATE INDEX IF NOT EXISTS idx_tickets_parent ON tickets(parent_ticket_id) WHERE parent_ticket_id <> ''`,
 		},
 	},
+	{
+		version: 10,
+		statements: []string{
+			`CREATE TABLE IF NOT EXISTS pending_triggers (
+  id BIGSERIAL PRIMARY KEY,
+  source_key TEXT NOT NULL UNIQUE,
+  parent_ticket_id TEXT NOT NULL,
+  preset TEXT NOT NULL,
+  repo TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  vars TEXT NOT NULL DEFAULT '',
+  merge_sha TEXT NOT NULL DEFAULT '',
+  source_url TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  delivered_at TEXT)`,
+			`CREATE INDEX IF NOT EXISTS idx_pending_triggers_undelivered ON pending_triggers(id) WHERE delivered_at IS NULL`,
+			`CREATE INDEX IF NOT EXISTS idx_pending_triggers_parent ON pending_triggers(parent_ticket_id)`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

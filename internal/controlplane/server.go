@@ -36,6 +36,7 @@ const (
 	maxRequestBytes               = 1 << 20
 	httpShutdownTimeout           = 6 * time.Second
 	backgroundShutdownTimeout     = 2 * time.Second
+	webhookShutdownTimeout        = 2 * time.Second
 	httpReadHeaderTimeout         = 5 * time.Second
 	httpReadTimeout               = 30 * time.Second
 	httpWriteTimeout              = 120 * time.Second
@@ -78,6 +79,7 @@ type Server struct {
 	leaderCfg              leaderConfig
 	bgWorkers              func(context.Context)
 	retentionPruneInterval time.Duration
+	webhookShutdownTimeout time.Duration
 }
 
 type serverState struct {
@@ -212,7 +214,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		Post:    client.PostComment,
 		Notify:  notifier,
 		Trigger: func(ctx context.Context, req engine.TriggerRequest) (tickets.Ticket, bool, error) {
-			return intake.Trigger(ctx, sources.TriggerRequest{
+			tk, created, err := intake.Trigger(ctx, sources.TriggerRequest{
 				Key:            req.Key,
 				Preset:         req.Preset,
 				Repo:           req.Repo,
@@ -223,6 +225,10 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 				SourceURL:      req.SourceURL,
 				By:             req.By,
 			})
+			if errors.Is(err, sources.ErrInvalidRequest) {
+				return tk, created, fmt.Errorf("%w: %w", engine.ErrPermanentTrigger, err)
+			}
+			return tk, created, err
 		},
 		PublicURL:   machinistConfig.Server.PublicURL,
 		GitHubToken: tokens,
@@ -751,6 +757,17 @@ func (s *Server) Serve(ctx context.Context, onListening func(net.Addr)) error {
 	drainTimer := time.AfterFunc(drainBudget, cancelDrain)
 	defer drainTimer.Stop()
 	<-bgDone
+	if s.engine != nil {
+		webhookBudget := s.webhookShutdownTimeout
+		if webhookBudget <= 0 {
+			webhookBudget = webhookShutdownTimeout
+		}
+		webhookCtx, cancelWebhook := context.WithTimeout(context.Background(), webhookBudget)
+		if waitErr := s.engine.WaitNotifications(webhookCtx); waitErr != nil && s.log != nil {
+			fmt.Fprintf(s.log, "machinist: timed out waiting for in-flight webhook notifications: %v\n", waitErr)
+		}
+		cancelWebhook()
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}

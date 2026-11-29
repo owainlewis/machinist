@@ -485,11 +485,17 @@ func TestPostgresMigrationV8AddsCheckpointBaseSHAColumn(t *testing.T) {
 }
 
 func TestPostgresMigrationV9AddsParentAndMergeSHAColumns(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 9 {
-		t.Fatalf("latest postgres migration = v%d, want v9", last.version)
+	var v9 *postgresMigration
+	for i := range postgresMigrations {
+		if postgresMigrations[i].version == 9 {
+			v9 = &postgresMigrations[i]
+			break
+		}
 	}
-	joined := strings.Join(last.statements, "\n")
+	if v9 == nil {
+		t.Fatal("missing postgres migration v9")
+	}
+	joined := strings.Join(v9.statements, "\n")
 	for _, want := range []string{
 		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS parent_ticket_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS merge_sha TEXT NOT NULL DEFAULT ''`,
@@ -497,6 +503,25 @@ func TestPostgresMigrationV9AddsParentAndMergeSHAColumns(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v9 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV10AddsPendingTriggersTable(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 10 {
+		t.Fatalf("latest postgres migration = v%d, want v10", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`CREATE TABLE IF NOT EXISTS pending_triggers`,
+		`id BIGSERIAL PRIMARY KEY`,
+		`source_key TEXT NOT NULL UNIQUE`,
+		`CREATE INDEX IF NOT EXISTS idx_pending_triggers_undelivered ON pending_triggers(id) WHERE delivered_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_pending_triggers_parent ON pending_triggers(parent_ticket_id)`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v10 migration missing %q:\n%s", want, joined)
 		}
 	}
 }

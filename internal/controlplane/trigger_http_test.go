@@ -320,6 +320,67 @@ func TestReloadRejectsCombinedTriggerAndOnMergeCycle(t *testing.T) {
 	}
 }
 
+func TestMidRunReloadPreservesInFlightTriggerViaHTTP(t *testing.T) {
+	rf := newReloadFixture(t)
+	runnerToken := rf.newToken(t, "runner-1", tickets.RoleRunner)
+
+	// Install parent preset with a trigger step and child deploy preset.
+	presetsDir := filepath.Join(rf.factoryDir, "presets")
+	writeFile(t, filepath.Join(presetsDir, "deploy.yaml"), "description: Deploy.\ninputs:\n  env:\n    description: Target env\nsteps:\n  - name: deploy\n    run: echo deploy\n")
+	writeFile(t, filepath.Join(presetsDir, "default.yaml"), "description: Default with trigger.\nsteps:\n  - name: build\n    run: echo build\n  - name: start-deploy\n    trigger:\n      preset: deploy\n      vars:\n        env: staging\n")
+	if status, _, errMsg := rf.postReload(t, rf.token); status != http.StatusOK {
+		t.Fatalf("initial reload = %d %q", status, errMsg)
+	}
+
+	// Start parent job and assign run to runner.
+	resp, body := rf.call(t, http.MethodPost, "/machinist/run", rf.token, map[string]any{
+		"key":    "mid-run-http-trigger",
+		"preset": "default",
+		"vars":   map[string]string{"repo": "owner/alpha"},
+		"prompt": "Ship with mid-run reload",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("run = %d: %s", resp.StatusCode, body)
+	}
+	var parent job
+	if err := json.Unmarshal(body, &parent); err != nil {
+		t.Fatal(err)
+	}
+	if err := rf.server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	resp, body = rf.call(t, http.MethodPost, "/api/v1/runners/poll", runnerToken, protocol.PollRequest{Harnesses: []string{protocol.StepsHarness}})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("poll = %d: %s", resp.StatusCode, body)
+	}
+	var runReq runner.RunRequest
+	if err := json.Unmarshal(body, &runReq); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reload mid-run: remove the trigger step from default.yaml.
+	writeFile(t, filepath.Join(presetsDir, "default.yaml"), "description: Default without trigger.\nsteps:\n  - name: build\n    run: echo build-v2\n")
+	if status, _, errMsg := rf.postReload(t, rf.token); status != http.StatusOK {
+		t.Fatalf("mid-run reload = %d %q", status, errMsg)
+	}
+
+	// Complete the in-flight run with its pre-reload trigger step.
+	if resp, body := rf.call(t, http.MethodPost, "/api/v1/runs/"+runReq.RunID+"/complete", runnerToken, protocol.Completion{
+		State:  tickets.RunSucceeded,
+		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Built."},
+		Triggers: []protocol.TriggerRequest{
+			{Step: "start-deploy", Preset: "deploy", Vars: map[string]string{"env": "staging"}},
+		},
+	}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete = %d: %s", resp.StatusCode, body)
+	}
+
+	children, err := rf.store.ChildTickets(t.Context(), parent.ID)
+	if err != nil || len(children) != 1 || children[0].Agent != "deploy" || children[0].Vars["env"] != "staging" {
+		t.Fatalf("children after mid-run reload = %+v (err=%v), want 1 deploy child", children, err)
+	}
+}
+
 func TestOnMergeControlPlaneFakeGHCapturesMergeSHA(t *testing.T) {
 	fac := &factory.Factory{
 		Presets: map[string]factory.Preset{

@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"path/filepath"
 	"strings"
@@ -558,6 +559,144 @@ func TestOnMergeDoesNotFireWhenNotMergedOrCancelled(t *testing.T) {
 			if strings.HasPrefix(entry, "MACHINIST_MERGE_SHA=") {
 				t.Fatalf("unexpected MACHINIST_MERGE_SHA in env: %s", entry)
 			}
+		}
+	})
+}
+
+func TestOnMergeTransientFailureAndRestartRecovery(t *testing.T) {
+	t.Run("SetShipping auto-merge partial failure recovers without duplicates", func(t *testing.T) {
+		env := newOnMergeTestEnv(t)
+		ctx := t.Context()
+
+		parent, req := env.startParent(t, "onmerge-ship-retry", "multi", map[string]string{"region": "us-west-2"}, "Multi retry ship")
+		env.pr = &engine.PR{Number: 42}
+		if err := env.eng.Complete(ctx, req.RunID, protocol.Completion{
+			State:  tickets.RunSucceeded,
+			Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Opened PR #42."},
+			Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "headsha1"},
+		}); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+
+		// Fail the first target transiently while allowing targets 1 and 2 to succeed.
+		baseTrigger := env.eng.Trigger
+		var failedOnce bool
+		env.eng.Trigger = func(ctx context.Context, req engine.TriggerRequest) (tickets.Ticket, bool, error) {
+			if !failedOnce && strings.Contains(req.Key, ":0:") {
+				failedOnce = true
+				return tickets.Ticket{}, false, errors.New("transient store failure")
+			}
+			return baseTrigger(ctx, req)
+		}
+
+		if err := env.eng.CheckPRs(ctx); err != nil {
+			t.Fatalf("CheckPRs auto-merge: %v", err)
+		}
+
+		// Targets 1 and 2 were created immediately; target 0 is still pending.
+		children, err := env.store.ChildTickets(ctx, parent.ID)
+		if err != nil || len(children) != 2 {
+			t.Fatalf("children after partial failure = %d (err=%v), want 2", len(children), err)
+		}
+
+		// Leader Tick retries pending triggers and creates target 0 without duplicating 1 or 2.
+		if err := env.eng.Tick(ctx); err != nil {
+			t.Fatalf("Tick recovery: %v", err)
+		}
+		children, err = env.store.ChildTickets(ctx, parent.ID)
+		if err != nil || len(children) != 3 {
+			t.Fatalf("children after Tick recovery = %d (err=%v), want 3", len(children), err)
+		}
+		for _, child := range children {
+			if child.MergeSHA != env.pull.mergeSHA {
+				t.Fatalf("child %s MergeSHA = %q, want %q", child.ID, child.MergeSHA, env.pull.mergeSHA)
+			}
+		}
+
+		// Another Tick must not re-fire anything.
+		if err := env.eng.Tick(ctx); err != nil {
+			t.Fatalf("second Tick: %v", err)
+		}
+		children, err = env.store.ChildTickets(ctx, parent.ID)
+		if err != nil || len(children) != 3 {
+			t.Fatalf("children after second Tick = %d (err=%v), want 3", len(children), err)
+		}
+	})
+
+	t.Run("SetPRState human merge recovers across restart", func(t *testing.T) {
+		env := newOnMergeTestEnv(t)
+		ctx := t.Context()
+
+		parent, req := env.startParent(t, "onmerge-prstate-retry", "feature", map[string]string{"region": "eu-central-1"}, "Human merge retry")
+		env.pr = &engine.PR{Number: 42}
+		if err := env.eng.Complete(ctx, req.RunID, protocol.Completion{
+			State:  tickets.RunSucceeded,
+			Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Opened PR #42."},
+		}); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+
+		baseTrigger := env.eng.Trigger
+		env.eng.Trigger = func(context.Context, engine.TriggerRequest) (tickets.Ticket, bool, error) {
+			return tickets.Ticket{}, false, context.Canceled
+		}
+
+		const sha = "humanretry111111111111111111111111111111"
+		env.pr = &engine.PR{Number: 42, Merged: true, MergeSHA: sha, ChangedAt: time.Now().UTC()}
+		if err := env.eng.CheckPRs(ctx); err != nil {
+			t.Fatalf("CheckPRs merged: %v", err)
+		}
+		if children, err := env.store.ChildTickets(ctx, parent.ID); err != nil || len(children) != 0 {
+			t.Fatalf("children after cancelled Trigger = %+v (err=%v), want 0", children, err)
+		}
+
+		// Restarted engine recovers via Tick.
+		restarted := engine.New(engine.Options{
+			Store:      env.store,
+			Factory:    env.eng.Factory,
+			RunTimeout: 30 * time.Minute,
+			Handle:     "machinist-bot",
+			PublicURL:  "https://machinist.example.com",
+			Trigger:    baseTrigger,
+		})
+		if err := restarted.Tick(ctx); err != nil {
+			t.Fatalf("restarted Tick: %v", err)
+		}
+		children, err := env.store.ChildTickets(ctx, parent.ID)
+		if err != nil || len(children) != 1 || children[0].MergeSHA != sha {
+			t.Fatalf("children after restart = %+v (err=%v), want 1 with SHA %s", children, err, sha)
+		}
+	})
+
+	t.Run("CompleteRun already merged recovers via Tick", func(t *testing.T) {
+		env := newOnMergeTestEnv(t)
+		ctx := t.Context()
+
+		parent, req := env.startParent(t, "onmerge-complete-retry", "feature", nil, "Complete merged retry")
+		baseTrigger := env.eng.Trigger
+		env.eng.Trigger = func(context.Context, engine.TriggerRequest) (tickets.Ticket, bool, error) {
+			return tickets.Ticket{}, false, errors.New("db hiccup")
+		}
+
+		const sha = "completeretry222222222222222222222222222"
+		env.pr = &engine.PR{Number: 42, Merged: true, MergeSHA: sha, ChangedAt: time.Now().UTC()}
+		if err := env.eng.Complete(ctx, req.RunID, protocol.Completion{
+			State:  tickets.RunSucceeded,
+			Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Merged #42."},
+		}); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		if children, err := env.store.ChildTickets(ctx, parent.ID); err != nil || len(children) != 0 {
+			t.Fatalf("children after failed delivery = %+v (err=%v), want 0", children, err)
+		}
+
+		env.eng.Trigger = baseTrigger
+		if err := env.eng.Tick(ctx); err != nil {
+			t.Fatalf("Tick recovery: %v", err)
+		}
+		children, err := env.store.ChildTickets(ctx, parent.ID)
+		if err != nil || len(children) != 1 || children[0].MergeSHA != sha {
+			t.Fatalf("children after Tick = %+v (err=%v), want 1 with SHA %s", children, err, sha)
 		}
 	})
 }

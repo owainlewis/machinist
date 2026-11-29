@@ -659,3 +659,39 @@ func TestWebhookNotifiesOnWaitingGateWithoutDetails(t *testing.T) {
 		}
 	})
 }
+
+func TestWebhookNotifierWaitContextBoundsWait(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(func() {
+		unblock()
+		slow.Close()
+	})
+
+	notifier := NewWebhookNotifier(slow.URL, "", io.Discard)
+	notifier.Notify(tickets.Ticket{ID: "t_wait_ctx", State: tickets.StateFailed, Repo: "owner/repo", Title: "Slow"})
+	<-started
+
+	shortCtx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if err := notifier.WaitContext(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitContext with short timeout = %v, want DeadlineExceeded", err)
+	}
+
+	unblock()
+	fullCtx, cancelFull := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelFull()
+	if err := notifier.WaitContext(fullCtx); err != nil {
+		t.Fatalf("WaitContext after unblock = %v, want nil", err)
+	}
+}
