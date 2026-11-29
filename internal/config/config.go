@@ -37,6 +37,14 @@ const (
 	MaxStewardRetries = 5
 	// MaxTrustedProxyHops caps server.trusted_proxy_hops.
 	MaxTrustedProxyHops = 10
+	// DefaultRetentionDays is how long finished run events, patches, and
+	// progress rows are kept for inactive tickets when server.retention_days is omitted.
+	DefaultRetentionDays = 30
+	// DefaultCheckpointRetentionDays is how long terminal/non-waiting run
+	// checkpoints are kept when server.checkpoint_retention_days is omitted.
+	DefaultCheckpointRetentionDays = 7
+	// MaxRetentionDays caps server.retention_days and server.checkpoint_retention_days.
+	MaxRetentionDays = 3650
 
 	// DatabaseURLEnv overrides server.database with a PostgreSQL connection URL
 	// (or SQLite file path) from the environment.
@@ -97,21 +105,53 @@ func RedactDatabaseURL(dsn string) string {
 }
 
 type Server struct {
-	Listen           string `yaml:"listen"`
-	PublicURL        string `yaml:"public_url"`
-	TrustedProxyHops int    `yaml:"trusted_proxy_hops"`
-	Database         string `yaml:"database"`
-	Factory          string `yaml:"factory"`
-	DefaultPreset    string `yaml:"default_preset"`
-	RunTimeout       string `yaml:"run_timeout"`
-	TLSCert          string `yaml:"tls_cert"`
-	TLSKey           string `yaml:"tls_key"`
-	runTimeout       time.Duration
-	configDir        string
+	Listen                  string `yaml:"listen"`
+	PublicURL               string `yaml:"public_url"`
+	TrustedProxyHops        int    `yaml:"trusted_proxy_hops"`
+	Database                string `yaml:"database"`
+	Factory                 string `yaml:"factory"`
+	DefaultPreset           string `yaml:"default_preset"`
+	RunTimeout              string `yaml:"run_timeout"`
+	RetentionDays           *int   `yaml:"retention_days"`
+	CheckpointRetentionDays *int   `yaml:"checkpoint_retention_days"`
+	TLSCert                 string `yaml:"tls_cert"`
+	TLSKey                  string `yaml:"tls_key"`
+	runTimeout              time.Duration
+	configDir               string
 }
 
 // RunDeadline is the longest one run may last.
 func (s Server) RunDeadline() time.Duration { return s.runTimeout }
+
+// EffectiveRetentionDays returns the configured retention period in days for
+// finished run events, patches, and progress rows, or DefaultRetentionDays when omitted.
+func (s Server) EffectiveRetentionDays() int {
+	if s.RetentionDays == nil {
+		return DefaultRetentionDays
+	}
+	return *s.RetentionDays
+}
+
+// BlobRetention returns the retention duration for finished run events,
+// patches, and progress rows.
+func (s Server) BlobRetention() time.Duration {
+	return time.Duration(s.EffectiveRetentionDays()) * 24 * time.Hour
+}
+
+// EffectiveCheckpointRetentionDays returns the configured retention period in
+// days for terminal/non-waiting run checkpoints, or DefaultCheckpointRetentionDays when omitted.
+func (s Server) EffectiveCheckpointRetentionDays() int {
+	if s.CheckpointRetentionDays == nil {
+		return DefaultCheckpointRetentionDays
+	}
+	return *s.CheckpointRetentionDays
+}
+
+// CheckpointRetention returns the retention duration for terminal/non-waiting
+// run checkpoints.
+func (s Server) CheckpointRetention() time.Duration {
+	return time.Duration(s.EffectiveCheckpointRetentionDays()) * 24 * time.Hour
+}
 
 type GitHub struct {
 	Handle       string   `yaml:"handle"`
@@ -494,6 +534,16 @@ func applyServerDefaults(server Server, getenv func(string) string) (Server, err
 			return Server{}, errors.New("run_timeout must be positive")
 		}
 		server.runTimeout = timeout
+	}
+	if server.RetentionDays != nil {
+		if *server.RetentionDays < 1 || *server.RetentionDays > MaxRetentionDays {
+			return Server{}, fmt.Errorf("server.retention_days must be between 1 and %d", MaxRetentionDays)
+		}
+	}
+	if server.CheckpointRetentionDays != nil {
+		if *server.CheckpointRetentionDays < 1 || *server.CheckpointRetentionDays > MaxRetentionDays {
+			return Server{}, fmt.Errorf("server.checkpoint_retention_days must be between 1 and %d", MaxRetentionDays)
+		}
 	}
 	if (server.TLSCert == "") != (server.TLSKey == "") {
 		return Server{}, errors.New("tls_cert and tls_key must be set together")

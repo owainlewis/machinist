@@ -80,7 +80,7 @@ func (s *Server) runBackgroundWorkers(ctx context.Context) {
 		return
 	}
 	var wg sync.WaitGroup
-	wg.Add(5)
+	wg.Add(6)
 	go func() {
 		defer wg.Done()
 		s.engine.Run(ctx)
@@ -101,10 +101,14 @@ func (s *Server) runBackgroundWorkers(ctx context.Context) {
 		defer wg.Done()
 		s.runAuthPrune(ctx)
 	}()
+	go func() {
+		defer wg.Done()
+		s.runRetentionPrune(ctx)
+	}()
 	wg.Wait()
 }
 
-// runLeaderSupervisorWithDrain coordinates the four periodic background worker
+// runLeaderSupervisorWithDrain coordinates the periodic background worker
 // groups behind a database-backed leader lease so overlapping control-plane
 // revisions never run duplicate background loops.
 func (s *Server) runLeaderSupervisorWithDrain(ctx context.Context, drainCtx context.Context) {

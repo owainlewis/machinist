@@ -33,13 +33,14 @@ import (
 var webAssets embed.FS
 
 const (
-	maxRequestBytes           = 1 << 20
-	httpShutdownTimeout       = 6 * time.Second
-	backgroundShutdownTimeout = 2 * time.Second
-	httpReadHeaderTimeout     = 5 * time.Second
-	httpReadTimeout           = 30 * time.Second
-	httpWriteTimeout          = 120 * time.Second
-	httpIdleTimeout           = 60 * time.Second
+	maxRequestBytes               = 1 << 20
+	httpShutdownTimeout           = 6 * time.Second
+	backgroundShutdownTimeout     = 2 * time.Second
+	httpReadHeaderTimeout         = 5 * time.Second
+	httpReadTimeout               = 30 * time.Second
+	httpWriteTimeout              = 120 * time.Second
+	httpIdleTimeout               = 60 * time.Second
+	defaultRetentionPruneInterval = time.Hour
 )
 
 // Server is the one control plane of a deployment. It never starts an agent.
@@ -64,18 +65,19 @@ type Server struct {
 	presets             []presetView
 	factory             *factory.Factory
 	// app is the GitHub App, or nil when there is none.
-	app             githubApp
-	appKeyHash      [32]byte
-	csrf            *http.CrossOriginProtection
-	authLimiter     *ipRateLimiter
-	auditLog        *auditLogger
-	githubOAuthBase string
-	githubAPIBase   string
-	oauthHTTPClient *http.Client
-	githubCache     githubLookupCache
-	githubSem       chan struct{}
-	leaderCfg       leaderConfig
-	bgWorkers       func(context.Context)
+	app                    githubApp
+	appKeyHash             [32]byte
+	csrf                   *http.CrossOriginProtection
+	authLimiter            *ipRateLimiter
+	auditLog               *auditLogger
+	githubOAuthBase        string
+	githubAPIBase          string
+	oauthHTTPClient        *http.Client
+	githubCache            githubLookupCache
+	githubSem              chan struct{}
+	leaderCfg              leaderConfig
+	bgWorkers              func(context.Context)
+	retentionPruneInterval time.Duration
 }
 
 type serverState struct {
@@ -768,6 +770,48 @@ func (s *Server) runAuthPrune(ctx context.Context) {
 			return
 		case <-ticker.C:
 			_ = s.store.PruneExpiredAuth(ctx)
+		}
+	}
+}
+
+func (s *Server) pruneRunBlobsOnce(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	serverCfg := s.state().config.Server
+	res, err := s.store.PruneRunBlobs(ctx, tickets.RetentionPolicy{
+		BlobTTL:       serverCfg.BlobRetention(),
+		CheckpointTTL: serverCfg.CheckpointRetention(),
+	})
+	if err != nil {
+		if ctx.Err() == nil && s.log != nil {
+			fmt.Fprintf(s.log, "machinist: retention prune failed: %v\n", err)
+		}
+		return
+	}
+	if res.Total() > 0 && s.log != nil {
+		fmt.Fprintf(s.log, "machinist: pruned expired run blobs (events=%d patches=%d progress=%d checkpoints=%d)\n",
+			res.ActivityEvents, res.Patches, res.Progress, res.Checkpoints)
+	}
+}
+
+func (s *Server) runRetentionPrune(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	interval := s.retentionPruneInterval
+	if interval <= 0 {
+		interval = defaultRetentionPruneInterval
+	}
+	s.pruneRunBlobsOnce(ctx)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.pruneRunBlobsOnce(ctx)
 		}
 	}
 }

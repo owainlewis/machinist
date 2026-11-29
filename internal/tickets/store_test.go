@@ -1392,7 +1392,7 @@ func TestTokenScopesAndRevocation(t *testing.T) {
 func TestDeleteTicketRemovesAllRelatedRows(t *testing.T) {
 	ctx := t.Context()
 
-	populate := func(t *testing.T, store *Store, key, finalState string) (Ticket, string) {
+	populate := func(t *testing.T, store *Store, key, finalState string) (Ticket, string, string) {
 		t.Helper()
 		ticket := createTicket(t, store, key)
 		claim := claimRun(t, store, ticket)
@@ -1422,18 +1422,36 @@ func TestDeleteTicketRemovesAllRelatedRows(t *testing.T) {
 		if _, err := store.Rerun(ctx, ticket.ID, "alice"); err != nil {
 			t.Fatalf("Rerun: %v", err)
 		}
+		checkpointRunID := claim.Run.ID
 		if finalState == StateCancelled {
 			if _, err := store.Cancel(ctx, ticket.ID, "alice"); err != nil {
 				t.Fatalf("Cancel: %v", err)
 			}
 		} else {
 			claim2 := claimRun(t, store, ticket)
-			completeRun(t, store, claim2.Run.ID, finalState)
+			if finalState == StateFailed {
+				checkpointRunID = claim2.Run.ID
+				if _, _, err := store.CompleteRun(ctx, RunCompletion{
+					RunID:      claim2.Run.ID,
+					Status:     RunFailed,
+					FailedStep: "work",
+					Checkpoint: &protocol.Checkpoint{
+						FailedStep: "work",
+						HeadSHA:    "def456",
+						BaseRef:    "main",
+						Patch:      []byte("patch2"),
+					},
+				}, completeTo(StateFailed)); err != nil {
+					t.Fatalf("CompleteRun(failed): %v", err)
+				}
+			} else {
+				completeRun(t, store, claim2.Run.ID, finalState)
+			}
 		}
 		if err := store.MarkReported(ctx, ticket.ID, ReportStarted); err != nil {
 			t.Fatalf("MarkReported: %v", err)
 		}
-		return ticket, claim.Run.ID
+		return ticket, claim.Run.ID, checkpointRunID
 	}
 
 	count := func(t *testing.T, store *Store, query string, arg any) int {
@@ -1448,8 +1466,8 @@ func TestDeleteTicketRemovesAllRelatedRows(t *testing.T) {
 	for _, state := range []string{StateDone, StateFailed, StateCancelled, StatePRReady} {
 		t.Run(state, func(t *testing.T) {
 			store := openStore(t)
-			victim, victimRunID := populate(t, store, "victim:"+state, state)
-			survivor, survivorRunID := populate(t, store, "survivor:"+state, StateDone)
+			victim, victimRunID, victimCheckpointRunID := populate(t, store, "victim:"+state, state)
+			survivor, survivorRunID, survivorCheckpointRunID := populate(t, store, "survivor:"+state, StateFailed)
 
 			if err := store.DeleteTicket(ctx, victim.ID); err != nil {
 				t.Fatalf("DeleteTicket(%s): %v", state, err)
@@ -1468,7 +1486,7 @@ func TestDeleteTicketRemovesAllRelatedRows(t *testing.T) {
 				{"run_progress", `SELECT COUNT(*) FROM run_progress WHERE run=?`, victimRunID},
 				{"run_stages", `SELECT COUNT(*) FROM run_stages WHERE run=?`, victimRunID},
 				{"run_patches", `SELECT COUNT(*) FROM run_patches WHERE run=?`, victimRunID},
-				{"run_checkpoints", `SELECT COUNT(*) FROM run_checkpoints WHERE run=?`, victimRunID},
+				{"run_checkpoints", `SELECT COUNT(*) FROM run_checkpoints WHERE run=?`, victimCheckpointRunID},
 				{"ticket_entries", `SELECT COUNT(*) FROM ticket_entries WHERE ticket_id=?`, victim.ID},
 				{"tracker_reports", `SELECT COUNT(*) FROM tracker_reports WHERE ticket_id=?`, victim.ID},
 				{"human_touches", `SELECT COUNT(*) FROM human_touches WHERE ticket_id=?`, victim.ID},
@@ -1491,7 +1509,7 @@ func TestDeleteTicketRemovesAllRelatedRows(t *testing.T) {
 				{"run_progress", `SELECT COUNT(*) FROM run_progress WHERE run=?`, survivorRunID},
 				{"run_stages", `SELECT COUNT(*) FROM run_stages WHERE run=?`, survivorRunID},
 				{"run_patches", `SELECT COUNT(*) FROM run_patches WHERE run=?`, survivorRunID},
-				{"run_checkpoints", `SELECT COUNT(*) FROM run_checkpoints WHERE run=?`, survivorRunID},
+				{"run_checkpoints", `SELECT COUNT(*) FROM run_checkpoints WHERE run=?`, survivorCheckpointRunID},
 				{"ticket_entries", `SELECT COUNT(*) FROM ticket_entries WHERE ticket_id=?`, survivor.ID},
 				{"tracker_reports", `SELECT COUNT(*) FROM tracker_reports WHERE ticket_id=?`, survivor.ID},
 				{"human_touches", `SELECT COUNT(*) FROM human_touches WHERE ticket_id=?`, survivor.ID},
