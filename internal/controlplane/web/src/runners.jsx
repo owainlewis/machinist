@@ -1,5 +1,5 @@
-import React, { useCallback, useState } from "react";
-import { LoaderCircle, Trash2 } from "lucide-react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Check, Copy, KeyRound, LoaderCircle, Server, Trash2 } from "lucide-react";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
 import { harnessLabel, harnessList, labelList } from "./agents.js";
@@ -9,10 +9,23 @@ import { formatDuration } from "./jobs.js";
 import { jobHref } from "./routes.js";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
+import { copyText } from "@/lib/clipboard";
 
 // A runner sends a heartbeat every 30 seconds while it is running work.
 const onlineWindowMillis = 90_000;
 const kinds = { local: "Local", kubernetes: "Kubernetes", docker: "Docker" };
+
+export function runnerConfigSnippet(origin) {
+  const controlPlane = origin && origin !== "null" ? origin : "http://localhost:7331";
+  return [
+    `control_plane: ${controlPlane}`,
+    "token_file: .machinist/runner.token",
+    "slots: 2",
+    "env: [ANTHROPIC_API_KEY]",
+  ].join("\n");
+}
+
+export const runnerStartCommand = "machinist runner start";
 
 export function runnerKindLabel(kind) {
   if (!kind) return "";
@@ -192,6 +205,65 @@ function RunnersSkeleton() {
   </div>;
 }
 
+function CopySnippet({ label, code, copyLabel }) {
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState("");
+  const timerRef = useRef(null);
+  useEffect(() => () => { window.clearTimeout(timerRef.current); }, []);
+
+  async function handleCopy() {
+    setCopyError("");
+    try {
+      await copyText(code);
+      setCopied(true);
+      window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+      setCopyError("Could not copy automatically. Select the text and copy it.");
+    }
+  }
+
+  return <div className="empty-panel-snippet">
+    <div className="empty-panel-snippet-head">
+      <span className="inspector-file-label">{label}</span>
+      <Button type="button" variant="outline" size="sm" onClick={handleCopy} aria-label={copied ? `${copyLabel} copied` : copyLabel}>
+        {copied ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
+        {copied ? "Copied" : "Copy"}
+      </Button>
+    </div>
+    <pre className="inspector-code">{code}</pre>
+    {copyError && <p className="form-error" role="alert">{copyError}</p>}
+  </div>;
+}
+
+function RunnersEmpty({ isAdmin }) {
+  const origin = typeof window !== "undefined" ? window.location?.origin : "";
+  return <section className="panel empty-panel runners-empty" aria-labelledby="runners-empty-title">
+    <div className="empty-panel-head">
+      <Server className="size-5" aria-hidden="true" />
+      <h2 id="runners-empty-title" className="chart-title">No runners connected</h2>
+    </div>
+    <p className="page-note">
+      {isAdmin
+        ? <>Runners poll this control plane and execute job steps. Create a runner token on <a href="#/settings/tokens">Tokens</a> (or run <code>machinist token create &lt;name&gt; --runner</code>), save it to <code>.machinist/runner.token</code>, then start a runner.</>
+        : <>Runners poll this control plane and execute job steps. Ask an admin to create a runner token and connect a runner before jobs can start.</>}
+    </p>
+    {isAdmin && <div className="empty-panel-actions">
+      <Button asChild>
+        <a href="#/settings/tokens">
+          <KeyRound className="size-4" aria-hidden="true" />
+          Create runner token
+        </a>
+      </Button>
+    </div>}
+    <div className="empty-panel-snippets">
+      <CopySnippet label={<>Minimal <code>runner.yaml</code></>} code={runnerConfigSnippet(origin)} copyLabel="Copy runner.yaml" />
+      <CopySnippet label="Start the runner" code={runnerStartCommand} copyLabel="Copy start command" />
+    </div>
+  </section>;
+}
+
 export function RunnersPage({ runners = [], queue, loaded, error, role = "admin", onChange, onSignedOut }) {
   const [retrying, setRetrying] = useState(false);
   const retry = useCallback(async () => {
@@ -228,7 +300,7 @@ export function RunnersPage({ runners = [], queue, loaded, error, role = "admin"
     </header>
     {error && <ErrorBanner message={error} onRetry={onChange ? retry : undefined} retrying={retrying} />}
     {loading && <RunnersSkeleton />}
-    {loaded && !runners.length && <p className="empty">No runner has connected yet. Run <code>machinist runner start</code> on a machine or cluster.</p>}
+    {loaded && !runners.length && <RunnersEmpty isAdmin={canRemove} />}
     {stalled(runners, queue) && <p className="page-warning" role="status">No runner is online, so waiting runs cannot start.</p>}
     {waits.length > 0 && <div className="page-warning" role="status">
       <p>{waits.join(". ")}. No online runner has {totalMissing === 1 ? "it" : "them"}.</p>

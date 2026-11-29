@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { ChartColumn, Plus, RefreshCw, RotateCcw } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
 import { harnessLabel } from "./agents.js";
@@ -7,7 +8,7 @@ import { api, SignedOutError } from "./api.js";
 import { HarnessMark } from "./harness-mark.jsx";
 import { Source } from "./source-mark.jsx";
 import {
-  autoMergeRate, availableRepos, dailyTouchTrend, dayLabel, doneRate, formatCostPerPR, formatCount,
+  autoMergeRate, availableRepos, dailyTouchTrend, dashboardEmptyState, dayLabel, doneRate, formatCostPerPR, formatCount,
   formatMedianCost, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
   handsFreeMerges, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, monthSpendOf,
   niceMax, outcomes, plural, ranges, runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays,
@@ -265,7 +266,7 @@ function OverviewTab({ current }) {
       <StatTile label="Hands-free merges" value={formatPercent(handsFree.rate)}
         detail={handsFree.merged ? `${formatCount(handsFree.auto)} of ${plural(handsFree.merged, "merged PR")} without human review` : "No merged PRs"} />
       <StatTile label="PR Steward saves" value={formatCount(current.steward?.rescued || 0)}
-        detail={stewardDetail(current.steward)} />
+        detail={stewardDetail(current.steward, current.prs || {})} />
       <StatTile label="Merge rate" value={formatPercent(current.prs?.merge_rate)}
         detail={current.prs?.opened ? `${formatCount(current.prs?.merged)} of ${formatCount(current.prs?.opened)} opened PRs` : "No opened PRs"} />
       <StatTile label="Jobs" value={formatCount(current.jobs.total)}
@@ -548,7 +549,46 @@ function DashboardSkeleton({ tab }) {
   </div>;
 }
 
-export function DashboardPage({ onSignedOut }) {
+function DashboardEmpty({ kind, repo, days, canRun, onReset }) {
+  const isFiltered = kind === "filtered";
+  const canReset = isFiltered && (Boolean(repo) || days < ranges[ranges.length - 1]);
+  const title = isFiltered
+    ? (repo ? "No jobs match these filters" : `No jobs in the last ${days} days`)
+    : "No jobs yet";
+  const description = isFiltered
+    ? (repo
+      ? <>No jobs ran for <code>{repo}</code> in the last {days} days.</>
+      : <>No jobs ran in the last {days} days. Older jobs are still available in <a href="#/jobs">Jobs</a>.</>)
+    : (canRun
+      ? "Start your first job to track merged pull requests, cycle time, model performance, and spend here."
+      : "Metrics for merged pull requests, cycle time, model performance, and spend will appear here once jobs run.");
+
+  return <section className="panel empty-panel dashboard-empty" aria-labelledby="dashboard-empty-title">
+    <div className="empty-panel-head">
+      <ChartColumn className="size-5" aria-hidden="true" />
+      <h2 id="dashboard-empty-title" className="chart-title">{title}</h2>
+    </div>
+    <p className="page-note">{description}</p>
+    <div className="empty-panel-actions">
+      {canReset && <Button type="button" variant="outline" onClick={onReset}>
+        <RotateCcw className="size-4" aria-hidden="true" />
+        Reset filters
+      </Button>}
+      {canRun && !canReset && <Button asChild>
+        <a href="#/new">
+          <Plus className="size-4" aria-hidden="true" />
+          New job
+        </a>
+      </Button>}
+      {!canReset && <Button asChild variant="outline">
+        <a href="#/jobs">View jobs</a>
+      </Button>}
+    </div>
+  </section>;
+}
+
+export function DashboardPage({ role = "admin", onSignedOut }) {
+  const canRun = role !== "viewer";
   const [days, setDays] = useState(14);
   const [repo, setRepo] = useState("");
   const [tab, setTab] = useState("overview");
@@ -600,9 +640,15 @@ export function DashboardPage({ onSignedOut }) {
     }
   }, []);
 
+  const resetFilters = useCallback(() => {
+    setRepo("");
+    setDays(ranges[ranges.length - 1]);
+  }, []);
+
   const loading = !stats && !error;
   const repos = availableRepos(stats, repo);
   const showRefreshing = Boolean(stats && refreshing);
+  const emptyState = dashboardEmptyState(stats, { repo });
 
   return <div className="page dashboard-page">
     <header className="page-head">
@@ -617,21 +663,28 @@ export function DashboardPage({ onSignedOut }) {
             {repos.map(name => <option key={name} value={name}>{name}</option>)}
           </Select>
           : loading && <span className="skeleton skeleton-repo-filter" aria-hidden="true" />}
-        <div className="range" role="group" aria-label="Time range">
+        {emptyState !== "workspace" && <div className="range" role="group" aria-label="Time range">
           {ranges.map(range => <button key={range} type="button" aria-pressed={range === days} onClick={() => setDays(range)}>{range} days</button>)}
-        </div>
+        </div>}
       </div>
     </header>
-    <div className="dashboard-tabs" role="tablist" aria-label="Dashboard sections">
+    {emptyState !== "workspace" && <div className="dashboard-tabs" role="tablist" aria-label="Dashboard sections">
       {tabs.map(([key, label]) => <button key={key} type="button" role="tab" id={`tab-${key}`} aria-selected={tab === key} aria-controls={`panel-${key}`}
         className={tab === key ? "dashboard-tab dashboard-tab-active" : "dashboard-tab"} onClick={() => setTab(key)}>{label}</button>)}
-    </div>
+    </div>}
     {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
     {loading && <DashboardSkeleton tab={tab} />}
-    {stats && <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="dashboard-panel page-updating" data-refreshing={showRefreshing || undefined}>
-      {tab === "overview" && <OverviewTab current={stats} />}
-      {tab === "models" && <ModelsTab current={stats} />}
-      {tab === "spending" && <SpendingTab current={stats} />}
+    {stats && emptyState === "workspace" && <div className="dashboard-panel page-updating" data-refreshing={showRefreshing || undefined}>
+      <DashboardEmpty kind="workspace" repo={repo} days={days} canRun={canRun} onReset={resetFilters} />
+    </div>}
+    {stats && emptyState !== "workspace" && <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="dashboard-panel page-updating" data-refreshing={showRefreshing || undefined}>
+      {emptyState === "filtered"
+        ? <DashboardEmpty kind="filtered" repo={repo} days={days} canRun={canRun} onReset={resetFilters} />
+        : <>
+          {tab === "overview" && <OverviewTab current={stats} />}
+          {tab === "models" && <ModelsTab current={stats} />}
+          {tab === "spending" && <SpendingTab current={stats} />}
+        </>}
     </div>}
   </div>;
 }

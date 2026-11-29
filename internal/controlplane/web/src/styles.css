@@ -418,6 +418,7 @@ a.source:hover span { text-decoration: underline; }
 .new-job-prompt { min-height: 160px; resize: vertical; font-size: 14px; line-height: 1.6; }
 .field-hint { margin-top: 6px; color: var(--faint); font-size: 13px; }
 .field-hint strong { color: var(--muted-foreground); font-weight: 500; }
+.field-hint code { border-radius: 5px; background: var(--muted); padding: 1px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--foreground); }
 .new-job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .new-job-actions .field-hint { margin: 0; }
 .preset-about { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted-foreground); }
@@ -569,6 +570,7 @@ a.source:hover span { text-decoration: underline; }
 .sign-in-invite { margin: 0 0 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--muted); font-size: 13px; line-height: 1.45; }
 .sign-in-divider { display: flex; align-items: center; gap: 10px; margin: 18px 0 14px; color: var(--faint); font-size: 12px; }
 .sign-in-divider::before, .sign-in-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.sign-in-hint { margin: 8px 0 0; font-size: 12.5px; line-height: 1.5; }
 
 @keyframes run-spin { to { transform: rotate(360deg); } }
 @keyframes run-sweep { from { background-position: -100% 0; } to { background-position: 200% 0; } }
@@ -744,6 +746,9 @@ a.source:hover span { text-decoration: underline; }
 .agent-inspector { border: 0; border-top: 1px solid var(--border); border-radius: 0; }
 
 /* Setup: the checklist, then the projects. */
+.setup-ready { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 16px; border-color: color-mix(in srgb, var(--success) 40%, var(--border)); background: color-mix(in srgb, var(--success-soft) 45%, var(--surface)); }
+.setup-ready-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.setup-ready-copy strong { font-weight: 600; color: var(--foreground); }
 .setup-check { display: grid; grid-template-columns: 96px 1fr auto; align-items: start; gap: 12px; padding: 14px 16px; }
 .setup-check .pill { justify-content: center; }
 .setup-check strong, .project-row strong { font-weight: 600; }
@@ -838,10 +843,14 @@ a.source:hover span { text-decoration: underline; }
 .field-optional { color: var(--faint); font-weight: 400; }
 .automations-empty-actions { display: flex; align-items: center; gap: 8px; }
 
-.automations-empty { display: flex; flex-direction: column; gap: 12px; padding: 20px; }
-.automations-empty-head { display: flex; align-items: center; gap: 8px; color: var(--foreground); }
-.automations-empty-head svg { color: var(--muted-foreground); }
-.automations-empty code { border-radius: 5px; background: var(--muted); padding: 1px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+.automations-empty, .empty-panel { display: flex; flex-direction: column; gap: 12px; padding: 20px; }
+.automations-empty-head, .empty-panel-head { display: flex; align-items: center; gap: 8px; color: var(--foreground); }
+.automations-empty-head svg, .empty-panel-head svg { color: var(--muted-foreground); }
+.automations-empty code, .empty-panel code { border-radius: 5px; background: var(--muted); padding: 1px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+.empty-panel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.empty-panel-snippets { display: flex; flex-direction: column; gap: 12px; max-width: 560px; }
+.empty-panel-snippet { display: flex; flex-direction: column; gap: 6px; }
+.empty-panel-snippet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .automations-example-block { display: flex; flex-direction: column; gap: 6px; max-width: 560px; }
 .automations-example { font-size: 12.5px; line-height: 1.55; }
 

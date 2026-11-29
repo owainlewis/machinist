@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, CircleAlert, ExternalLink, LoaderCircle, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, ExternalLink, LoaderCircle, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { api, SignedOutError } from "./api.js";
@@ -227,6 +227,18 @@ export function OverviewPage({ setup: initialSetup = null, onSignedOut, onChange
     <SettingsHead title="Overview" sub={setup && setupLine(setup)} loading={loading} refreshing={Boolean(setup && refreshing)} />
     {loadError && <ErrorBanner message={loadError} onRetry={retry} retrying={retrying} />}
     {loading && <OverviewSkeleton />}
+    {setup?.ready && <section className="panel setup-ready" aria-label="Ready to start">
+      <div className="setup-ready-copy">
+        <strong>All required setup steps are complete</strong>
+        <p className="ticket-meta">Everything is connected and ready for your first run.</p>
+      </div>
+      <Button asChild>
+        <a href="#/new">
+          <Play className="size-4" aria-hidden="true" />
+          Start your first job
+        </a>
+      </Button>
+    </section>}
     {setup && <ul className="list setup-checks" aria-label="Checklist">{setup.checks.map(check => <CheckRow key={check.name} check={check} />)}</ul>}
   </>;
 }

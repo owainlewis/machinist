@@ -52,6 +52,7 @@ test("GitHub OAuth mode hides token input and prepares fragment invites", { time
   assert.deepEqual(preparedTokens, ["minv_secret123"]);
   assert.equal(window.location.hash, "#/sign-in");
   assert.equal(document.querySelector("#token"), null, "token input hidden when token_signin_enabled is false");
+  assert.equal(document.querySelector("#token-hint"), null, "token helper hint hidden when token_signin_enabled is false");
   const oauthLink = document.querySelector(".sign-in-oauth-btn");
   assert.ok(oauthLink);
   assert.equal(oauthLink.getAttribute("href"), "/auth/github/start");
@@ -65,4 +66,19 @@ test("SignIn shows friendly error banners for OAuth denial reasons", { timeout: 
     fetchImpl: async () => { throw new Error("unexpected fetch"); },
   });
   assert.match(document.querySelector('[role="alert"]').textContent, /not invited/i);
+});
+
+test("SignIn shows token creation helper hint immediately when token sign-in is enabled", { timeout: 30000 }, async context => {
+  await mountSignIn(context, {
+    url: "http://localhost/#/sign-in",
+    authStatus: { methods: [], token_signin_enabled: true },
+    fetchImpl: async () => { throw new Error("unexpected fetch"); },
+  });
+  const input = document.querySelector("#token");
+  const hint = document.querySelector("#token-hint");
+  assert.ok(input);
+  assert.ok(hint, "expected token helper hint before any error occurs");
+  assert.equal(input.getAttribute("aria-describedby"), "token-hint");
+  assert.match(hint.textContent, /machinist token create <name>/);
+  assert.equal(document.querySelector('[role="alert"]'), null);
 });

@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, LoaderCircle, Play } from "lucide-react";
+import { ArrowLeft, FolderGit2, LoaderCircle, Play, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
 import { api, SignedOutError } from "./api.js";
 import { onlineHarnessSet } from "./automations.js";
-import { canStart, harnessOptionLabel, initialInputValues, initialPreset, keyFor, modelPlaceholder, presetInputs, runRequest, supportedHarnesses, titleOf } from "./new-job.js";
+import { canStart, harnessOptionLabel, hasOnlineRunner, initialInputValues, initialPreset, keyFor, modelPlaceholder, presetInputs, runRequest, supportedHarnesses, titleOf } from "./new-job.js";
 import { jobHref } from "./routes.js";
 import { AgentBadges } from "./agent-badge.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
@@ -52,8 +52,33 @@ function NewJobSkeleton() {
   </div>;
 }
 
+function NewJobNoRepos({ isAdmin }) {
+  return <section className="panel empty-panel new-job-empty" aria-labelledby="new-job-empty-title">
+    <div className="empty-panel-head">
+      <FolderGit2 className="size-5" aria-hidden="true" />
+      <h2 id="new-job-empty-title" className="chart-title">No repositories connected</h2>
+    </div>
+    <p className="page-note">
+      {isAdmin
+        ? "Connect at least one GitHub repository before starting a job."
+        : "No repositories are connected yet. Ask an admin to connect a repository before starting a job."}
+    </p>
+    <div className="empty-panel-actions">
+      {isAdmin && <Button asChild>
+        <a href="#/settings/projects">
+          <Plus className="size-4" aria-hidden="true" />
+          Connect a repository
+        </a>
+      </Button>}
+      <Button asChild variant="outline">
+        <a href="#/jobs">Back to Jobs</a>
+      </Button>
+    </div>
+  </section>;
+}
+
 // NewJobPage starts a job through the run API, like curl or a tracker would.
-export function NewJobPage({ onSignedOut }) {
+export function NewJobPage({ role = "admin", onSignedOut }) {
   const [options, setOptions] = useState(null);
   const [preset, setPreset] = useState("");
   const [repo, setRepo] = useState("");
@@ -72,10 +97,12 @@ export function NewJobPage({ onSignedOut }) {
 
   const loadOptions = useCallback(async () => {
     const seq = ++loadSeq.current;
-    const loadRunners = api("/api/v1/runners").catch(failure => {
-      if (failure instanceof SignedOutError) throw failure;
-      return { runners: [] };
-    });
+    const loadRunners = api("/api/v1/runners")
+      .then(reply => ({ loaded: true, runners: Array.isArray(reply?.runners) ? reply.runners : [] }))
+      .catch(failure => {
+        if (failure instanceof SignedOutError) throw failure;
+        return { loaded: false, runners: [] };
+      });
     try {
       const [presets, repositories, runners] = await Promise.all([api("/api/v1/presets"), api("/api/v1/repositories"), loadRunners]);
       if (!mounted.current || seq !== loadSeq.current) return;
@@ -84,7 +111,8 @@ export function NewJobPage({ onSignedOut }) {
       setOptions({
         presets: presets.presets,
         repositories: repositories.repositories,
-        runners: Array.isArray(runners?.runners) ? runners.runners : [],
+        runners: runners.runners,
+        runnersLoaded: runners.loaded,
       });
       setPreset(firstPreset);
       setInputs(initialInputValues(firstPresetObj));
@@ -159,8 +187,14 @@ export function NewJobPage({ onSignedOut }) {
     <header className="page-head"><h1>New job</h1></header>
     {!options && !loadError && <NewJobSkeleton />}
     {!options && loadError && <ErrorBanner message={loadError} onRetry={retryLoad} retrying={retrying} />}
-    {options && !options.repositories.length && <p className="page-warning" role="alert">No repositories are connected. Add one on the <a href="#/settings/projects">Projects</a> page.</p>}
-    {options && <form className="new-job" onSubmit={submit}>
+    {options && !options.repositories.length && <NewJobNoRepos isAdmin={role === "admin"} />}
+    {options && options.repositories.length > 0 && options.runnersLoaded && !hasOnlineRunner(options.runners) && (
+      <p className="page-warning" role="status">
+        No runners are online. You can still start a job, and it will wait in the queue until a runner connects.{" "}
+        <a href="#/runners">View Runners</a>
+      </p>
+    )}
+    {options && options.repositories.length > 0 && <form className="new-job" onSubmit={submit}>
       <div>
         <label className="field-label" htmlFor="new-job-repo">Repository</label>
         <Select id="new-job-repo" value={repo} onChange={setRepo} disabled={pending || !options.repositories.length}>

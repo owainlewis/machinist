@@ -123,3 +123,42 @@ test("Admin Settings -> Team lists members, guards sole admin, and creates one-t
   await eventually(() => assert.match(document.querySelector(".team-invite-url")?.textContent || "", /#\/invite#minv_onetime/));
   await eventually(() => assert.ok(document.querySelector('tr[data-invite="inv_1"]')));
 });
+
+test("Member UI passes role through App to Day-1 empty states on Dashboard, Jobs, Runners, and New Job", { timeout: 30000 }, async context => {
+  await mountApp(context, {
+    url: "http://localhost/#/dashboard",
+    fetchImpl: async url => {
+      if (url === "/api/v1/auth/status") return reply(200, { authenticated: true, methods: ["github"], token_signin_enabled: false });
+      if (url === "/api/v1/me") return reply(200, { auth_method: "github", role: "member", version: "v1.0.0", user: { id: "usr_2", github_login: "dev", name: "Dev", email: "dev@example.com", avatar_url: "" } });
+      if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
+      if (url.startsWith("/api/v1/stats")) return reply(200, { days: 14, repositories: [], jobs: { total: 0 }, runs: { total: 0 }, prs: { opened: 0, merged: 0 }, daily: [], presets: [], repos: [], sources: [], models: [], model_steps: [] });
+      if (url.startsWith("/api/v1/tickets")) return reply(200, { tickets: [], total: 0, limit: 50, offset: 0, has_more: false, done_total: 0, done_limit: 20 });
+      if (url === "/api/v1/presets") return reply(200, { default: "coding", presets: [{ name: "coding", description: "Code.", steps: [] }] });
+      if (url === "/api/v1/repositories") return reply(200, { repositories: [] });
+      return reply(404, { error: `unexpected ${url}` });
+    },
+  });
+
+  // Dashboard empty state lets member start a job.
+  await eventually(() => assert.ok(document.querySelector(".dashboard-empty")));
+  assert.ok(document.querySelector('.dashboard-empty a[href="#/new"]'), "member sees New job CTA on empty Dashboard");
+
+  // Runners empty state hides admin-only Tokens link from member.
+  await act(async () => {
+    window.location.hash = "#/runners";
+    window.dispatchEvent(new window.HashChangeEvent("hashchange"));
+  });
+  await eventually(() => assert.ok(document.querySelector(".runners-empty")));
+  assert.equal(document.querySelector('a[href="#/settings/tokens"]'), null, "member must not see admin-only Tokens link on Runners");
+  assert.match(document.querySelector(".runners-empty").textContent, /Ask an admin/);
+
+  // New Job with 0 repos hides admin-only Projects link from member.
+  await act(async () => {
+    window.location.hash = "#/new";
+    window.dispatchEvent(new window.HashChangeEvent("hashchange"));
+  });
+  await eventually(() => assert.ok(document.querySelector(".new-job-empty")));
+  assert.equal(document.querySelector("form.new-job"), null);
+  assert.equal(document.querySelector('a[href="#/settings/projects"]'), null, "member must not see admin-only Projects link on New Job");
+  assert.match(document.querySelector(".new-job-empty").textContent, /Ask an admin/);
+});

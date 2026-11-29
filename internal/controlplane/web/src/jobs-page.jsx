@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, CirclePause, Columns3, List, Plus, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, CirclePause, Columns3, List, Plus, RefreshCw, Rows3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -220,6 +220,31 @@ function JobsSkeleton({ view }) {
   </div>;
 }
 
+function JobsEmpty({ canRun }) {
+  return <section className="panel empty-panel jobs-empty" aria-labelledby="jobs-empty-title">
+    <div className="empty-panel-head">
+      <Rows3 className="size-5" aria-hidden="true" />
+      <h2 id="jobs-empty-title" className="chart-title">No jobs yet</h2>
+    </div>
+    <p className="page-note">
+      {canRun
+        ? <>Start a one-off job from a prompt, set up recurring runs on <a href="#/automations">Automations</a>, or trigger jobs via the API with <code>POST /machinist/run</code>.</>
+        : <>Jobs started from the web app, <a href="#/automations">Automations</a>, trackers, or <code>POST /machinist/run</code> will appear here.</>}
+    </p>
+    {canRun && <div className="empty-panel-actions">
+      <Button asChild>
+        <a href="#/new">
+          <Plus className="size-4" aria-hidden="true" />
+          New job
+        </a>
+      </Button>
+      <Button asChild variant="outline">
+        <a href="#/automations">Automations</a>
+      </Button>
+    </div>}
+  </section>;
+}
+
 export function JobsPage({ tickets, runners = [], loaded, error, role = "admin", onSignedOut, onRetry, pageSize = listPageSize }) {
   const controlled = tickets !== undefined;
   const [view, setView] = useState(savedView);
@@ -403,7 +428,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     </header>
     {pageError && <ErrorBanner message={pageError} onRetry={controlled ? onRetry : retryFetch} retrying={retrying} />}
     {coldLoading && <JobsSkeleton view={view} />}
-    {isLoaded && !hasAnyJobs && !pageError && <p className="empty">No jobs yet.{canRun && <> <a href="#/new">Start one</a>, or send <code>POST /machinist/run</code>.</>}</p>}
+    {isLoaded && !hasAnyJobs && !pageError && <JobsEmpty canRun={canRun} />}
     {hasAnyJobs && <JobFilters counts={counts} sources={sources} source={source} quick={quick} onSource={changeSource} onQuick={changeQuick} />}
     {isLoaded && <div className="page-updating" data-refreshing={showRefreshing || undefined}>
       {hasAnyJobs && shownCount === 0 && <p className="empty">No jobs match these filters. <button type="button" className="link-button" onClick={() => { changeSource(""); changeQuick(""); }}>Show all jobs</button></p>}

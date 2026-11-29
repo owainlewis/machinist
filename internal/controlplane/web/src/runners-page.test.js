@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { act } from "react";
+import React, { act } from "react";
 import { JSDOM } from "jsdom";
 import { createServer } from "vite";
 
@@ -57,6 +57,64 @@ test("Runners: removing an offline runner asks first, then drops it from the fle
   await act(async () => [...document.querySelectorAll('[aria-label="Remove old-laptop?"] button')].find(button => button.textContent === "Remove").click());
   await eventually(() => assert.match(document.querySelector(".page-sub").textContent, /1 of 1 online/));
   assert.deepEqual(removed, ["old-laptop"]);
+});
+
+test("Runners empty state shows role-aware Tokens CTA and copyable runner.yaml and start command", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "https://machinist.example/#/runners" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  const copied = [];
+  Object.defineProperty(dom.window.navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async value => { copied.push(value); } },
+  });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+
+  const { RunnersPage } = await server.ssrLoadModule("/src/runners.jsx");
+  await act(async () => root.render(React.createElement(RunnersPage, { runners: [], queue: { waiting: 0 }, loaded: true, role: "admin" })));
+
+  const panel = document.querySelector("section.panel.runners-empty");
+  assert.ok(panel, "expected structured runners-empty panel");
+  assert.ok(panel.querySelector('a[href="#/settings/tokens"]'), "admin sees Tokens CTA");
+  assert.match(panel.textContent, /control_plane: https:\/\/machinist\.example/);
+  assert.match(panel.textContent, /machinist runner start/);
+
+  const copyYamlBtn = panel.querySelector('button[aria-label="Copy runner.yaml"]');
+  const copyStartBtn = panel.querySelector('button[aria-label="Copy start command"]');
+  assert.ok(copyYamlBtn);
+  assert.ok(copyStartBtn);
+  await act(async () => copyYamlBtn.click());
+  await act(async () => copyStartBtn.click());
+  assert.equal(copied.length, 2);
+  assert.match(copied[0], /control_plane: https:\/\/machinist\.example/);
+  assert.equal(copied[1], "machinist runner start");
+  assert.match(copyYamlBtn.textContent, /Copied/);
+  assert.match(copyStartBtn.textContent, /Copied/);
+
+  // Non-admin roles (member, viewer) must not see dead-end #/settings/tokens link.
+  for (const role of ["member", "viewer"]) {
+    await act(async () => root.render(React.createElement(RunnersPage, { runners: [], queue: { waiting: 0 }, loaded: true, role })));
+    const nonAdminPanel = document.querySelector("section.panel.runners-empty");
+    assert.ok(nonAdminPanel);
+    assert.equal(nonAdminPanel.querySelector('a[href="#/settings/tokens"]'), null, `${role} must not see admin-only Tokens link`);
+    assert.match(nonAdminPanel.textContent, /Ask an admin/);
+  }
 });
 
 async function eventually(check, attempts = 60) {

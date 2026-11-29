@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/githubapp"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -68,22 +70,36 @@ type Setup struct {
 	FactoryUpdates []factory.FileUpdate `json:"factory_updates,omitempty"`
 }
 
+// hasGitHubToken reports whether the control plane process has a fallback
+// GitHub token (GH_TOKEN or GITHUB_TOKEN) in its environment.
+func hasGitHubToken() bool {
+	return strings.TrimSpace(os.Getenv(config.GitHubTokenEnv)) != "" || strings.TrimSpace(os.Getenv("GITHUB_TOKEN")) != ""
+}
+
 func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 	st := s.state()
 	setup := Setup{Checks: []SetupCheck{}}
 	github := SetupCheck{Name: "GitHub", Required: true}
-	if st.app == nil {
+	switch {
+	case st.app == nil && !hasGitHubToken():
+		github.OK = false
+		github.Detail = "Neither a GitHub App nor GH_TOKEN is configured."
+		github.Fix = "Configure github.app in config.yaml, or set GH_TOKEN in the control plane and runner environments."
+		github.Link = docs + "github-app.md"
+	case st.app == nil:
 		github.OK = true
-		github.Detail = "No GitHub App is set, so runs use the runner's own GH_TOKEN."
+		github.Detail = "No GitHub App is set, so runs use GH_TOKEN."
 		github.Fix = "Set up a GitHub App so each run gets a short-lived token and commits as the app."
 		github.Link = docs + "github-app.md"
-	} else if identity, err := s.appIdentity(ctx, st.app, refresh); err != nil {
-		github.Detail = "Machinist cannot reach the GitHub App: " + err.Error()
-		github.Fix = "Check github.app.id and the private key file in config.yaml."
-	} else {
-		github.OK = true
-		github.Detail = "Connected as " + identity.Name + "."
-		setup.InstallURL = identity.InstallURL()
+	default:
+		if identity, err := s.appIdentity(ctx, st.app, refresh); err != nil {
+			github.Detail = "Machinist cannot reach the GitHub App: " + err.Error()
+			github.Fix = "Check github.app.id and the private key file in config.yaml."
+		} else {
+			github.OK = true
+			github.Detail = "Connected as " + identity.Name + "."
+			setup.InstallURL = identity.InstallURL()
+		}
 	}
 	setup.Checks = append(setup.Checks, github)
 
@@ -103,10 +119,10 @@ func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 		runnerCheck.Detail = fmt.Sprintf("%s online.", strings.Join(online, ", "))
 	case len(runners) > 0:
 		runnerCheck.Detail = "No runner has made contact in the last 90 seconds."
-		runnerCheck.Fix = "Start one with machinist runner start, and check it with machinist runner check."
+		runnerCheck.Fix = "Start one with machinist runner start, and check it with machinist runner check --repo <owner/name>."
 	default:
 		runnerCheck.Detail = "No runner has connected yet."
-		runnerCheck.Fix = "Start one with machinist runner start, and check it with machinist runner check."
+		runnerCheck.Fix = "Start one with machinist runner start, and check it with machinist runner check --repo <owner/name>."
 	}
 	setup.Checks = append(setup.Checks, runnerCheck)
 	if check, ok := s.harnessCheck(st.factory, runners); ok {

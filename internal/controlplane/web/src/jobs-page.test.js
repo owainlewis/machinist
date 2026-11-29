@@ -428,3 +428,34 @@ test("Board cards show preset badges and Trigger source icon so parent and child
   assert.ok(queuedCard.querySelector('.source[data-source="trigger"] svg'), "trigger source renders its icon");
   assert.equal(queuedCard.querySelector('.source[data-source="trigger"]')?.getAttribute("title"), "Trigger");
 });
+
+test("Jobs empty state renders structured panel with role-aware New job CTA, Automations link, and API pointer", { timeout: 30000 }, async context => {
+  const { cleanup } = setupDOM("board");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    cleanup();
+  });
+
+  const { JobsPage } = await server.ssrLoadModule("/src/jobs-page.jsx");
+
+  for (const role of ["admin", "member"]) {
+    await act(async () => root.render(React.createElement(JobsPage, { tickets: [], runners: [], loaded: true, role })));
+    const panel = document.querySelector("section.panel.jobs-empty");
+    assert.ok(panel, `${role} sees structured jobs-empty panel`);
+    assert.match(panel.textContent, /No jobs yet/);
+    assert.match(panel.textContent, /POST \/machinist\/run/);
+    assert.ok(panel.querySelector('a[href="#/new"]'), `${role} sees New job CTA`);
+    assert.ok(panel.querySelector('a[href="#/automations"]'), `${role} sees Automations link`);
+  }
+
+  await act(async () => root.render(React.createElement(JobsPage, { tickets: [], runners: [], loaded: true, role: "viewer" })));
+  const viewerPanel = document.querySelector("section.panel.jobs-empty");
+  assert.ok(viewerPanel, "viewer sees structured jobs-empty panel");
+  assert.equal(document.querySelector('a[href="#/new"]'), null, "viewer must not see New job CTA");
+  assert.ok(viewerPanel.querySelector('a[href="#/automations"]'), "viewer still sees Automations pointer");
+  assert.match(viewerPanel.textContent, /POST \/machinist\/run/);
+});

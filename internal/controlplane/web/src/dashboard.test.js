@@ -4,9 +4,9 @@ import React, { act } from "react";
 import { JSDOM } from "jsdom";
 import { createServer } from "vite";
 import {
-  autoMergeRate, availableRepos, dailyTouchTrend, dayLabel, doneRate, formatCostPerPR,
+  autoMergeRate, availableRepos, dailyTouchTrend, dashboardEmptyState, dayLabel, doneRate, formatCostPerPR,
   formatMedianCost, formatMillis, formatPercent, formatRatio, formatSpend, formatTokens, formatUSD,
-  handsFreeMerges, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, niceMax,
+  handsFreeMerges, hasDashboardActivity, jobsDetail, linePoints, mergeGateRiskParts, mergedWindow, modelLabel, monthLabel, niceMax,
   runsActiveDetail, runsOn, sortBySpend, sparkPoints, spendShare, statsPath, stepDays, stepSeries, stewardDetail,
   touchParts, unreportedNote,
 } from "./dashboard.js";
@@ -80,8 +80,18 @@ test("overview factory output helpers compute today/7d merges, hands-free rate, 
   assert.ok(Number.isNaN(noMerges.rate));
 
   assert.equal(stewardDetail({ retries: 0, rescued: 0 }), "No conflicts or CI fixes needed");
-  assert.equal(stewardDetail({ retries: 1, rescued: 1 }), "1 auto-retry");
-  assert.equal(stewardDetail({ retries: 4, rescued: 2 }), "4 auto-retries");
+  assert.equal(stewardDetail({ retries: 0, rescued: 0 }, { opened: 0, merged: 0 }), "No opened PRs");
+  assert.equal(stewardDetail({ retries: 0, rescued: 0 }, { opened: 2, merged: 0 }), "No conflicts or CI fixes needed");
+  assert.equal(stewardDetail({ retries: 0, rescued: 0 }, { opened: 0, merged: 1 }), "No conflicts or CI fixes needed");
+  assert.equal(stewardDetail({ retries: 1, rescued: 1 }, { opened: 1, merged: 1 }), "1 auto-retry");
+  assert.equal(stewardDetail({ retries: 4, rescued: 2 }, { opened: 4, merged: 2 }), "4 auto-retries");
+
+  assert.equal(hasDashboardActivity({ jobs: { total: 0 }, runs: { total: 0 }, prs: { opened: 0, merged: 0 } }), false);
+  assert.equal(hasDashboardActivity({ jobs: { total: 1 }, runs: { total: 0 }, prs: { opened: 0, merged: 0 } }), true);
+  assert.equal(dashboardEmptyState({ jobs: { total: 0 }, runs: { total: 0 }, prs: { opened: 0, merged: 0 }, repositories: [] }), "workspace");
+  assert.equal(dashboardEmptyState({ jobs: { total: 0 }, runs: { total: 0 }, prs: { opened: 0, merged: 0 }, repositories: ["owner/app"] }), "filtered");
+  assert.equal(dashboardEmptyState({ jobs: { total: 0 }, runs: { total: 0 }, prs: { opened: 0, merged: 0 }, repositories: [] }, { repo: "owner/app" }), "filtered");
+  assert.equal(dashboardEmptyState({ jobs: { total: 2 }, runs: { total: 2 }, prs: { opened: 1, merged: 1 }, repositories: ["owner/app"] }), null);
 });
 
 test("model, month, repo and spend helpers handle defaults cleanly", () => {
@@ -453,6 +463,109 @@ test("Dashboard Overview surfaces waiting gate counts in Jobs and Runs tiles whe
 
   const execTiles = [...document.querySelectorAll('[aria-labelledby="execution-heading"] .stat-tile')];
   assert.match(execTiles[0].textContent, /Runs.*10.*1 jobs active · 2 waiting/);
+});
+
+test("Dashboard renders role-aware empty state for zero jobs, one-click reset for empty filters, and zero-PR steward copy", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/dashboard" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "Event", "MouseEvent", "HTMLElement", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  const emptyWorkspaceStats = {
+    days: 14,
+    repositories: [],
+    jobs: { total: 0, active: 0, waiting: 0, done: 0, failed: 0, cancelled: 0 },
+    runs: { total: 0, succeeded: 0, failed: 0, cancelled: 0 },
+    daily: [],
+    presets: [],
+    repos: [],
+    sources: [],
+    models: [],
+    model_steps: [],
+    prs: { opened: 0, merged: 0, merge_rate: null },
+    cycle: { merged: 0, reviewed: 0 },
+    touches: { replies: 0, reruns: 0, reviews: 0, per_pr: null },
+    steward: { retries: 0, rescued: 0 },
+    steps: [],
+  };
+  const zeroPRStats = {
+    ...emptyWorkspaceStats,
+    days: 30,
+    repositories: ["owner/app", "owner/quiet"],
+    jobs: { total: 2, active: 1, waiting: 0, done: 0, failed: 1, cancelled: 0 },
+    runs: { total: 1, succeeded: 0, failed: 1, cancelled: 0 },
+    daily: [{ day: "2026-11-28", jobs: 2, succeeded: 0, failed: 1, cancelled: 0, opened: 0, merged: 0, cost: 0, has_cost: false, tokens: 0, cost_unknown: 0, touches: 0, steps: {} }],
+  };
+  const asked = [];
+  let mode = "workspace";
+  globalThis.fetch = async url => {
+    asked.push(url);
+    const parsed = new URL(url, "http://localhost");
+    const repo = parsed.searchParams.get("repo") || "";
+    const days = Number(parsed.searchParams.get("days") || "14");
+    if (mode === "workspace") return { ok: true, status: 200, json: async () => ({ ...emptyWorkspaceStats, days }) };
+    if (repo === "owner/quiet" || days < 30) {
+      return { ok: true, status: 200, json: async () => ({ ...emptyWorkspaceStats, days, repo, repositories: ["owner/app", "owner/quiet"] }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ...zeroPRStats, days }) };
+  };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+
+  const { DashboardPage } = await server.ssrLoadModule("/src/dashboard-page.jsx");
+
+  // 1. Brand-new workspace: admin and member see clean empty state with New job CTA and no empty tile wall.
+  for (const role of ["admin", "member"]) {
+    await act(async () => root.render(React.createElement(DashboardPage, { key: `ws-${role}`, role, onSignedOut: () => {} })));
+    await eventually(() => assert.ok(document.querySelector(".dashboard-empty")));
+    assert.equal(document.querySelectorAll(".stat-tile").length, 0, `${role} sees no empty stat tiles`);
+    assert.equal(document.querySelector('[role="tablist"]'), null);
+    assert.ok(document.querySelector('.dashboard-empty a[href="#/new"]'), `${role} sees New job CTA`);
+  }
+
+  // 2. Brand-new workspace: viewer sees empty state without New job CTA.
+  await act(async () => root.render(React.createElement(DashboardPage, { key: "ws-viewer", role: "viewer", onSignedOut: () => {} })));
+  await eventually(() => assert.ok(document.querySelector(".dashboard-empty")));
+  assert.equal(document.querySelector('a[href="#/new"]'), null, "viewer must not see New job CTA");
+
+  // 3. Filtered empty state (jobs exist older than 14 days) offers one-click Reset filters -> switches to 30 days and shows zero-PR steward copy.
+  mode = "active";
+  await act(async () => root.render(React.createElement(DashboardPage, { key: "filtered", role: "admin", onSignedOut: () => {} })));
+  await eventually(() => assert.match(document.querySelector(".dashboard-empty")?.textContent || "", /No jobs in the last 14 days/));
+  const resetBtn = [...document.querySelectorAll(".dashboard-empty button")].find(b => b.textContent.includes("Reset filters"));
+  assert.ok(resetBtn, "expected Reset filters CTA");
+  await act(async () => resetBtn.click());
+  await eventually(() => assert.ok(document.querySelector("#panel-overview > .stat-tiles")));
+  assert.ok(asked.includes("/api/v1/stats?days=30"), "Reset filters requests 30-day all-repos view");
+  const stewardTile = [...document.querySelectorAll("#panel-overview > .stat-tiles .stat-tile")][3];
+  assert.match(stewardTile.textContent, /PR Steward saves.*0.*No opened PRs/);
+  assert.doesNotMatch(stewardTile.textContent, /No conflicts or CI fixes needed/);
+
+  // 4. Filtering to a repo with 0 jobs shows repo-specific filtered empty state and resets back cleanly.
+  const repoSelect = document.querySelector('select[aria-label="Repository"]');
+  await act(async () => {
+    repoSelect.value = "owner/quiet";
+    repoSelect.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  await eventually(() => assert.match(document.querySelector(".dashboard-empty")?.textContent || "", /No jobs match these filters.*owner\/quiet/));
+  const resetRepoBtn = [...document.querySelectorAll(".dashboard-empty button")].find(b => b.textContent.includes("Reset filters"));
+  assert.ok(resetRepoBtn);
+  await act(async () => resetRepoBtn.click());
+  await eventually(() => assert.ok(document.querySelector("#panel-overview > .stat-tiles")));
+  assert.equal(document.querySelector('select[aria-label="Repository"]').value, "");
 });
 
 async function eventually(check, attempts = 60) {
