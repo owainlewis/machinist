@@ -11,13 +11,18 @@ import (
 	"time"
 )
 
-const maxResponseBytes = 32 << 20
+const (
+	maxResponseBytes       = 32 << 20
+	defaultRequestTimeout  = 15 * time.Second
+	completeRequestTimeout = 90 * time.Second
+)
 
 // Client calls the control plane API with the runner's token.
 type Client struct {
-	base  string
-	token string
-	http  *http.Client
+	base    string
+	token   string
+	timeout time.Duration
+	http    *http.Client
 }
 
 // ResponseError reports a non-2xx control plane response.
@@ -49,11 +54,28 @@ func (err *ResponseError) Stopped() bool {
 }
 
 func NewClient(base, token string) *Client {
-	return &Client{base: strings.TrimRight(base, "/"), token: token, http: &http.Client{Timeout: 15 * time.Second}}
+	return &Client{
+		base:    strings.TrimRight(base, "/"),
+		token:   token,
+		timeout: defaultRequestTimeout,
+		http:    &http.Client{},
+	}
 }
 
-// Post sends input as JSON. A 204 response leaves output unchanged.
+// Post sends input as JSON with the client's default request timeout. A 204
+// response leaves output unchanged.
 func (c *Client) Post(ctx context.Context, path string, input, output any) error {
+	return c.PostWithTimeout(ctx, c.timeout, path, input, output)
+}
+
+// PostWithTimeout sends input as JSON using timeout (when positive) as the
+// per-request deadline. A 204 response leaves output unchanged.
+func (c *Client) PostWithTimeout(ctx context.Context, timeout time.Duration, path string, input, output any) error {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	encoded, err := json.Marshal(input)
 	if err != nil {
 		return err

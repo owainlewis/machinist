@@ -583,3 +583,360 @@ func TestDaemonReportsTriggerRequestsOnCompletion(t *testing.T) {
 		t.Fatalf("completion.Triggers = %+v", got.Triggers)
 	}
 }
+
+func TestDaemonDefaultsSeparateCompletionTimeoutFromDefaultTimeout(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("runner-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	daemon, err := NewDaemon(config.Runner{ControlPlane: "http://127.0.0.1:1", TokenFile: tokenFile}, nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if daemon.client.timeout != 15*time.Second {
+		t.Fatalf("client default timeout = %v, want 15s", daemon.client.timeout)
+	}
+	if daemon.client.http.Timeout != 0 {
+		t.Fatalf("http.Client.Timeout = %v, want 0 so per-request timeouts govern /complete", daemon.client.http.Timeout)
+	}
+	if daemon.completeTimeout < 90*time.Second {
+		t.Fatalf("completeTimeout = %v, want >= 90s", daemon.completeTimeout)
+	}
+	if daemon.retryTimeout <= 0 || daemon.retryMaxBackoff <= daemon.retryInterval {
+		t.Fatalf("retry config = (interval=%v maxBackoff=%v timeout=%v)", daemon.retryInterval, daemon.retryMaxBackoff, daemon.retryTimeout)
+	}
+}
+
+func TestDaemonSlowCompletionSucceedsPastDefaultClientTimeout(t *testing.T) {
+	const slowResponse = 100 * time.Millisecond
+	completed := make(chan protocol.Completion, 1)
+	shutdown := make(chan struct{})
+	var polls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/slow-default"):
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case <-time.After(slowResponse):
+				w.WriteHeader(http.StatusNoContent)
+			case <-r.Context().Done():
+			case <-shutdown:
+			}
+		case strings.HasSuffix(r.URL.Path, "/runners/poll"):
+			if polls.Add(1) == 1 {
+				_ = json.NewEncoder(w).Encode(runner.RunRequest{RunID: fixtureRun, Preset: "default"})
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			_ = json.NewEncoder(w).Encode(protocol.HeartbeatResponse{})
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			select {
+			case <-time.After(slowResponse):
+				var completion protocol.Completion
+				_ = json.NewDecoder(r.Body).Decode(&completion)
+				w.WriteHeader(http.StatusNoContent)
+				completed <- completion
+			case <-r.Context().Done():
+			case <-shutdown:
+			}
+		}
+	}))
+	t.Cleanup(func() {
+		close(shutdown)
+		server.Close()
+	})
+
+	client := NewClient(server.URL, "runner-token")
+	client.timeout = 25 * time.Millisecond
+
+	// Confirm normal client.Post enforces the shorter default timeout.
+	if err := client.Post(t.Context(), "/slow-default", struct{}{}, nil); err == nil {
+		t.Fatal("default client.Post succeeded past short timeout, want timeout error")
+	}
+
+	// Confirm /complete uses the dedicated completion timeout and succeeds.
+	daemon := &Daemon{
+		config: config.Runner{DataDirectory: t.TempDir(), Slots: 1},
+		client: client,
+		executor: executorFunc(func(context.Context, runner.RunRequest) runner.RunResult {
+			return runner.RunResult{State: runner.StateSucceeded}
+		}),
+		log:               io.Discard,
+		pollInterval:      5 * time.Millisecond,
+		heartbeatInterval: 5 * time.Millisecond,
+		eventInterval:     5 * time.Millisecond,
+		retryInterval:     5 * time.Millisecond,
+		completeTimeout:   500 * time.Millisecond,
+		retryTimeout:      2 * time.Second,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+	go func() { _ = daemon.Run(ctx); close(finished) }()
+	t.Cleanup(func() { cancel(); <-finished })
+
+	select {
+	case got := <-completed:
+		if got.State != "succeeded" {
+			t.Fatalf("completion state = %q, want succeeded", got.State)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("slow completion did not succeed")
+	}
+}
+
+func TestDaemonGivesUpOnPersistentCompletion5xxStopsLeaseAndFreesSlot(t *testing.T) {
+	secondRun := "run_0123456789abcdef01234568"
+	var mu sync.Mutex
+	queue := []string{fixtureRun, secondRun}
+	var firstAttempts []time.Time
+	heartbeats := map[string]int{}
+	doneSecond := make(chan protocol.Completion, 1)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/runners/poll"):
+			mu.Lock()
+			if len(queue) == 0 {
+				mu.Unlock()
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			id := queue[0]
+			queue = queue[1:]
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(runner.RunRequest{RunID: id, Preset: "default"})
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			id := strings.Split(r.URL.Path, "/")[4]
+			mu.Lock()
+			heartbeats[id]++
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(protocol.HeartbeatResponse{})
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			id := strings.Split(r.URL.Path, "/")[4]
+			if id == fixtureRun {
+				mu.Lock()
+				firstAttempts = append(firstAttempts, time.Now())
+				mu.Unlock()
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			var completion protocol.Completion
+			_ = json.NewDecoder(r.Body).Decode(&completion)
+			w.WriteHeader(http.StatusNoContent)
+			doneSecond <- completion
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	log := &lockedBuffer{}
+	daemon := &Daemon{
+		config: config.Runner{DataDirectory: t.TempDir(), Slots: 1},
+		client: NewClient(server.URL, "runner-token"),
+		executor: executorFunc(func(context.Context, runner.RunRequest) runner.RunResult {
+			return runner.RunResult{State: runner.StateSucceeded}
+		}),
+		log:               log,
+		pollInterval:      5 * time.Millisecond,
+		heartbeatInterval: 5 * time.Millisecond,
+		eventInterval:     5 * time.Millisecond,
+		retryInterval:     10 * time.Millisecond,
+		retryMaxBackoff:   80 * time.Millisecond,
+		retryTimeout:      180 * time.Millisecond,
+		completeTimeout:   50 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+	go func() { _ = daemon.Run(ctx); close(finished) }()
+	t.Cleanup(func() { cancel(); <-finished })
+
+	// The single slot must abandon the persistently failing first run and
+	// pick up and complete the second run.
+	select {
+	case got := <-doneSecond:
+		if got.State != "succeeded" {
+			t.Fatalf("second run state = %q, want succeeded", got.State)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner slot remained wedged on persistent 503 completion")
+	}
+
+	// Heartbeats for the abandoned first run must have stopped completely.
+	mu.Lock()
+	beatsAfterRelease := heartbeats[fixtureRun]
+	attempts := append([]time.Time(nil), firstAttempts...)
+	mu.Unlock()
+	time.Sleep(40 * time.Millisecond)
+	mu.Lock()
+	beatsLater := heartbeats[fixtureRun]
+	mu.Unlock()
+	if beatsLater != beatsAfterRelease {
+		t.Fatalf("lease kept renewing after giving up: %d then %d heartbeats", beatsAfterRelease, beatsLater)
+	}
+
+	// Must have retried more than once with backoff (not a tight 10ms loop of ~18+ attempts).
+	if len(attempts) < 2 || len(attempts) > 10 {
+		t.Fatalf("attempts = %d, want between 2 and 10 with exponential backoff", len(attempts))
+	}
+	if !strings.Contains(log.String(), "machinist: report run "+fixtureRun) {
+		t.Fatalf("expected failure log for %s, got:\n%s", fixtureRun, log.String())
+	}
+	if _, err := os.Stat(daemon.runDirectory(fixtureRun)); !os.IsNotExist(err) {
+		t.Fatalf("abandoned run directory was not cleaned up: %v", err)
+	}
+}
+
+func TestDaemonGivesUpOnPersistentCompletionTimeoutStopsLeaseAndFreesSlot(t *testing.T) {
+	secondRun := "run_0123456789abcdef01234568"
+	var mu sync.Mutex
+	queue := []string{fixtureRun, secondRun}
+	var firstAttempts atomic.Int64
+	heartbeats := map[string]int{}
+	doneSecond := make(chan protocol.Completion, 1)
+	shutdown := make(chan struct{})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/runners/poll"):
+			mu.Lock()
+			if len(queue) == 0 {
+				mu.Unlock()
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			id := queue[0]
+			queue = queue[1:]
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(runner.RunRequest{RunID: id, Preset: "default"})
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			id := strings.Split(r.URL.Path, "/")[4]
+			mu.Lock()
+			heartbeats[id]++
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(protocol.HeartbeatResponse{})
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			id := strings.Split(r.URL.Path, "/")[4]
+			if id == fixtureRun {
+				_, _ = io.Copy(io.Discard, r.Body)
+				firstAttempts.Add(1)
+				select {
+				case <-r.Context().Done():
+				case <-shutdown:
+				}
+				return
+			}
+			var completion protocol.Completion
+			_ = json.NewDecoder(r.Body).Decode(&completion)
+			w.WriteHeader(http.StatusNoContent)
+			doneSecond <- completion
+		}
+	}))
+	t.Cleanup(func() {
+		close(shutdown)
+		server.Close()
+	})
+
+	daemon := &Daemon{
+		config: config.Runner{DataDirectory: t.TempDir(), Slots: 1},
+		client: NewClient(server.URL, "runner-token"),
+		executor: executorFunc(func(context.Context, runner.RunRequest) runner.RunResult {
+			return runner.RunResult{State: runner.StateSucceeded}
+		}),
+		log:               io.Discard,
+		pollInterval:      5 * time.Millisecond,
+		heartbeatInterval: 5 * time.Millisecond,
+		eventInterval:     5 * time.Millisecond,
+		retryInterval:     10 * time.Millisecond,
+		retryMaxBackoff:   40 * time.Millisecond,
+		retryTimeout:      160 * time.Millisecond,
+		completeTimeout:   35 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+	go func() { _ = daemon.Run(ctx); close(finished) }()
+	t.Cleanup(func() { cancel(); <-finished })
+
+	select {
+	case got := <-doneSecond:
+		if got.State != "succeeded" {
+			t.Fatalf("second run state = %q, want succeeded", got.State)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner slot remained wedged on persistent completion timeouts")
+	}
+
+	mu.Lock()
+	beatsAfterRelease := heartbeats[fixtureRun]
+	mu.Unlock()
+	time.Sleep(40 * time.Millisecond)
+	mu.Lock()
+	beatsLater := heartbeats[fixtureRun]
+	mu.Unlock()
+	if beatsLater != beatsAfterRelease {
+		t.Fatalf("lease kept renewing after timeout budget exhausted: %d then %d heartbeats", beatsAfterRelease, beatsLater)
+	}
+	if got := firstAttempts.Load(); got < 2 {
+		t.Fatalf("firstAttempts = %d, want >= 2 timed-out attempts before giving up", got)
+	}
+}
+
+func TestRetryBoundsAndNonRetryableErrors(t *testing.T) {
+	t.Run("stops at retryMaxAttempts", func(t *testing.T) {
+		d := &Daemon{
+			retryInterval:    time.Millisecond,
+			retryMaxBackoff:  4 * time.Millisecond,
+			retryMaxAttempts: 3,
+		}
+		attempts := 0
+		err := d.retry(t.Context(), time.Second, time.Second, func(context.Context) error {
+			attempts++
+			return &ResponseError{Status: http.StatusServiceUnavailable}
+		})
+		if err == nil || attempts != 3 {
+			t.Fatalf("attempts = %d, err = %v; want 3 attempts with error", attempts, err)
+		}
+	})
+
+	t.Run("does not retry permanent 4xx", func(t *testing.T) {
+		d := &Daemon{
+			retryInterval:   time.Millisecond,
+			retryMaxBackoff: 4 * time.Millisecond,
+		}
+		attempts := 0
+		err := d.retry(t.Context(), time.Second, time.Second, func(context.Context) error {
+			attempts++
+			return &ResponseError{Status: http.StatusConflict}
+		})
+		if err == nil || attempts != 1 {
+			t.Fatalf("attempts = %d, err = %v; want 1 attempt with error", attempts, err)
+		}
+	})
+
+	t.Run("retries context.DeadlineExceeded until success", func(t *testing.T) {
+		d := &Daemon{
+			retryInterval:   time.Millisecond,
+			retryMaxBackoff: 4 * time.Millisecond,
+		}
+		attempts := 0
+		err := d.retry(t.Context(), time.Second, time.Second, func(context.Context) error {
+			attempts++
+			if attempts < 3 {
+				return context.DeadlineExceeded
+			}
+			return nil
+		})
+		if err != nil || attempts != 3 {
+			t.Fatalf("attempts = %d, err = %v; want 3 attempts with nil error", attempts, err)
+		}
+	})
+
+	t.Run("jitteredBackoff stays within [backoff/2, backoff]", func(t *testing.T) {
+		const base = 100 * time.Millisecond
+		for range 100 {
+			got := jitteredBackoff(base)
+			if got < base/2 || got > base {
+				t.Fatalf("jitteredBackoff(%v) = %v, out of [%v, %v]", base, got, base/2, base)
+			}
+		}
+	})
+}
