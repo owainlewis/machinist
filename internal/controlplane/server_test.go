@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -375,5 +376,211 @@ func TestControlPlanePostsWebhookNotificationOnFailure(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("webhook did not receive notification")
+	}
+}
+
+func TestServeDrainsInFlightWebhooksOnShutdown(t *testing.T) {
+	fakegh.Install(t, testConfig().GitHub.Handle)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var finished atomic.Bool
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		finished.Store(true)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		webhook.Close()
+	})
+
+	store := openTestStore(t)
+	loaded := testConfig()
+	loaded.Notify.Webhook = webhook.URL
+	server, err := New(loaded, store, testFactory(), "v1.2.3", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := store.CreateToken(t.Context(), "runner-1", tickets.RoleRunner)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	listening := make(chan net.Addr, 1)
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- server.Serve(ctx, func(addr net.Addr) { listening <- addr }) }()
+	addr := <-listening
+
+	// Create, queue, assign, and fail a run through the live HTTP server to start an in-flight webhook.
+	if _, _, err := store.CreateTicket(t.Context(), tickets.NewTicket{
+		Source: "api", Repo: "owner/repo", Title: "Drain webhook test", Body: "Body", Agent: "default", CreatedBy: "alice", SourceKey: "drain-webhook",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	pollBody, _ := json.Marshal(protocol.PollRequest{Harnesses: []string{protocol.StepsHarness}})
+	pollReq, _ := http.NewRequest(http.MethodPost, "http://"+addr.String()+"/api/v1/runners/poll", bytes.NewReader(pollBody))
+	pollReq.Header.Set("Authorization", "Bearer "+token)
+	pollReq.Header.Set("Content-Type", "application/json")
+	pollResp, err := http.DefaultClient.Do(pollReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run runner.RunRequest
+	if err := json.NewDecoder(pollResp.Body).Decode(&run); err != nil {
+		t.Fatal(err)
+	}
+	pollResp.Body.Close()
+
+	compBody, _ := json.Marshal(protocol.Completion{State: tickets.RunFailed, Error: "boom"})
+	compReq, _ := http.NewRequest(http.MethodPost, "http://"+addr.String()+"/api/v1/runs/"+run.RunID+"/complete", bytes.NewReader(compBody))
+	compReq.Header.Set("Authorization", "Bearer "+token)
+	compReq.Header.Set("Content-Type", "application/json")
+	compResp, err := http.DefaultClient.Do(compReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compResp.Body.Close()
+	if compResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete status = %d, want 204", compResp.StatusCode)
+	}
+
+	// Wait until the webhook POST is in flight.
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("webhook request did not start")
+	}
+
+	// Initiate graceful shutdown while the webhook is still in flight.
+	cancel()
+
+	// Serve must still be waiting while the webhook has not finished.
+	select {
+	case err := <-serveDone:
+		t.Fatalf("Serve returned before in-flight webhook finished (finished=%v, err=%v)", finished.Load(), err)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Let the webhook complete; Serve must now return cleanly.
+	close(release)
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("Serve error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not finish after webhook completed")
+	}
+	if !finished.Load() {
+		t.Fatal("Serve returned before webhook handler completed")
+	}
+}
+
+func TestServeShutdownBoundsWebhookDrainTimeout(t *testing.T) {
+	fakegh.Install(t, testConfig().GitHub.Handle)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(func() {
+		close(release)
+		webhook.Close()
+	})
+
+	store := openTestStore(t)
+	loaded := testConfig()
+	loaded.Notify.Webhook = webhook.URL
+	var logBuf bytes.Buffer
+	server, err := New(loaded, store, testFactory(), "v1.2.3", &logBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.webhookShutdownTimeout = 100 * time.Millisecond
+
+	token, err := store.CreateToken(t.Context(), "runner-1", tickets.RoleRunner)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	listening := make(chan net.Addr, 1)
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- server.Serve(ctx, func(addr net.Addr) { listening <- addr }) }()
+	addr := <-listening
+
+	if _, _, err := store.CreateTicket(t.Context(), tickets.NewTicket{
+		Source: "api", Repo: "owner/repo", Title: "Hung webhook test", Body: "Body", Agent: "default", CreatedBy: "alice", SourceKey: "hung-webhook",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	pollBody, _ := json.Marshal(protocol.PollRequest{Harnesses: []string{protocol.StepsHarness}})
+	pollReq, _ := http.NewRequest(http.MethodPost, "http://"+addr.String()+"/api/v1/runners/poll", bytes.NewReader(pollBody))
+	pollReq.Header.Set("Authorization", "Bearer "+token)
+	pollReq.Header.Set("Content-Type", "application/json")
+	pollResp, err := http.DefaultClient.Do(pollReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run runner.RunRequest
+	if err := json.NewDecoder(pollResp.Body).Decode(&run); err != nil {
+		t.Fatal(err)
+	}
+	pollResp.Body.Close()
+
+	compBody, _ := json.Marshal(protocol.Completion{State: tickets.RunFailed, Error: "boom"})
+	compReq, _ := http.NewRequest(http.MethodPost, "http://"+addr.String()+"/api/v1/runs/"+run.RunID+"/complete", bytes.NewReader(compBody))
+	compReq.Header.Set("Authorization", "Bearer "+token)
+	compReq.Header.Set("Content-Type", "application/json")
+	compResp, err := http.DefaultClient.Do(compReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compResp.Body.Close()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("webhook request did not start")
+	}
+
+	shutdownStart := time.Now()
+	cancel()
+
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("Serve error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve hung on blocked webhook instead of honoring bounded shutdown timeout")
+	}
+	if elapsed := time.Since(shutdownStart); elapsed < 80*time.Millisecond {
+		t.Fatalf("Serve returned too early (%s), expected bounded wait ~100ms", elapsed)
+	}
+	if !strings.Contains(logBuf.String(), "timed out waiting for in-flight webhook notifications") {
+		t.Fatalf("expected timeout warning in log, got %q", logBuf.String())
 	}
 }

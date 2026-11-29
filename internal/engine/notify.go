@@ -181,6 +181,35 @@ func (n *WebhookNotifier) Wait() {
 	n.wg.Wait()
 }
 
+// WaitContext blocks until all in-flight webhook posts have finished or ctx ends.
+func (n *WebhookNotifier) WaitContext(ctx context.Context) error {
+	if n == nil {
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		n.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// WaitNotifications waits for in-flight notifications to finish until ctx ends.
+func (e *Engine) WaitNotifications(ctx context.Context) error {
+	if e == nil || e.Notify == nil {
+		return nil
+	}
+	if waiter, ok := e.Notify.(interface{ WaitContext(context.Context) error }); ok {
+		return waiter.WaitContext(ctx)
+	}
+	return nil
+}
+
 func (n *WebhookNotifier) timeout() time.Duration {
 	if n.Client != nil && n.Client.Timeout > 0 {
 		return n.Client.Timeout

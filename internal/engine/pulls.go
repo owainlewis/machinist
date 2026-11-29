@@ -164,6 +164,9 @@ func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
 		}
 		update.Reviews = &reviews
 	}
+	if state == tickets.PRMerged && listed.State != tickets.StateCancelled {
+		update.Triggers = e.resolveOnMerge(ctx, e.currentFactory(), listed, pr.MergeSHA)
+	}
 	ticket, same, err := e.Store.SetPRState(ctx, listed, update)
 	if err != nil {
 		return fmt.Errorf("job %s (%s): %w", listed.ID, listed.Repo, err)
@@ -175,8 +178,8 @@ func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
 	}
 	if state != tickets.PROpen {
 		fmt.Fprintf(e.Log, "machinist: job %s: pull request #%d %s\n", ticket.ID, pr.Number, state)
-		if state == tickets.PRMerged && ticket.State != tickets.StateCancelled {
-			e.fireOnMerge(ctx, ticket, pr.MergeSHA)
+		if state == tickets.PRMerged && ticket.State != tickets.StateCancelled && len(update.Triggers) > 0 {
+			e.deliverTriggersBestEffort(ctx, ticket.ID)
 		}
 		return nil
 	}
@@ -314,6 +317,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 				shipped.Reviews = &reviews
 			}
 		}
+		shipped.Triggers = e.resolveOnMerge(ctx, e.currentFactory(), ticket, mergeSHA)
 	case ship.CheckFailed:
 		shipped.Failed = true
 	}
@@ -321,8 +325,8 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	if err != nil {
 		return err
 	}
-	if changed && shipped.Merged && updated.State != tickets.StateCancelled {
-		e.fireOnMerge(ctx, updated, mergeSHA)
+	if changed && shipped.Merged && updated.State != tickets.StateCancelled && len(shipped.Triggers) > 0 {
+		e.deliverTriggersBestEffort(ctx, updated.ID)
 	}
 	return nil
 }

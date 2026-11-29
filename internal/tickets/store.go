@@ -212,7 +212,22 @@ CREATE TABLE IF NOT EXISTS automations (
   vars TEXT NOT NULL DEFAULT '',
   created_by TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL);`
+  updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pending_triggers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_key TEXT NOT NULL UNIQUE,
+  parent_ticket_id TEXT NOT NULL,
+  preset TEXT NOT NULL,
+  repo TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  vars TEXT NOT NULL DEFAULT '',
+  merge_sha TEXT NOT NULL DEFAULT '',
+  source_url TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  delivered_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_pending_triggers_undelivered ON pending_triggers(id) WHERE delivered_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_pending_triggers_parent ON pending_triggers(parent_ticket_id);`
 
 type Store struct {
 	db      *sql.DB
@@ -418,6 +433,9 @@ type Transition struct {
 	// RemainingTimeoutMillis, when set, records the remaining run-timeout
 	// budget (in milliseconds) across a gate pause.
 	RemainingTimeoutMillis *int64
+	// Triggers, when set, are persisted in the same transaction as the state
+	// transition for durable child-job creation.
+	Triggers []PendingTrigger
 }
 
 // MergeGate is the merge gate's persisted judgment on a ticket's pull request.
@@ -1749,6 +1767,7 @@ func (s *Store) DeleteTicket(ctx context.Context, ticketID string) error {
 			`DELETE FROM ticket_entries WHERE ticket_id=?`,
 			`DELETE FROM tracker_reports WHERE ticket_id=?`,
 			`DELETE FROM human_touches WHERE ticket_id=?`,
+			`DELETE FROM pending_triggers WHERE parent_ticket_id=?`,
 			`DELETE FROM tickets WHERE id=?`,
 		} {
 			if _, err = tx.ExecContext(ctx, stmt, ticketID); err != nil {
@@ -2008,6 +2027,11 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 	}
 	if transition.State == StateDone || transition.State == StateCancelled {
 		if err := deleteTicketCheckpoints(ctx, q, ticket.ID, ""); err != nil {
+			return err
+		}
+	}
+	if len(transition.Triggers) > 0 {
+		if err := insertPendingTriggers(ctx, q, transition.Triggers, now); err != nil {
 			return err
 		}
 	}

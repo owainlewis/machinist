@@ -739,3 +739,341 @@ func TestRunSucceededTransitioningToFailedDoesNotFireTriggers(t *testing.T) {
 		})
 	}
 }
+
+func TestTriggerTransientFailureAndRestartRecovery(t *testing.T) {
+	store, intake, eng := newTriggerTestSetup(t)
+	ctx := t.Context()
+
+	// Wrap Trigger so the first two attempts fail transiently (DB hiccup / request cancel),
+	// then succeed on the third attempt.
+	var attempts int
+	baseTrigger := eng.Trigger
+	eng.Trigger = func(ctx context.Context, req engine.TriggerRequest) (tickets.Ticket, bool, error) {
+		attempts++
+		if attempts <= 2 {
+			return tickets.Ticket{}, false, errors.New("transient database error")
+		}
+		return baseTrigger(ctx, req)
+	}
+
+	parent, _, err := intake.Run(ctx, sources.RunRequest{
+		Key:    "parent-transient",
+		Preset: "parent",
+		Vars:   map[string]string{"repo": "owner/repo", "region": "ap-south-1"},
+		Prompt: "Deploy with retry",
+	}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	req, err := eng.Assign(ctx, "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || req == nil {
+		t.Fatalf("Assign = %+v, err = %v", req, err)
+	}
+
+	// Complete succeeds even though immediate trigger delivery fails transiently.
+	if err := eng.Complete(ctx, req.RunID, protocol.Completion{
+		State:    tickets.RunWaiting,
+		GateStep: "approve",
+		Checkpoint: &protocol.Checkpoint{
+			FailedStep: "approve",
+			HeadSHA:    "1111111",
+			BaseRef:    "origin/main",
+		},
+		Triggers: []protocol.TriggerRequest{
+			{Step: "start-deploy", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+		},
+	}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	// No child yet after transient failure.
+	children, err := store.ChildTickets(ctx, parent.ID)
+	if err != nil || len(children) != 0 {
+		t.Fatalf("children immediately after transient failure = %+v (err=%v), want 0", children, err)
+	}
+
+	// First leader tick retries and fails again (attempt 2).
+	if err := eng.Tick(ctx); err == nil {
+		t.Fatal("first retry Tick unexpectedly succeeded without reporting trigger failure")
+	}
+	children, err = store.ChildTickets(ctx, parent.ID)
+	if err != nil || len(children) != 0 {
+		t.Fatalf("children after second failure = %+v (err=%v), want 0", children, err)
+	}
+
+	// Simulate a control-plane restart: brand-new Engine on the same Store.
+	restarted := engine.New(engine.Options{
+		Store:      store,
+		Factory:    eng.Factory,
+		RunTimeout: 30 * time.Minute,
+		Handle:     "machinist-bot",
+		PublicURL:  "https://machinist.example.com",
+		Trigger:    baseTrigger,
+	})
+	if err := restarted.Tick(ctx); err != nil {
+		t.Fatalf("restarted Tick: %v", err)
+	}
+
+	children, err = store.ChildTickets(ctx, parent.ID)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("children after restart recovery = %+v (err=%v), want 1", children, err)
+	}
+	wantVars := map[string]string{"environment": "staging", "region": "ap-south-1", "tag": "latest"}
+	if !maps.Equal(children[0].Vars, wantVars) || children[0].ParentTicketID != parent.ID {
+		t.Fatalf("recovered child = %+v", children[0])
+	}
+
+	// Subsequent ticks must not create duplicates or re-invoke Trigger.
+	var extraCalls int
+	restarted.Trigger = func(ctx context.Context, req engine.TriggerRequest) (tickets.Ticket, bool, error) {
+		extraCalls++
+		return baseTrigger(ctx, req)
+	}
+	if err := restarted.Tick(ctx); err != nil {
+		t.Fatalf("subsequent Tick: %v", err)
+	}
+	if extraCalls != 0 {
+		t.Fatalf("subsequent Tick invoked Trigger %d times, want 0", extraCalls)
+	}
+	children, err = store.ChildTickets(ctx, parent.ID)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("children after subsequent Tick = %d (err=%v), want 1", len(children), err)
+	}
+}
+
+func TestTriggerUsesPinnedFactoryAcrossMidRunReload(t *testing.T) {
+	store, intake, eng := newTriggerTestSetup(t)
+	ctx := t.Context()
+
+	parent, _, err := intake.Run(ctx, sources.RunRequest{
+		Key:    "parent-mid-run-reload",
+		Preset: "parent",
+		Vars:   map[string]string{"repo": "owner/repo", "region": "ap-south-1"},
+		Prompt: "Mid-run reload trigger test",
+	}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	req, err := eng.Assign(ctx, "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || req == nil {
+		t.Fatalf("Assign = %+v, err = %v", req, err)
+	}
+
+	// Reload factory mid-run: remove the start-deploy trigger step from "parent"
+	// (leaving the target "deploy" preset intact).
+	reloadedFactory := &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"parent": {
+				Name:        "parent",
+				Description: "Updated parent preset without trigger.",
+				Steps: []runner.Step{
+					{Name: "checkout", Run: "true"},
+					{Name: "finish", Run: "true"},
+				},
+			},
+			"deploy": eng.Factory.Presets["deploy"],
+		},
+		Files: map[string]string{},
+	}
+	eng.Reload(nil, reloadedFactory, 30*time.Minute, "machinist-bot", false, 0, nil, nil)
+	intake.Update("parent", []string{"owner/repo"}, reloadedFactory.Preset)
+
+	// In-flight run completes with the trigger step from its pre-reload preset.
+	if err := eng.Complete(ctx, req.RunID, protocol.Completion{
+		State:    tickets.RunWaiting,
+		GateStep: "approve",
+		Checkpoint: &protocol.Checkpoint{
+			FailedStep: "approve",
+			HeadSHA:    "1111111",
+			BaseRef:    "origin/main",
+		},
+		Triggers: []protocol.TriggerRequest{
+			{Step: "start-deploy", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+		},
+	}); err != nil {
+		t.Fatalf("Complete after mid-run reload: %v", err)
+	}
+
+	children, err := store.ChildTickets(ctx, parent.ID)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("children after mid-run reload = %+v (err=%v), want 1", children, err)
+	}
+	wantVars := map[string]string{"environment": "staging", "region": "ap-south-1", "tag": "latest"}
+	if !maps.Equal(children[0].Vars, wantVars) || children[0].Agent != "deploy" {
+		t.Fatalf("child = %+v", children[0])
+	}
+}
+
+func TestTriggerUsesPinnedFactoryWhenReloadedWhileQueuedOrParentRemoved(t *testing.T) {
+	t.Run("reloaded while queued before Assign preserves trigger", func(t *testing.T) {
+		store, intake, eng := newTriggerTestSetup(t)
+		ctx := t.Context()
+
+		parent, _, err := intake.Run(ctx, sources.RunRequest{
+			Key:    "parent-queued-reload",
+			Preset: "parent",
+			Vars:   map[string]string{"repo": "owner/repo", "region": "ap-south-1"},
+			Prompt: "Queued before reload",
+		}, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		queued, err := store.QueuedTickets(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Reload removes "parent" completely while ticket is still queued.
+		reloadedFactory := &factory.Factory{
+			Presets: map[string]factory.Preset{
+				"deploy": eng.Factory.Presets["deploy"],
+			},
+			Files: map[string]string{},
+		}
+		eng.Reload(queued, reloadedFactory, 30*time.Minute, "machinist-bot", false, 0, nil, nil)
+		intake.Update("deploy", []string{"owner/repo"}, reloadedFactory.Preset)
+
+		req, err := eng.Assign(ctx, "runner-1", []string{protocol.StepsHarness}, nil, false)
+		if err != nil || req == nil || req.TicketID != parent.ID {
+			t.Fatalf("Assign = %+v, err = %v", req, err)
+		}
+		if err := eng.Complete(ctx, req.RunID, protocol.Completion{
+			State:    tickets.RunWaiting,
+			GateStep: "approve",
+			Checkpoint: &protocol.Checkpoint{
+				FailedStep: "approve",
+				HeadSHA:    "1111111",
+				BaseRef:    "origin/main",
+			},
+			Triggers: []protocol.TriggerRequest{
+				{Step: "start-deploy", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+			},
+		}); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+
+		children, err := store.ChildTickets(ctx, parent.ID)
+		if err != nil || len(children) != 1 || children[0].Agent != "deploy" {
+			t.Fatalf("children = %+v (err=%v), want 1 deploy child", children, err)
+		}
+	})
+
+	t.Run("unpinned run after restart falls back to live factory", func(t *testing.T) {
+		store, intake, eng := newTriggerTestSetup(t)
+		ctx := t.Context()
+
+		parent, _, err := intake.Run(ctx, sources.RunRequest{
+			Key:    "parent-unpinned-restart",
+			Preset: "parent",
+			Vars:   map[string]string{"repo": "owner/repo"},
+			Prompt: "Restart before complete",
+		}, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		req, err := eng.Assign(ctx, "runner-1", []string{protocol.StepsHarness}, nil, false)
+		if err != nil || req == nil {
+			t.Fatalf("Assign = %+v, err = %v", req, err)
+		}
+
+		// Brand-new engine instance has no in-memory pin for req.RunID.
+		restarted := engine.New(engine.Options{
+			Store:      store,
+			Factory:    eng.Factory,
+			RunTimeout: 30 * time.Minute,
+			Handle:     "machinist-bot",
+			PublicURL:  "https://machinist.example.com",
+			Trigger:    eng.Trigger,
+		})
+		if err := restarted.Complete(ctx, req.RunID, protocol.Completion{
+			State:    tickets.RunWaiting,
+			GateStep: "approve",
+			Checkpoint: &protocol.Checkpoint{
+				FailedStep: "approve",
+				HeadSHA:    "1111111",
+				BaseRef:    "origin/main",
+			},
+			Triggers: []protocol.TriggerRequest{
+				{Step: "start-deploy", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+			},
+		}); err != nil {
+			t.Fatalf("restarted Complete: %v", err)
+		}
+		children, err := store.ChildTickets(ctx, parent.ID)
+		if err != nil || len(children) != 1 {
+			t.Fatalf("children = %+v (err=%v), want 1", children, err)
+		}
+	})
+}
+
+func TestDeliverTriggersDropsPermanentErrorAndPreservesIdempotency(t *testing.T) {
+	store, intake, eng := newTriggerTestSetup(t)
+	ctx := t.Context()
+
+	parent, _, err := intake.Run(ctx, sources.RunRequest{
+		Key:    "parent-perm-err",
+		Preset: "parent",
+		Vars:   map[string]string{"repo": "owner/repo"},
+		Prompt: "Permanent error drop",
+	}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	req, err := eng.Assign(ctx, "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || req == nil {
+		t.Fatalf("Assign = %+v, err = %v", req, err)
+	}
+
+	var calls int
+	eng.Trigger = func(context.Context, engine.TriggerRequest) (tickets.Ticket, bool, error) {
+		calls++
+		return tickets.Ticket{}, false, errors.Join(engine.ErrPermanentTrigger, errors.New("preset removed"))
+	}
+	if err := eng.Complete(ctx, req.RunID, protocol.Completion{
+		State:    tickets.RunWaiting,
+		GateStep: "approve",
+		Checkpoint: &protocol.Checkpoint{
+			FailedStep: "approve",
+			HeadSHA:    "1111111",
+			BaseRef:    "origin/main",
+		},
+		Triggers: []protocol.TriggerRequest{
+			{Step: "start-deploy", Preset: "deploy", Vars: map[string]string{"environment": "staging"}},
+		},
+	}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
+	}
+	// Permanent failure was marked delivered; subsequent Tick must not retry it.
+	if err := eng.Tick(ctx); err != nil {
+		t.Fatalf("Tick after permanent drop: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("calls after Tick = %d, want 1 (must not retry permanent failure)", calls)
+	}
+	pending, err := store.PendingTriggers(ctx)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("PendingTriggers = %+v, err = %v", pending, err)
+	}
+	children, err := store.ChildTickets(ctx, parent.ID)
+	if err != nil || len(children) != 0 {
+		t.Fatalf("children = %+v, err = %v", children, err)
+	}
+}

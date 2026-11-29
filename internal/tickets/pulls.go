@@ -47,6 +47,9 @@ type PRUpdate struct {
 	// Reviews, when set, are the people's reviews. Machinist reads them once,
 	// when the pull request merges.
 	Reviews *Reviews
+	// Triggers, when set on a PRMerged update for a non-cancelled ticket, are
+	// persisted in the same transaction for durable child-job creation.
+	Triggers []PendingTrigger
 }
 
 // SetPRState records what GitHub says about a job's pull request. listed is
@@ -113,6 +116,11 @@ func (s *Store) SetPRState(ctx context.Context, listed Ticket, update PRUpdate) 
 					return err
 				}
 			}
+			if update.State == PRMerged && ticket.State != StateCancelled && len(update.Triggers) > 0 {
+				if err = insertPendingTriggers(ctx, tx, update.Triggers, s.now()); err != nil {
+					return err
+				}
+			}
 		}
 		current, err = loadTicket(ctx, tx, ticketID)
 		return err
@@ -137,6 +145,9 @@ type Shipped struct {
 	Message string
 	// Reviews, when set, are the people's reviews of a pull request that merged.
 	Reviews *Reviews
+	// Triggers, when set on a Merged update, are persisted in the same
+	// transaction for durable child-job creation.
+	Triggers []PendingTrigger
 }
 
 // SetShipping records a look at the pull request of a job that waits for its
@@ -161,6 +172,9 @@ func (s *Store) SetShipping(ctx context.Context, listed Ticket, shipped Shipped)
 			}
 			if err == nil {
 				err = deleteTicketCheckpoints(ctx, tx, ticket.ID, "")
+			}
+			if err == nil && len(shipped.Triggers) > 0 {
+				err = insertPendingTriggers(ctx, tx, shipped.Triggers, now)
 			}
 		case shipped.Failed:
 			_, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,shipping=NULL,updated_at=? WHERE id=?`, StateFailed, stamp(now), ticket.ID)
