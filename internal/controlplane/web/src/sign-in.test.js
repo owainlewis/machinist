@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { JSDOM } from "jsdom";
 import { createServer } from "vite";
 
-async function mountSignIn(context, { url, authStatus, fetchImpl }) {
+async function mountSignIn(context, { url, authStatus, fetchImpl, props = {} }) {
   const dom = new JSDOM('<div id="root"></div>', { url });
   const previous = new Map();
   for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
@@ -30,7 +30,7 @@ async function mountSignIn(context, { url, authStatus, fetchImpl }) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   root = createRoot(document.getElementById("root"));
   await act(async () => {
-    root.render(React.createElement(SignIn, { authStatus, onSignedIn: () => {} }));
+    root.render(React.createElement(SignIn, { authStatus, onSignedIn: () => {}, ...props }));
   });
 }
 
@@ -81,6 +81,47 @@ test("SignIn shows token creation helper hint immediately when token sign-in is 
   assert.equal(input.getAttribute("aria-describedby"), "token-hint");
   assert.match(hint.textContent, /machinist token create <name>/);
   assert.equal(document.querySelector('[role="alert"]'), null);
+});
+
+test("SignIn replaces a boot error with a token error that has no Retry button", { timeout: 30000 }, async context => {
+  let releaseSession;
+  let retries = 0;
+  await mountSignIn(context, {
+    url: "http://localhost/#/sign-in",
+    authStatus: { methods: [], token_signin_enabled: true },
+    props: { error: "boot failed", onRetry: async () => { retries += 1; } },
+    fetchImpl: async (url, options = {}) => {
+      if (url === "/api/v1/session" && options.method === "POST") {
+        await new Promise(resolve => { releaseSession = resolve; });
+        return { ok: false, status: 400, json: async () => ({ error: "invalid token" }) };
+      }
+      throw new Error(`unexpected ${url}`);
+    },
+  });
+  const bootAlert = document.querySelector('[role="alert"]');
+  assert.match(bootAlert.textContent, /boot failed/);
+  assert.ok(bootAlert.querySelector(".page-error-retry"), "boot error offers Retry");
+
+  const input = document.querySelector("#token");
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+  await act(async () => {
+    setValue.call(input, "bad-token");
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    document.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  });
+  assert.equal(document.querySelector('[role="alert"]'), null, "boot error stays cleared while sign-in is pending");
+
+  await act(async () => { releaseSession(); });
+  for (let i = 0; i < 20 && !document.querySelector('[role="alert"]'); i++) {
+    await act(() => new Promise(resolve => setTimeout(resolve, 10)));
+  }
+  const tokenAlert = document.querySelector('[role="alert"]');
+  assert.ok(tokenAlert, "expected token error banner");
+  assert.match(tokenAlert.textContent, /invalid token/);
+  assert.equal(tokenAlert.querySelector(".page-error-retry"), null, "token error has no Retry button");
+  assert.equal(retries, 0);
 });
 
 test("App passes boot /api/v1/auth/status fetch errors to SignIn and recovers on retry", { timeout: 30000 }, async context => {

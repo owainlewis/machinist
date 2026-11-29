@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
 import { Button } from "@/components/ui/button";
@@ -44,7 +44,13 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
   const githubEnabled = Array.isArray(authStatus.methods) && authStatus.methods.includes("github");
   const tokenEnabled = Boolean(authStatus.token_signin_enabled);
 
+  // Re-sync the banner only when the boot error prop itself changes. Local
+  // errors (token or invite failures) clear showingBootError and must not be
+  // overwritten by a boot error the user has already moved past.
+  const lastInitialError = useRef(initialError);
   useEffect(() => {
+    if (lastInitialError.current === initialError) return;
+    lastInitialError.current = initialError;
     if (initialError) {
       setError(initialError);
       setShowingBootError(true);
@@ -52,7 +58,7 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
       setError("");
       setShowingBootError(false);
     }
-  }, [initialError, showingBootError]);
+  }, [initialError]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const secret = parseInviteSecret(window.location.hash);
