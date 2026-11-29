@@ -1150,3 +1150,86 @@ test("failed workspace restore auto-expands, denied/timed-out gates resolve clea
   assert.match(manualRerun, /<h2>Attempt 2<\/h2>/);
   assert.match(manualRerun, /<h2>Attempt 1<\/h2>/);
 });
+
+test("JobPage handles SignedOutError in useRunsEvents, RunAgain, and CancelJob and drops unused useRunEvents", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/jobs/t_1" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "HTMLElement", "MouseEvent", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  const unauthorized = () => ({ ok: false, status: 401, json: async () => ({ error: "unauthorized" }) });
+  const ok = body => ({ ok: true, status: 200, json: async () => body });
+
+  let mode = "events-401";
+  let eventFetches = 0;
+  globalThis.fetch = async (url, options = {}) => {
+    if (/\/api\/v1\/runs\/[^/]+\/events/.test(url)) {
+      eventFetches += 1;
+      if (mode === "events-401") return unauthorized();
+      return ok({ events: [], cursor: 0 });
+    }
+    if (url === "/api/v1/tickets/t_1/rerun" && options.method === "POST") return unauthorized();
+    if (url === "/api/v1/tickets/t_1/cancel" && options.method === "POST") return unauthorized();
+    throw new Error(`unexpected ${url}`);
+  };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+
+  const mod = await server.ssrLoadModule("/src/job-page.jsx");
+  assert.equal("useRunEvents" in mod, false, "unused useRunEvents helper should be removed");
+  const { JobView } = mod;
+
+  // 1. 401 while polling run events calls onSignedOut and does not render a stale error banner.
+  let signedOutCalls = 0;
+  const onSignedOut = () => { signedOutCalls += 1; };
+  const activeDetail = {
+    ticket: { ...ticket, state: "working" },
+    entries: [],
+    runs: [{ id: "run_live", status: "running", runner: "vm-1", started_at: now }],
+  };
+  await act(async () => root.render(React.createElement(JobView, { detail: activeDetail, onSignedOut })));
+  for (let i = 0; i < 40 && signedOutCalls < 1; i++) {
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+  }
+  assert.equal(signedOutCalls, 1, "useRunsEvents must invoke onSignedOut on 401");
+  assert.equal(document.querySelector(".run .page-error"), null, "401 should sign out cleanly instead of showing a run error banner");
+  assert.equal(eventFetches, 1);
+
+  // 2. 401 on CancelJob calls onSignedOut.
+  mode = "ok-events";
+  await act(async () => root.render(React.createElement(JobView, { key: "cancel-401", detail: activeDetail, onSignedOut })));
+  const cancelBtn = [...document.querySelectorAll("button")].find(btn => btn.textContent.trim() === "Cancel");
+  assert.ok(cancelBtn);
+  await act(async () => cancelBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  for (let i = 0; i < 40 && signedOutCalls < 2; i++) {
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+  }
+  assert.equal(signedOutCalls, 2, "CancelJob must invoke onSignedOut on 401");
+
+  // 3. 401 on RunAgain calls onSignedOut.
+  const finishedDetail = {
+    ticket: { ...ticket, state: "failed" },
+    entries: [],
+    runs: [{ id: "run_done", status: "failed", runner: "vm-1", started_at: now, ended_at: now }],
+  };
+  await act(async () => root.render(React.createElement(JobView, { key: "rerun-401", detail: finishedDetail, onSignedOut })));
+  const rerunBtn = [...document.querySelectorAll("button")].find(btn => btn.textContent.trim() === "Run again");
+  assert.ok(rerunBtn);
+  await act(async () => rerunBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  for (let i = 0; i < 40 && signedOutCalls < 3; i++) {
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+  }
+  assert.equal(signedOutCalls, 3, "RunAgain must invoke onSignedOut on 401");
+});

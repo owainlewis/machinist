@@ -87,12 +87,16 @@ export function handsFreeMerges(cycle = {}) {
   return { merged, auto, rate: merged > 0 ? auto / merged : NaN };
 }
 
-// stewardDetail summarises PR Steward automatic retries for the Overview tile.
-export function stewardDetail(steward = {}, prs = null) {
-  const retries = steward?.retries || 0;
-  if (retries > 0) return plural(retries, "auto-retry", "auto-retries");
-  if (prs && !(prs.opened > 0 || prs.merged > 0)) return "No opened PRs";
-  return "No conflicts or CI fixes needed";
+// handsFreeDetail pairs the hands-free merge count with PR Steward saves
+// for the Overview Hands-free merges KPI tile.
+export function handsFreeDetail(cycle = {}, steward = {}) {
+  const { merged, auto } = handsFreeMerges(cycle);
+  const rescued = steward?.rescued || 0;
+  if (merged > 0) {
+    return `${formatCount(auto)} of ${plural(merged, "merged PR")} · ${plural(rescued, "PR Steward save")}`;
+  }
+  if (rescued > 0) return `No merged PRs · ${plural(rescued, "PR Steward save")}`;
+  return "No merged PRs";
 }
 
 // hasDashboardActivity reports whether /api/v1/stats contains any jobs, runs,
@@ -117,15 +121,12 @@ export function dashboardEmptyState(stats, { repo = "" } = {}) {
   return hasWorkspaceHistory ? "filtered" : "workspace";
 }
 
-// jobsDetail summarises job counts for the Overview Jobs stat tile, surfacing
-// waiting gate jobs when any exist.
-export function jobsDetail(jobs = {}) {
-  const parts = [
-    `${formatCount(jobs?.done)} done`,
-    `${formatCount(jobs?.active)} active`,
-  ];
+// jobsDetail summarises active/waiting job counts and run success rate for
+// the Overview Jobs KPI tile.
+export function jobsDetail(jobs = {}, successRate = null) {
+  const parts = [`${formatCount(jobs?.active)} active`];
   if ((jobs?.waiting || 0) > 0) parts.push(`${formatCount(jobs.waiting)} waiting`);
-  parts.push(`${formatCount(jobs?.failed)} failed`);
+  parts.push(Number.isFinite(successRate) ? `${formatPercent(successRate)} run success` : "No finished runs");
   return parts.join(" · ");
 }
 
