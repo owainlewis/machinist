@@ -150,9 +150,13 @@ function parseGateOutcomeEntry(entry) {
   if (/^Gate timed out(?:\.| after )/.test(trimmed)) {
     return { state: "timed_out", decided_by: "", reason: "", time: Date.parse(entry.created_at) };
   }
-  const deniedBy = /^Denied by ([^.:]+)(?:\.|:\s*([\s\S]*))$/.exec(trimmed);
+  const deniedByWithReason = /^Denied by ([^:]+):\s*([\s\S]*)$/.exec(trimmed);
+  if (deniedByWithReason) {
+    return { state: "denied", decided_by: deniedByWithReason[1].trim(), reason: deniedByWithReason[2].trim(), time: Date.parse(entry.created_at) };
+  }
+  const deniedBy = /^Denied by (.+)\.$/.exec(trimmed);
   if (deniedBy) {
-    return { state: "denied", decided_by: deniedBy[1].trim(), reason: (deniedBy[2] || "").trim(), time: Date.parse(entry.created_at) };
+    return { state: "denied", decided_by: deniedBy[1].trim(), reason: "", time: Date.parse(entry.created_at) };
   }
   const denied = /^Denied(?:\.|:\s*([\s\S]*))$/.exec(trimmed);
   if (denied) {
@@ -169,7 +173,7 @@ function pickEntryInWindow(candidates, afterTime, beforeTime) {
     if (Number.isFinite(beforeTime) && item.time > beforeTime + 1000) return false;
     return true;
   });
-  return bounded[0] || candidates[candidates.length - 1];
+  return bounded[0] || null;
 }
 
 function resolveGateDecision(stepName, { continued, isLatest, isLastGateInGroup, ticket, entries, runEndedAt, nextBoundaryAt }) {
@@ -333,7 +337,8 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
   }
 
   const lastRun = runs[runs.length - 1];
-  if (lastRun.status === "waiting" && (lastResolvedGateState === "waiting" || lastResolvedGateState === "approved")) {
+  const resumingAfterGate = lastResolvedGateState === "approved" && ticket?.state === "working";
+  if (lastRun.status === "waiting" && (lastResolvedGateState === "waiting" || resumingAfterGate)) {
     const gateIndex = lastGateName ? order.indexOf(lastGateName) : -1;
     for (let pos = gateIndex + 1; pos < order.length; pos += 1) {
       const existing = byName.get(order[pos]);
@@ -362,7 +367,7 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
   let status = lastRun.status;
   if (lastRun.status === "waiting") {
     if (lastResolvedGateState === "waiting") status = "waiting";
-    else if (lastResolvedGateState === "approved") status = "queued";
+    else if (resumingAfterGate) status = "queued";
     else if (lastResolvedGateState === "denied") status = "denied";
     else if (lastResolvedGateState === "timed_out") status = "timed_out";
     else status = "cancelled";

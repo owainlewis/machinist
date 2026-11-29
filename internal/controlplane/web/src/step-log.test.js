@@ -363,3 +363,90 @@ test("stitchExecution handles multi-gate presets and denied or timed-out gates",
   assert.equal(timedOut.list[1].state, "timed_out");
   assert.equal(stepTime(timedOut.list[1]), "");
 });
+
+test("stitchExecution parses dotted denier names and keeps gate outcome entries scoped to their attempt window", () => {
+  const attempt1 = {
+    id: "run_1",
+    status: "waiting",
+    started_at: "2026-11-29T10:00:00Z",
+    ended_at: "2026-11-29T10:01:00Z",
+    stages: [
+      { name: "checkout", kind: "step", state: "succeeded", duration_millis: 2000 },
+      { name: "approve", kind: "gate", state: "waiting" },
+      { name: "deploy", kind: "step", state: "skipped" },
+    ],
+  };
+
+  // Dotted email denier with reason on a prior attempt.
+  const deniedWithEmail = stitchExecution([attempt1], {}, {
+    ticket: { state: "done" },
+    entries: [
+      { kind: "message", author: "machinist", body: "Denied by alice@example.com: Needs security review.", created_at: "2026-11-29T10:02:00Z" },
+    ],
+    isLatest: false,
+    nextExecutionStartedAt: "2026-11-29T10:05:00Z",
+  });
+  assert.equal(deniedWithEmail.status, "denied");
+  assert.equal(deniedWithEmail.list[1].state, "denied");
+  assert.equal(deniedWithEmail.list[1].decided_by, "alice@example.com");
+  assert.equal(deniedWithEmail.list[1].reason, "Needs security review.");
+
+  // Dotted username denier without reason on a prior attempt.
+  const deniedWithDottedUser = stitchExecution([attempt1], {}, {
+    ticket: { state: "done" },
+    entries: [
+      { kind: "message", author: "machinist", body: "Denied by alice.smith.", created_at: "2026-11-29T10:02:00Z" },
+    ],
+    isLatest: false,
+    nextExecutionStartedAt: "2026-11-29T10:05:00Z",
+  });
+  assert.equal(deniedWithDottedUser.status, "denied");
+  assert.equal(deniedWithDottedUser.list[1].state, "denied");
+  assert.equal(deniedWithDottedUser.list[1].decided_by, "alice.smith");
+  assert.equal(deniedWithDottedUser.list[1].reason, "");
+
+  // Attempt 1 was cancelled before Attempt 2 started; Attempt 2 was denied later.
+  // Attempt 1 must not borrow Attempt 2's denial from outside its [ended_at, nextExecutionStartedAt] window.
+  const cancelledBeforeRetry = stitchExecution([attempt1], {}, {
+    ticket: { state: "cancelled", gate: { decision: "denied", decided_by: "bob", reason: "Second attempt rejected" } },
+    entries: [
+      { kind: "message", author: "machinist", body: "Denied by bob: Second attempt rejected", created_at: "2026-11-29T10:15:00Z" },
+    ],
+    isLatest: false,
+    nextExecutionStartedAt: "2026-11-29T10:10:00Z",
+  });
+  assert.equal(cancelledBeforeRetry.status, "cancelled");
+  assert.equal(cancelledBeforeRetry.list[1].state, "cancelled");
+  assert.equal(cancelledBeforeRetry.list[1].decided_by, "");
+  assert.equal(cancelledBeforeRetry.list[1].reason, "");
+});
+
+test("stitchExecution only marks approved waiting runs as queued/pending while ticket is working", () => {
+  const waitingRun = {
+    id: "run_1",
+    status: "waiting",
+    started_at: "2026-11-29T10:00:00Z",
+    ended_at: "2026-11-29T10:01:00Z",
+    stages: [
+      { name: "checkout", kind: "step", state: "succeeded", duration_millis: 2000 },
+      { name: "approve", kind: "gate", state: "waiting" },
+      { name: "deploy", kind: "step", state: "skipped" },
+    ],
+  };
+
+  const resuming = stitchExecution([waitingRun], {}, {
+    ticket: { state: "working", gate: { decision: "approved", decided_by: "alice", reason: "Ship it" } },
+    isLatest: true,
+  });
+  assert.equal(resuming.status, "queued");
+  assert.equal(resuming.list[1].state, "approved");
+  assert.equal(resuming.list[2].state, "pending");
+
+  const cancelledAfterApproval = stitchExecution([waitingRun], {}, {
+    ticket: { state: "cancelled", gate: { decision: "approved", decided_by: "alice", reason: "Ship it" } },
+    isLatest: true,
+  });
+  assert.equal(cancelledAfterApproval.status, "cancelled");
+  assert.equal(cancelledAfterApproval.list[1].state, "approved");
+  assert.equal(cancelledAfterApproval.list[2].state, "skipped");
+});

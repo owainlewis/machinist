@@ -761,3 +761,48 @@ func TestChildJobViewsDeniedGateAndFailureSummary(t *testing.T) {
 		t.Fatalf("failed child steps = %+v", failed.Steps)
 	}
 }
+
+func TestBuildChildStepsApprovedThenCancelledKeepsPostGateStepsSkipped(t *testing.T) {
+	preset := []stepView{
+		{Name: "plan"},
+		{Name: "approve"},
+		{Name: "apply"},
+	}
+	runs := []tickets.Run{
+		{
+			ID:     "run_1",
+			Status: tickets.RunWaiting,
+			Stages: []protocol.StageResult{
+				{Name: "plan", Kind: "step", State: "succeeded", DurationMillis: 1200},
+				{Name: "approve", Kind: "gate", State: protocol.StageWaiting},
+				{Name: "apply", Kind: "step", State: protocol.StageSkipped},
+			},
+		},
+	}
+
+	resumingChild := tickets.Ticket{
+		State: tickets.StateWorking,
+		Gate:  &tickets.Gate{Step: "approve", Decision: tickets.GateDecisionApproved},
+	}
+	wantResuming := []childStepView{
+		{Name: "plan", State: "succeeded", DurationMillis: 1200},
+		{Name: "approve", State: "approved"},
+		{Name: "apply", State: "pending"},
+	}
+	if got := buildChildSteps(preset, resumingChild, runs, nil, JobQueued); !slices.Equal(got, wantResuming) {
+		t.Fatalf("resuming child steps = %+v, want %+v", got, wantResuming)
+	}
+
+	cancelledChild := tickets.Ticket{
+		State: tickets.StateCancelled,
+		Gate:  &tickets.Gate{Step: "approve", Decision: tickets.GateDecisionApproved},
+	}
+	wantCancelled := []childStepView{
+		{Name: "plan", State: "succeeded", DurationMillis: 1200},
+		{Name: "approve", State: "approved"},
+		{Name: "apply", State: "skipped"},
+	}
+	if got := buildChildSteps(preset, cancelledChild, runs, nil, JobCancelled); !slices.Equal(got, wantCancelled) {
+		t.Fatalf("cancelled-after-approval child steps = %+v, want %+v", got, wantCancelled)
+	}
+}

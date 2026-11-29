@@ -335,7 +335,9 @@ func buildChildSteps(preset []stepView, child tickets.Ticket, runs []tickets.Run
 			switch {
 			case child.Gate != nil && child.Gate.Decision == tickets.GateDecisionApproved:
 				existing.State = tickets.GateDecisionApproved
-				gateResolved = true
+				if resumingAfterGate {
+					gateResolved = true
+				}
 			case child.Gate != nil && child.Gate.Decision == tickets.GateDecisionDenied:
 				existing.State = tickets.GateDecisionDenied
 			case child.Gate != nil && child.Gate.Decision == tickets.GateDecisionTimedOut:
