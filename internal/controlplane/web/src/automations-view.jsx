@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { CalendarClock, Pencil, Play, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { CalendarClock, LoaderCircle, Pencil, Play, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
 import { harnessLabel } from "./agents.js";
 import { api, SignedOutError } from "./api.js";
@@ -73,7 +74,8 @@ function AutomationRow({ automation, running, now, canRun, confirmingDelete, del
       {canRun && <div className="automation-actions">
         {confirmingDelete
           ? <>
-            <Button type="button" variant="destructive" size="sm" disabled={deleting} onClick={() => onConfirmDelete(automation)}>
+            <Button type="button" variant="destructive" size="sm" disabled={deleting} aria-busy={deleting || undefined} onClick={() => onConfirmDelete(automation)}>
+              {deleting && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
               {deleting ? "Deleting" : "Delete"}
             </Button>
             <Button type="button" variant="outline" size="sm" disabled={deleting} onClick={onCancelDelete}>Cancel</Button>
@@ -363,7 +365,10 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
           <span className="field-hint new-job-shortcut">Ctrl or ⌘ + Enter</span>
           <div className="modal-foot-actions">
             <Button type="button" variant="outline" onClick={onClose} disabled={pending}>Cancel</Button>
-            <Button type="submit" disabled={!ready}>{pending ? "Saving" : (editing ? "Save changes" : "Create automation")}</Button>
+            <Button type="submit" disabled={!ready} aria-busy={pending || undefined}>
+              {pending && <LoaderCircle className="size-4 state-working" aria-hidden="true" />}
+              {pending ? "Saving" : (editing ? "Save changes" : "Create automation")}
+            </Button>
           </div>
         </footer>
       </form>
@@ -570,8 +575,8 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
           <span className="field-hint new-job-shortcut">Ctrl or ⌘ + Enter</span>
           <div className="modal-foot-actions">
             <Button type="button" variant="outline" onClick={onClose} disabled={pending}>Cancel</Button>
-            <Button type="submit" disabled={!ready}>
-              <Play className="size-4" aria-hidden="true" />
+            <Button type="submit" disabled={!ready} aria-busy={pending || undefined}>
+              {pending ? <LoaderCircle className="size-4 state-working" aria-hidden="true" /> : <Play className="size-4" aria-hidden="true" />}
               {pending ? "Starting" : "Run now"}
             </Button>
           </div>
@@ -586,7 +591,9 @@ export function AutomationsView({ running = new Set(), runners = [], role = "adm
   const onlineHarnesses = onlineHarnessSet(runners);
   const [automations, setAutomations] = useState([]);
   const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [retrying, setRetrying] = useState(false);
   const [selected, setSelected] = useState(null);
   const [editing, setEditing] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState("");
@@ -597,6 +604,15 @@ export function AutomationsView({ running = new Set(), runners = [], role = "adm
   const loaderRef = useRef(null);
 
   const refresh = useCallback(() => loaderRef.current?.refresh(), []);
+  const retry = useCallback(async () => {
+    if (!loaderRef.current) return;
+    setRetrying(true);
+    try {
+      await loaderRef.current.refresh();
+    } finally {
+      setRetrying(false);
+    }
+  }, []);
 
   useEffect(() => {
     let stopped = false;
@@ -608,12 +624,12 @@ export function AutomationsView({ running = new Set(), runners = [], role = "adm
           const list = Array.isArray(result.status?.automations) ? result.status.automations : [];
           setAutomations(list);
           setNow(Date.now());
-          setError("");
+          setLoadError("");
           setLoaded(true);
         } else if (result.message === new SignedOutError().message) {
           onSignedOutRef.current?.();
         } else {
-          setError(result.message);
+          setLoadError(result.message);
         }
       },
     });
@@ -628,14 +644,14 @@ export function AutomationsView({ running = new Set(), runners = [], role = "adm
 
   async function deleteAutomation(automation) {
     setDeleting(true);
-    setError("");
+    setActionError("");
     try {
       await api(automationPath(automation.name), { method: "DELETE" });
       setConfirmDelete("");
       await refresh();
     } catch (failure) {
       if (failure instanceof SignedOutError) onSignedOutRef.current?.();
-      else setError(failure.message);
+      else setActionError(failure.message);
     } finally {
       setDeleting(false);
     }
@@ -648,9 +664,10 @@ export function AutomationsView({ running = new Set(), runners = [], role = "adm
     : null;
 
   return <>
-    {error && <p className="form-error" role="alert">{error}</p>}
-    {!loaded && !error && <p className="page-note" role="status">Loading automations</p>}
-    {loaded && !error && automations.length === 0 && <AutomationsEmpty canRun={canRun} onNew={onOpenCreate} />}
+    {loadError && <ErrorBanner message={loadError} onRetry={retry} retrying={retrying} />}
+    {actionError && <ErrorBanner message={actionError} />}
+    {!loaded && !loadError && <p className="page-note" role="status">Loading automations</p>}
+    {loaded && !loadError && automations.length === 0 && <AutomationsEmpty canRun={canRun} onNew={onOpenCreate} />}
     {loaded && automations.length > 0 && <div className="list-card table-scroll">
       <table className="automations">
         <thead>

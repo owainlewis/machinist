@@ -1,7 +1,9 @@
 import React, { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, CircleAlert, Copy, ExternalLink, FileCode2, GitFork, Plus, RefreshCw, ShieldCheck, ShieldOff, Terminal, Trash2, X } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Copy, ExternalLink, FileCode2, GitFork, LoaderCircle, Plus, RefreshCw, ShieldCheck, ShieldOff, Terminal, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
+import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadge, AgentBadges } from "./agent-badge.jsx";
@@ -27,7 +29,14 @@ function useResource(paths, onSignedOut) {
   const [data, setDataState] = useState(() => resourceCache.get(key) ?? null);
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const version = useRef(0);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const setData = useCallback(next => {
     version.current += 1;
@@ -40,30 +49,34 @@ function useResource(paths, onSignedOut) {
     setRefreshing(false);
   }, [key]);
 
-  useEffect(() => {
-    let cancelled = false;
+  const fetchAll = useCallback(async ({ manual = false } = {}) => {
     const generation = cacheGeneration;
     const requestVersion = version.current;
-    setRefreshing(true);
-    Promise.all(key.split(" ").map(path => api(path)))
-      .then(found => {
-        if (cancelled || generation !== cacheGeneration || requestVersion !== version.current) return;
-        resourceCache.set(key, found);
-        setDataState(found);
-        setError("");
-      })
-      .catch(failure => {
-        if (cancelled || generation !== cacheGeneration || requestVersion !== version.current) return;
-        if (failure instanceof SignedOutError) onSignedOut();
-        else setError(sentence(failure.message));
-      })
-      .finally(() => {
-        if (!cancelled && generation === cacheGeneration && requestVersion === version.current) setRefreshing(false);
-      });
-    return () => { cancelled = true; };
+    if (manual) setRetrying(true);
+    else setRefreshing(true);
+    try {
+      const found = await Promise.all(key.split(" ").map(path => api(path)));
+      if (!mounted.current || generation !== cacheGeneration || requestVersion !== version.current) return;
+      resourceCache.set(key, found);
+      setDataState(found);
+      setError("");
+    } catch (failure) {
+      if (!mounted.current || generation !== cacheGeneration || requestVersion !== version.current) return;
+      if (failure instanceof SignedOutError) onSignedOut();
+      else setError(sentence(failure.message));
+    } finally {
+      if (manual && mounted.current) setRetrying(false);
+      else if (mounted.current && generation === cacheGeneration && requestVersion === version.current) setRefreshing(false);
+    }
   }, [key, onSignedOut]);
 
-  return { data, error, refreshing, setData };
+  useEffect(() => {
+    fetchAll();
+  }, [fetchAll]);
+
+  const retry = useCallback(() => fetchAll({ manual: true }), [fetchAll]);
+
+  return { data, error, refreshing, retrying, retry, setData };
 }
 
 function FactsSkeleton({ rows }) {
@@ -202,12 +215,12 @@ function DocsLink({ href, children }) {
 const docs = "https://github.com/owainlewis/machinist/blob/main/docs/";
 
 export function GitHubPage({ onSignedOut }) {
-  const { data, error, refreshing } = useResource(["/api/v1/settings/github"], onSignedOut);
+  const { data, error, refreshing, retrying, retry } = useResource(["/api/v1/settings/github"], onSignedOut);
   const settings = data?.[0];
   const loading = !settings && !error;
   return <>
     <SettingsHead title="GitHub" sub={settings && githubLine(settings)} loading={loading} refreshing={Boolean(settings && refreshing)} />
-    {error && <p className="form-error" role="alert">{error}</p>}
+    {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
     {loading && <GitHubSkeleton />}
     {settings && <>
       <Facts label="GitHub settings">
@@ -252,7 +265,7 @@ function BranchRow({ repo }) {
 }
 
 export function LinearPage({ onSignedOut }) {
-  const { data, error, refreshing } = useResource(["/api/v1/settings/linear"], onSignedOut);
+  const { data, error, refreshing, retrying, retry } = useResource(["/api/v1/settings/linear"], onSignedOut);
   const linear = data?.[0];
   const loading = !linear && !error;
   return <>
@@ -265,7 +278,7 @@ export function LinearPage({ onSignedOut }) {
     >
       {linear && <OnOff on={linear.enabled} />}
     </SettingsHead>
-    {error && <p className="form-error" role="alert">{error}</p>}
+    {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
     {loading && <LinearSkeleton />}
     {linear && !linear.enabled && <section className="panel settings-howto" aria-labelledby="linear-howto">
       <h2 id="linear-howto" className="chart-title">Turn on Linear</h2>
@@ -304,7 +317,7 @@ function EnvNames({ names }) {
 }
 
 export function TokensPage({ onSignedOut }) {
-  const { data, error, refreshing, setData } = useResource(["/api/v1/tokens"], onSignedOut);
+  const { data, error, refreshing, retrying, retry, setData } = useResource(["/api/v1/tokens"], onSignedOut);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [kind, setKind] = useState("operator");
@@ -313,9 +326,11 @@ export function TokensPage({ onSignedOut }) {
   const [copyError, setCopyError] = useState("");
   const [confirming, setConfirming] = useState(null);
   const [showRevoked, setShowRevoked] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState(null);
   const [failure, setFailure] = useState("");
   const copyTimer = useRef(null);
+  const busy = Boolean(busyAction);
+  const creatingBusy = busyAction?.kind === "create";
   const tokens = data?.[0].tokens;
   const activeTokens = tokens ? tokens.filter(token => !token.revoked_at) : null;
   const revokedTokens = tokens ? tokens.filter(token => Boolean(token.revoked_at)) : [];
@@ -348,20 +363,7 @@ export function TokensPage({ onSignedOut }) {
     if (!revealed) return;
     setCopyError("");
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(revealed.token);
-      } else {
-        const field = document.createElement("textarea");
-        field.value = revealed.token;
-        field.setAttribute("readonly", "");
-        field.style.position = "fixed";
-        field.style.opacity = "0";
-        document.body.appendChild(field);
-        field.select();
-        const ok = document.execCommand?.("copy");
-        document.body.removeChild(field);
-        if (!ok) throw new Error("clipboard unavailable");
-      }
+      await copyText(revealed.token);
       setCopied(true);
       window.clearTimeout(copyTimer.current);
       copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
@@ -374,7 +376,8 @@ export function TokensPage({ onSignedOut }) {
   async function create(event) {
     event.preventDefault();
     if (!nameCheck.name || nameCheck.error || busy) return;
-    setBusy(true);
+    setBusyAction({ kind: "create" });
+    setFailure("");
     try {
       const body = { name: nameCheck.name, role: selectedKind.role };
       if (selectedKind.scope) body.scope = selectedKind.scope;
@@ -393,12 +396,13 @@ export function TokensPage({ onSignedOut }) {
       if (problem instanceof SignedOutError) onSignedOut();
       else setFailure(sentence(problem.message));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   }
 
   async function regenerate(token) {
-    setBusy(true);
+    setBusyAction({ kind: "regenerate", name: token.name });
+    setFailure("");
     try {
       const next = await api(`/api/v1/tokens/${encodeURIComponent(token.name)}/regenerate`, { method: "POST" });
       setData([{ tokens: next.tokens }]);
@@ -412,12 +416,13 @@ export function TokensPage({ onSignedOut }) {
       if (problem instanceof SignedOutError) onSignedOut();
       else setFailure(sentence(problem.message));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   }
 
   async function revoke(token) {
-    setBusy(true);
+    setBusyAction({ kind: "revoke", name: token.name });
+    setFailure("");
     try {
       const next = await api(`/api/v1/tokens/${encodeURIComponent(token.name)}`, { method: "DELETE" });
       if (!next) { onSignedOut(); return; }
@@ -429,7 +434,7 @@ export function TokensPage({ onSignedOut }) {
       if (problem instanceof SignedOutError) onSignedOut();
       else setFailure(sentence(problem.message));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   }
 
@@ -449,19 +454,22 @@ export function TokensPage({ onSignedOut }) {
       <div className="token-form-fields">
         <div>
           <label className="field-label" htmlFor="token-name">Name</label>
-          <input id="token-name" className="field-control" value={name} onChange={event => setName(event.target.value)} placeholder="e.g. owain, grokbot, or mac-mini" autoComplete="off" autoFocus />
+          <input id="token-name" className="field-control" value={name} onChange={event => setName(event.target.value)} placeholder="e.g. owain, grokbot, or mac-mini" autoComplete="off" autoFocus disabled={busy} />
           {nameCheck.error && <p className="form-error">{nameCheck.error}</p>}
         </div>
         <div>
           <label className="field-label" htmlFor="token-role">Role</label>
-          <Select id="token-role" value={kind} onChange={setKind}>
+          <Select id="token-role" value={kind} onChange={setKind} disabled={busy}>
             {tokenKinds.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </Select>
           <p className="ticket-meta token-role-hint">{selectedKind.hint}</p>
         </div>
       </div>
       <div className="token-form-actions">
-        <Button type="submit" size="sm" disabled={!nameCheck.name || Boolean(nameCheck.error) || busy}>{busy ? "Creating" : "Create token"}</Button>
+        <Button type="submit" size="sm" disabled={!nameCheck.name || Boolean(nameCheck.error) || busy} aria-busy={creatingBusy || undefined}>
+          {creatingBusy && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
+          {creatingBusy ? "Creating" : "Create token"}
+        </Button>
         <Button type="button" variant="ghost" size="sm" onClick={closeCreate} disabled={busy}>Cancel</Button>
       </div>
     </form>}
@@ -481,11 +489,11 @@ export function TokensPage({ onSignedOut }) {
       </div>
       {copyError && <p className="form-error" role="alert">{copyError}</p>}
     </section>}
-    {error && <p className="form-error" role="alert">{error}</p>}
-    {failure && <p className="form-error" role="alert">{failure}</p>}
+    {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
+    {failure && <ErrorBanner message={failure} />}
     {loading && <TokensSkeleton />}
     {activeTokens && (activeTokens.length
-      ? <ul className="list" aria-label="Tokens">{activeTokens.map(token => <TokenRow key={`${token.name}-${token.created_at}`} token={token} busy={busy} confirming={confirming?.name === token.name ? confirming.kind : ""} onAskRegenerate={() => setConfirming({ kind: "regenerate", name: token.name })} onAskRevoke={() => setConfirming({ kind: "revoke", name: token.name })} onCancel={() => setConfirming(null)} onRegenerate={() => regenerate(token)} onRevoke={() => revoke(token)} />)}</ul>
+      ? <ul className="list" aria-label="Tokens">{activeTokens.map(token => <TokenRow key={`${token.name}-${token.created_at}`} token={token} busy={busy} activeAction={busyAction?.name === token.name ? busyAction.kind : ""} confirming={confirming?.name === token.name ? confirming.kind : ""} onAskRegenerate={() => setConfirming({ kind: "regenerate", name: token.name })} onAskRevoke={() => setConfirming({ kind: "revoke", name: token.name })} onCancel={() => setConfirming(null)} onRegenerate={() => regenerate(token)} onRevoke={() => revoke(token)} />)}</ul>
       : <p className="empty">No active tokens.</p>)}
     {revokedTokens.length > 0 && <div className="token-revoked-section">
       <Button type="button" variant="ghost" size="sm" className="token-revoked-toggle" aria-expanded={showRevoked} onClick={() => setShowRevoked(open => !open)}>
@@ -497,10 +505,12 @@ export function TokensPage({ onSignedOut }) {
   </>;
 }
 
-function TokenRow({ token, busy, confirming, onAskRegenerate, onAskRevoke, onCancel, onRegenerate, onRevoke }) {
+function TokenRow({ token, busy, activeAction = "", confirming, onAskRegenerate, onAskRevoke, onCancel, onRegenerate, onRevoke }) {
   const [role, about] = roleLabel(token.role, token.scope);
   const scope = scopeLabel(token.scope);
   const revoked = Boolean(token.revoked_at);
+  const regenerating = activeAction === "regenerate";
+  const revoking = activeAction === "revoke";
   return <li className="settings-row token-row" data-revoked={revoked || undefined}>
     <div className="settings-row-main">
       <strong>{token.name}</strong>
@@ -517,12 +527,18 @@ function TokenRow({ token, busy, confirming, onAskRegenerate, onAskRevoke, onCan
       {confirming === "regenerate" && <span className="token-confirm" role="group" aria-label={`Regenerate ${token.name}?`}>
         <span className="ticket-meta">{token.current ? "Your old token stops working. This browser stays signed in." : token.role === "runner" ? "Its old token stops working; update the runner." : "Its old token stops working."}</span>
         <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy}>Cancel</Button>
-        <Button variant="outline" size="sm" onClick={onRegenerate} disabled={busy}>Regenerate</Button>
+        <Button variant="outline" size="sm" onClick={onRegenerate} disabled={busy} aria-busy={regenerating || undefined}>
+          {regenerating && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
+          {regenerating ? "Regenerating" : "Regenerate"}
+        </Button>
       </span>}
       {confirming === "revoke" && <span className="token-confirm" role="group" aria-label={`Revoke ${token.name}?`}>
         <span className="ticket-meta">{token.current ? "This signs you out." : token.role === "runner" ? "Its runner stops." : token.scope ? "Its API and MCP access ends." : "Its sign-ins end."}</span>
         <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy}>Keep</Button>
-        <Button variant="outline" size="sm" className="text-danger" onClick={onRevoke} disabled={busy}>Revoke</Button>
+        <Button variant="outline" size="sm" className="text-danger" onClick={onRevoke} disabled={busy} aria-busy={revoking || undefined}>
+          {revoking && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
+          {revoking ? "Revoking" : "Revoke"}
+        </Button>
       </span>}
     </div>
     <dl className="token-times">
@@ -730,7 +746,7 @@ function AgentGroupRow({ group, fileAgentsByName }) {
 }
 
 export function PresetsPage({ onSignedOut }) {
-  const { data, error, refreshing } = useResource(["/api/v1/presets", "/api/v1/agents"], onSignedOut);
+  const { data, error, refreshing, retrying, retry } = useResource(["/api/v1/presets", "/api/v1/agents"], onSignedOut);
   const [presets, agents] = data || [];
   const [showPresetSpecific, setShowPresetSpecific] = useState(false);
   const [showUnused, setShowUnused] = useState(false);
@@ -759,7 +775,7 @@ export function PresetsPage({ onSignedOut }) {
         </li>)}
       </ul>
     </div>}
-    {error && <p className="form-error" role="alert">{error}</p>}
+    {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
     {loading && <PresetsSkeleton />}
     {data && <>
       <section className="settings-section" aria-labelledby="presets-title">

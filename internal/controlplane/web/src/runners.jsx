@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Trash2 } from "lucide-react";
+import React, { useCallback, useState } from "react";
+import { LoaderCircle, Trash2 } from "lucide-react";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
 import { harnessLabel, harnessList, labelList } from "./agents.js";
@@ -8,6 +8,7 @@ import { relativeTime } from "./display.jsx";
 import { formatDuration } from "./jobs.js";
 import { jobHref } from "./routes.js";
 import { Button } from "@/components/ui/button";
+import { ErrorBanner } from "@/components/ui/error-banner";
 
 // A runner sends a heartbeat every 30 seconds while it is running work.
 const onlineWindowMillis = 90_000;
@@ -118,25 +119,28 @@ function RemoveRunner({ runner, onRemoved, onSignedOut }) {
   const [error, setError] = useState("");
   async function remove() {
     setBusy(true);
+    setError("");
     try {
       await api(`/api/v1/runners/${encodeURIComponent(runner.name)}`, { method: "DELETE" });
-      setError("");
+      setConfirming(false);
       await onRemoved?.();
     } catch (failure) {
       if (failure instanceof SignedOutError) onSignedOut?.();
       else setError(failure.message);
     } finally {
       setBusy(false);
-      setConfirming(false);
     }
   }
   return <div className="runner-actions">
     {error && <span className="form-error" role="alert">{error}</span>}
-    {!confirming && <Button variant="ghost" size="sm" onClick={() => setConfirming(true)} disabled={busy} aria-label={`Remove ${runner.name}`}><Trash2 className="size-3.5" aria-hidden="true" />Remove</Button>}
+    {!confirming && <Button variant="ghost" size="sm" onClick={() => { setError(""); setConfirming(true); }} disabled={busy} aria-label={`Remove ${runner.name}`}><Trash2 className="size-3.5" aria-hidden="true" />Remove</Button>}
     {confirming && <span className="token-confirm" role="group" aria-label={`Remove ${runner.name}?`}>
       <span className="ticket-meta">It comes back if it asks for work again.</span>
-      <Button variant="ghost" size="sm" onClick={() => setConfirming(false)} disabled={busy}>Keep</Button>
-      <Button variant="outline" size="sm" className="text-danger" onClick={remove} disabled={busy}>Remove</Button>
+      <Button variant="ghost" size="sm" onClick={() => { setError(""); setConfirming(false); }} disabled={busy}>Keep</Button>
+      <Button variant="outline" size="sm" className="text-danger" onClick={remove} disabled={busy} aria-busy={busy || undefined}>
+        {busy && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
+        {busy ? "Removing" : "Remove"}
+      </Button>
     </span>}
   </div>;
 }
@@ -165,6 +169,16 @@ function Runner({ runner, canRemove, onChange, onSignedOut }) {
 }
 
 export function RunnersPage({ runners = [], queue, loaded, error, role = "admin", onChange, onSignedOut }) {
+  const [retrying, setRetrying] = useState(false);
+  const retry = useCallback(async () => {
+    if (!onChange) return;
+    setRetrying(true);
+    try {
+      await onChange();
+    } finally {
+      setRetrying(false);
+    }
+  }, [onChange]);
   const canRemove = role === "admin";
   const waiting = queueLine(queue);
   const waits = harnessWaits(queue);
@@ -183,7 +197,7 @@ export function RunnersPage({ runners = [], queue, loaded, error, role = "admin"
         {runners.length > 0 && <p className="page-sub">{fleetSummary(runners)}{waiting && `. ${waiting}`}</p>}
       </div>
     </header>
-    {error && <p className="form-error" role="alert">{error}</p>}
+    {error && <ErrorBanner message={error} onRetry={onChange ? retry : undefined} retrying={retrying} />}
     {!loaded && !error && <p className="page-note" role="status">Loading runners</p>}
     {loaded && !runners.length && <p className="empty">No runner has connected yet. Run <code>machinist runner start</code> on a machine or cluster.</p>}
     {stalled(runners, queue) && <p className="page-warning" role="status">No runner is online, so waiting runs cannot start.</p>}
