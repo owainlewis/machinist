@@ -88,9 +88,33 @@ export function handsFreeMerges(cycle = {}) {
 }
 
 // stewardDetail summarises PR Steward automatic retries for the Overview tile.
-export function stewardDetail(steward = {}) {
+export function stewardDetail(steward = {}, prs = null) {
   const retries = steward?.retries || 0;
-  return retries > 0 ? plural(retries, "auto-retry", "auto-retries") : "No conflicts or CI fixes needed";
+  if (retries > 0) return plural(retries, "auto-retry", "auto-retries");
+  if (prs && !(prs.opened > 0 || prs.merged > 0)) return "No opened PRs";
+  return "No conflicts or CI fixes needed";
+}
+
+// hasDashboardActivity reports whether /api/v1/stats contains any jobs, runs,
+// or pull requests in the selected range.
+export function hasDashboardActivity(stats) {
+  if (!stats) return false;
+  return (stats.jobs?.total || 0) > 0
+    || (stats.runs?.total || 0) > 0
+    || (stats.prs?.opened || 0) > 0
+    || (stats.prs?.merged || 0) > 0;
+}
+
+// dashboardEmptyState distinguishes a brand-new workspace with no jobs yet
+// ("workspace") from an active workspace whose current repo/range filter
+// matched nothing ("filtered"), or null when the range has data.
+export function dashboardEmptyState(stats, { repo = "" } = {}) {
+  if (!stats || hasDashboardActivity(stats)) return null;
+  const hasWorkspaceHistory = Boolean(repo)
+    || (stats.repositories?.length || 0) > 0
+    || (stats.repos?.length || 0) > 0
+    || (stats.month_spend?.runs || 0) > 0;
+  return hasWorkspaceHistory ? "filtered" : "workspace";
 }
 
 // jobsDetail summarises job counts for the Overview Jobs stat tile, surfacing

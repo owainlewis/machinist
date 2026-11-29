@@ -114,13 +114,63 @@ func TestSetupFlagsConfigReposTheAppCannotReach(t *testing.T) {
 
 func TestSetupSaysWhenTheAppIsBrokenOrMissing(t *testing.T) {
 	f := newFixture(t)
+	f.connect(t)
+	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false); err != nil {
+		t.Fatal(err)
+	}
 	f.server.app = fakeApp{broken: true}
 	if _, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil); check(setup, "GitHub").OK || !strings.Contains(check(setup, "GitHub").Detail, "bad JWT") {
 		t.Fatalf("setup = %+v", setup)
 	}
+
+	// Neither github.app nor GH_TOKEN/GITHUB_TOKEN configured: required GitHub check is incomplete.
 	f.server.app = nil
-	if _, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil); !check(setup, "GitHub").OK || !strings.Contains(check(setup, "GitHub").Detail, "GH_TOKEN") {
-		t.Fatalf("setup = %+v", setup)
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	_, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+	gh := check(setup, "GitHub")
+	if setup.Ready || gh.OK || !gh.Required || !strings.Contains(gh.Detail, "GH_TOKEN") || !strings.Contains(gh.Fix, "github.app") || gh.Link == "" {
+		t.Fatalf("missing github credentials: setup = %+v, gh = %+v", setup, gh)
+	}
+
+	// GH_TOKEN present without github.app satisfies the required check and keeps the optional GitHub App hint.
+	t.Setenv("GH_TOKEN", "ghp_testtoken")
+	_, setup = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+	gh = check(setup, "GitHub")
+	if !setup.Ready || !gh.OK || !strings.Contains(gh.Detail, "GH_TOKEN") || gh.Link == "" {
+		t.Fatalf("GH_TOKEN fallback: setup = %+v, gh = %+v", setup, gh)
+	}
+
+	// GITHUB_TOKEN also satisfies the fallback check.
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "ghp_fallback")
+	_, setup = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+	if !setup.Ready || !check(setup, "GitHub").OK {
+		t.Fatalf("GITHUB_TOKEN fallback: setup = %+v", setup)
+	}
+}
+
+func TestSetupRunnerCheckIncludesRepoFlagHint(t *testing.T) {
+	f := newFixture(t)
+	now := time.Now().UTC()
+	f.server.now = func() time.Time { return now }
+
+	// No runner connected yet.
+	_, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+	rc := check(setup, "Runner")
+	if rc.OK || !strings.Contains(rc.Fix, "machinist runner check --repo <owner/name>") {
+		t.Fatalf("no runners: runner check = %+v", rc)
+	}
+
+	// Stale/offline runner.
+	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	now = time.Now().UTC().Add(2 * runnerWindow)
+	_, setup = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+	rc = check(setup, "Runner")
+	if rc.OK || !strings.Contains(rc.Fix, "machinist runner check --repo <owner/name>") {
+		t.Fatalf("offline runner: runner check = %+v", rc)
 	}
 }
 
@@ -184,6 +234,7 @@ func TestSetupFlagsAPresetNoOnlineRunnerCanRun(t *testing.T) {
 }
 
 func TestSetupAndPresetsReportOutdatedFactoryFiles(t *testing.T) {
+	t.Setenv("GH_TOKEN", "ghp_testtoken")
 	f := newFixture(t)
 	f.connect(t)
 	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false); err != nil {

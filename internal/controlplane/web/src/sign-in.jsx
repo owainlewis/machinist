@@ -90,7 +90,8 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
       {githubEnabled && tokenEnabled && <div className="sign-in-divider"><span>or sign in with a token</span></div>}
       {tokenEnabled && <form onSubmit={submit}>
         <label className="field-label" htmlFor="token">Token</label>
-        <input id="token" className="field-control" type="password" autoComplete="current-password" autoFocus={!githubEnabled} value={token} onChange={event => setToken(event.target.value)} disabled={pending} />
+        <input id="token" className="field-control" type="password" autoComplete="current-password" autoFocus={!githubEnabled} aria-describedby="token-hint" value={token} onChange={event => setToken(event.target.value)} disabled={pending} />
+        <p id="token-hint" className="field-hint sign-in-hint">Create a token with <code>machinist token create &lt;name&gt;</code>.</p>
         <Button type="submit" disabled={pending || !token.trim()} aria-busy={pending || undefined}>
           {pending && <LoaderCircle className="size-4 state-working" aria-hidden="true" />}
           {pending ? "Signing in" : "Sign in"}

@@ -72,8 +72,25 @@ test("OverviewPage and ProjectsPage render immediately from initial setup and sh
   const warmOverview = renderToStaticMarkup(React.createElement(OverviewPage, { setup: initialSetup, onSignedOut: () => {} }));
   assert.match(warmOverview, /Machinist is ready to take jobs\./);
   assert.match(warmOverview, /Connected as machinist-bot/);
+  assert.match(warmOverview, /class="panel setup-ready"/);
+  assert.match(warmOverview, /href="#\/new"[^>]*>.*Start your first job/);
   assert.doesNotMatch(warmOverview, /settings-skeleton/);
   assert.doesNotMatch(warmOverview, /Checking setup/);
+
+  // Unready setup hides the Start your first job CTA.
+  const unreadyOverview = renderToStaticMarkup(React.createElement(OverviewPage, {
+    setup: {
+      ready: false,
+      checks: [
+        { name: "GitHub", ok: false, required: true, detail: "Neither a GitHub App nor GH_TOKEN is configured." },
+        { name: "Runner", ok: false, required: true, detail: "No runner has connected yet." },
+      ],
+      projects: [],
+    },
+    onSignedOut: () => {},
+  }));
+  assert.doesNotMatch(unreadyOverview, /setup-ready/);
+  assert.doesNotMatch(unreadyOverview, /Start your first job/);
 
   const warmProjects = renderToStaticMarkup(React.createElement(ProjectsPage, { setup: initialSetup, onSignedOut: () => {} }));
   assert.match(warmProjects, /1 repository connected\./);

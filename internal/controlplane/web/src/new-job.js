@@ -120,6 +120,17 @@ export function initialPreset(presets, preferred) {
   return presets[0]?.name || "";
 }
 
+const runnerOnlineWindowMillis = 90_000;
+
+// hasOnlineRunner reports whether at least one runner has contacted the
+// control plane within the 90-second online window.
+export function hasOnlineRunner(runners = [], now = Date.now()) {
+  return (runners || []).some(runner => {
+    const seen = Date.parse(runner?.last_contact);
+    return Number.isFinite(seen) && now - seen < runnerOnlineWindowMillis;
+  });
+}
+
 // The first line of the prompt becomes the job's title, as the server does it.
 export function titleOf(prompt, limit = 80) {
   const line = prompt.trim().split("\n")[0].trim();

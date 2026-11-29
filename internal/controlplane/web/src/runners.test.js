@@ -13,13 +13,22 @@ async function load(context) {
 const ago = seconds => new Date(Date.now() - seconds * 1000).toISOString();
 
 test("Runners shows each runner and when it last made contact", async context => {
-  const { RunnersPage, runnerOnline } = await load(context);
+  const { RunnersPage, runnerConfigSnippet, runnerOnline, runnerStartCommand } = await load(context);
   const now = Date.parse("2026-10-15T20:00:00Z");
   assert.equal(runnerOnline({ last_contact: "2026-10-15T19:59:00Z" }, now), true);
   assert.equal(runnerOnline({ last_contact: "2026-10-15T19:58:00Z" }, now), false);
+  assert.match(runnerConfigSnippet("https://machinist.example"), /^control_plane: https:\/\/machinist\.example\ntoken_file: \.machinist\/runner\.token/);
+  assert.match(runnerConfigSnippet(""), /^control_plane: http:\/\/localhost:7331\n/);
+  assert.equal(runnerStartCommand, "machinist runner start");
   const html = renderToStaticMarkup(React.createElement(RunnersPage, { loaded: true, runners: [{ name: "mac-mini", last_contact: new Date().toISOString() }, { name: "lost", last_contact: "2026-01-01T00:00:00Z" }] }));
   for (const want of [/mac-mini/, /Online/, /Not responding/, /Last contact/, /1 of 2 online, 0 of 1 slot busy/]) assert.match(html, want);
-  assert.match(renderToStaticMarkup(React.createElement(RunnersPage, { loaded: true, runners: [] })), /machinist runner start/);
+  const emptyAdmin = renderToStaticMarkup(React.createElement(RunnersPage, { loaded: true, runners: [], role: "admin" }));
+  assert.match(emptyAdmin, /href="#\/settings\/tokens"/);
+  assert.match(emptyAdmin, /machinist runner start/);
+  const emptyMember = renderToStaticMarkup(React.createElement(RunnersPage, { loaded: true, runners: [], role: "member" }));
+  assert.doesNotMatch(emptyMember, /#\/settings\/tokens/);
+  assert.match(emptyMember, /Ask an admin/);
+  assert.match(emptyMember, /machinist runner start/);
 });
 
 test("Runners shows where each runner runs, its slots and what it is doing", async context => {
