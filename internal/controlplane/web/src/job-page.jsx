@@ -250,7 +250,75 @@ function WorkspaceRestore({ restore, now }) {
   </details>;
 }
 
-function Step({ step, chosen, now }) {
+function StepOutputSkeleton() {
+  return <div className="step-output-skeleton" role="status" aria-busy="true">
+    <span className="sr-only">Loading step output</span>
+    <span className="skeleton skeleton-code-line" style={{ width: "68%" }} aria-hidden="true" />
+    <span className="skeleton skeleton-code-line" style={{ width: "84%" }} aria-hidden="true" />
+    <span className="skeleton skeleton-code-line" style={{ width: "52%" }} aria-hidden="true" />
+  </div>;
+}
+
+const stepSkeletonWidths = ["78px", "96px", "68px", "88px", "74px"];
+
+function StepListSkeleton({ count = 3, standalone = true }) {
+  const rows = Array.from({ length: count }, (_, index) => (
+    <div key={index} className="skeleton-step-row" aria-hidden="true">
+      <span className="skeleton skeleton-dot" />
+      <span className="skeleton skeleton-title" style={{ width: stepSkeletonWidths[index % stepSkeletonWidths.length] }} />
+      <span />
+      <span className="skeleton skeleton-meta" style={{ width: "44px" }} />
+      <span className="skeleton skeleton-dot" />
+    </div>
+  ));
+  if (!standalone) return <div className="steps" aria-hidden="true">{rows}</div>;
+  return <div className="steps steps-skeleton" role="status" aria-busy="true">
+    <span className="sr-only">Loading steps</span>
+    {rows}
+  </div>;
+}
+
+function JobDetailSkeleton() {
+  return <div className="page-skeleton job-skeleton" role="status" aria-busy="true">
+    <span className="sr-only">Loading job</span>
+    <div className="job-head" aria-hidden="true">
+      <span className="skeleton skeleton-page-title" style={{ width: "320px", maxWidth: "70%" }} />
+      <div className="job-actions">
+        <span className="skeleton skeleton-pill" style={{ width: "78px" }} />
+        <span className="skeleton skeleton-button-sm" style={{ width: "84px" }} />
+      </div>
+    </div>
+    <dl className="job-facts" aria-hidden="true">
+      {[["48px", "88px"], ["68px", "124px"], ["44px", "72px"], ["72px", "96px"], ["64px", "76px"], ["52px", "82px"]].map(([dtWidth, ddWidth], index) => (
+        <div key={index}>
+          <dt><span className="skeleton skeleton-meta" style={{ width: dtWidth }} /></dt>
+          <dd><span className="skeleton skeleton-title" style={{ width: ddWidth }} /></dd>
+        </div>
+      ))}
+    </dl>
+    <div className="run" aria-hidden="true">
+      <div className="run-head">
+        <span className="skeleton skeleton-heading" style={{ width: "84px" }} />
+        <span className="skeleton skeleton-meta" style={{ width: "128px" }} />
+        <span className="skeleton skeleton-meta" style={{ width: "54px" }} />
+      </div>
+      <div className="pipeline">
+        <div className="skeleton-pipeline-nodes">
+          {[0, 1, 2, 3].map(stepIndex => <Fragment key={stepIndex}>
+            {stepIndex > 0 && <span className="pipeline-edge" />}
+            <div className="skeleton-pipeline-node">
+              <span className="skeleton skeleton-title" style={{ width: stepIndex % 2 === 0 ? "68px" : "84px" }} />
+              <span className="skeleton skeleton-meta" style={{ width: "52px" }} />
+            </div>
+          </Fragment>)}
+        </div>
+      </div>
+      <StepListSkeleton count={4} standalone={false} />
+    </div>
+  </div>;
+}
+
+function Step({ step, chosen, now, eventsLoaded = true }) {
   const [Icon, tone] = stepIcons[step.state] || stepIcons.unknown;
   const empty = !step.output && !step.error;
   const [open, setOpen] = useState(step.state === "failed" || step.state === "running");
@@ -262,6 +330,7 @@ function Step({ step, chosen, now }) {
     item.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   }, [chosen]);
   const gateNote = gateDecisionNote(step);
+  const loadingOutput = open && empty && !eventsLoaded && (step.state === "running" || step.state === "failed");
   return <li ref={item} className="step" data-state={step.state}>
     <button type="button" className="step-row" aria-expanded={open} disabled={empty} onClick={() => setOpen(value => !value)}>
       <Icon className={`size-4 shrink-0 ${tone}`} aria-hidden="true" />
@@ -276,6 +345,7 @@ function Step({ step, chosen, now }) {
       <ChevronRight className="step-chevron size-4" aria-hidden="true" />
     </button>
     {open && !empty && <StepOutput text={step.output || step.error} />}
+    {loadingOutput && <StepOutputSkeleton />}
     {step.restore && <WorkspaceRestore restore={step.restore} now={now} />}
   </li>;
 }
@@ -332,7 +402,11 @@ function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], hel
     {error && <ErrorBanner message={error} />}
     {nodes.length > 0 && <Pipeline nodes={nodes} onChoose={choose} now={now} />}
     {stitched.orphanRestores?.map(restore => <WorkspaceRestore key={restore.run_id} restore={restore} now={now} />)}
-    {list.length > 0 ? <ol className="steps">{list.map(step => <Step key={step.name} step={step} chosen={chosen.name === step.name ? chosen.times : 0} now={now} />)}</ol> : <p className="page-note">{noStepsNote(stitched.status, loaded)}</p>}
+    {list.length > 0
+      ? <ol className="steps">{list.map(step => <Step key={step.name} step={step} chosen={chosen.name === step.name ? chosen.times : 0} now={now} eventsLoaded={loaded} />)}</ol>
+      : (!loaded && stitched.status !== "queued")
+        ? (!error && <StepListSkeleton count={Math.max(2, Math.min(presetSteps?.length || 3, 5))} />)
+        : <p className="page-note">{noStepsNote(stitched.status, loaded)}</p>}
   </section>;
 }
 
@@ -793,9 +867,9 @@ export function JobPage({ jobID, role = "admin", onSignedOut }) {
       setRetrying(false);
     }
   }, []);
-  if (!detail) return <div className="page">
+  if (!detail) return <div className="page job-page">
     <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
-    {error ? <ErrorBanner message={error} onRetry={retry} retrying={retrying} /> : <p className="page-note" role="status">Loading job</p>}
+    {error ? <ErrorBanner message={error} onRetry={retry} retrying={retrying} /> : <JobDetailSkeleton />}
   </div>;
   return <JobView detail={detail} role={role} error={error} onRetry={retry} retrying={retrying} onChange={refresh} onSignedOut={onSignedOut} />;
 }

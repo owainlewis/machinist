@@ -131,3 +131,13 @@ test("page-level error banners match .page-warning framing and JobPage keeps err
   assert.match(styles, /\.page-error \{[^}]*border: 1px solid [^;]*var\(--danger\)[^;]*;[^}]*border-radius: 9px;[^}]*background: var\(--danger-soft\);[^}]*padding: 9px 13px;[^}]*color: var\(--danger\);/);
   assert.doesNotMatch(jobPage, /page-banner/, "JobPage error banner must render inside .page rather than outside via .page-banner");
 });
+
+test("primary pages and Settings Account/Team use shimmer skeletons instead of bare Loading notes or blank boot", async () => {
+  for (const file of ["main.jsx", "dashboard-page.jsx", "jobs-page.jsx", "job-page.jsx", "automations-view.jsx", "runners.jsx", "new-job-page.jsx", "team-pages.jsx"]) {
+    const source = await readFile(new URL(`./${file}`, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /<p className="page-note" role="status">Loading /, `${file} must not render bare Loading text`);
+    assert.match(source, /skeleton/, `${file} should render layout-matched skeletons`);
+  }
+  const mainSource = await readFile(new URL("./main.jsx", import.meta.url), "utf8");
+  assert.doesNotMatch(mainSource, /if \(!session\.checked\) return null;/, "App boot must not render a blank screen");
+});

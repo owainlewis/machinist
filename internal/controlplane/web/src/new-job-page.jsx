@@ -11,6 +11,47 @@ import { AgentBadges } from "./agent-badge.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
 import { presetAgents } from "./agents.js";
 
+function NewJobSkeleton() {
+  return <div className="new-job page-skeleton new-job-skeleton" role="status" aria-busy="true">
+    <span className="sr-only">Loading presets</span>
+    <div aria-hidden="true">
+      <span className="skeleton skeleton-label skeleton-field-label" style={{ width: "76px" }} />
+      <span className="skeleton skeleton-control" />
+    </div>
+    <div aria-hidden="true">
+      <span className="skeleton skeleton-label skeleton-field-label" style={{ width: "48px" }} />
+      <span className="skeleton skeleton-control" />
+      <div className="preset-about">
+        <span className="skeleton skeleton-text" style={{ width: "62%" }} />
+        <div className="preset-steps">
+          <span className="skeleton skeleton-pill" style={{ width: "74px" }} />
+          <span className="skeleton skeleton-pill" style={{ width: "88px" }} />
+          <span className="skeleton skeleton-pill" style={{ width: "68px" }} />
+        </div>
+      </div>
+    </div>
+    <div className="new-job-fields-row" aria-hidden="true">
+      <div>
+        <span className="skeleton skeleton-label skeleton-field-label" style={{ width: "110px" }} />
+        <span className="skeleton skeleton-control" />
+      </div>
+      <div>
+        <span className="skeleton skeleton-label skeleton-field-label" style={{ width: "96px" }} />
+        <span className="skeleton skeleton-control" />
+      </div>
+    </div>
+    <div aria-hidden="true">
+      <span className="skeleton skeleton-label skeleton-field-label" style={{ width: "54px" }} />
+      <span className="skeleton skeleton-textarea" />
+      <span className="skeleton skeleton-meta" style={{ width: "210px", marginTop: "6px" }} />
+    </div>
+    <div className="new-job-actions" aria-hidden="true">
+      <span className="skeleton skeleton-button" style={{ width: "108px", height: "36px" }} />
+      <span className="skeleton skeleton-meta" style={{ width: "96px" }} />
+    </div>
+  </div>;
+}
+
 // NewJobPage starts a job through the run API, like curl or a tracker would.
 export function NewJobPage({ onSignedOut }) {
   const [options, setOptions] = useState(null);
@@ -116,7 +157,7 @@ export function NewJobPage({ onSignedOut }) {
   return <div className="page new-job-page">
     <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
     <header className="page-head"><h1>New job</h1></header>
-    {!options && !loadError && <p className="page-note" role="status">Loading presets</p>}
+    {!options && !loadError && <NewJobSkeleton />}
     {!options && loadError && <ErrorBanner message={loadError} onRetry={retryLoad} retrying={retrying} />}
     {options && !options.repositories.length && <p className="page-warning" role="alert">No repositories are connected. Add one on the <a href="#/settings/projects">Projects</a> page.</p>}
     {options && <form className="new-job" onSubmit={submit}>

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, CirclePause, Columns3, List, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight, CirclePause, Columns3, List, Plus, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -149,19 +149,95 @@ function JobFilters({ counts, sources, source, quick, onSource, onQuick }) {
   </div>;
 }
 
+const boardSkeletonCards = [
+  [["92px", "86%"], ["108px", "72%"]],
+  [["84px", "82%"], ["96px", "68%"]],
+  [["100px", "78%"]],
+  [["88px", "84%"], ["104px", "74%"], ["92px", "66%"]],
+];
+
+const listSkeletonRows = [
+  ["42%", "64px", "108px", "68px"],
+  ["34%", "58px", "124px", "76px"],
+  ["48%", "70px", "96px", "64px"],
+  ["38%", "60px", "116px", "72px"],
+  ["44%", "66px", "104px", "68px"],
+  ["36%", "56px", "118px", "70px"],
+];
+
+function JobsSkeleton({ view }) {
+  return <div className="page-skeleton jobs-skeleton" data-view={view} role="status" aria-busy="true">
+    <span className="sr-only">Loading jobs</span>
+    <div className="job-filters" aria-hidden="true">
+      <div className="quick-filters">
+        {["46px", "88px", "96px", "72px", "76px", "120px"].map((width, index) => (
+          <span key={index} className="skeleton skeleton-chip" style={{ width }} />
+        ))}
+      </div>
+      <span className="skeleton skeleton-source-filter" />
+    </div>
+    {view === "board"
+      ? <div className="board" aria-hidden="true">
+        {boardColumns.map((column, colIndex) => <div key={column.key} className="board-column">
+          <div className="board-column-head">
+            <span className="board-column-name"><span className="board-dot" data-column={column.key} />{column.label}</span>
+            <span className="skeleton skeleton-dot" />
+          </div>
+          <div className="board-cards">
+            {boardSkeletonCards[colIndex].map(([repoWidth, titleWidth], cardIndex) => <div key={cardIndex} className="skeleton-board-card">
+              <div className="board-card-top">
+                <span className="skeleton skeleton-meta" style={{ width: repoWidth }} />
+                <span className="skeleton skeleton-meta" style={{ width: "34px" }} />
+              </div>
+              <span className="skeleton skeleton-title" style={{ width: titleWidth }} />
+              <div className="board-card-foot">
+                <span className="skeleton skeleton-pill" style={{ width: "60px" }} />
+                {cardIndex === 0 && <span className="skeleton skeleton-pill" style={{ width: "54px" }} />}
+              </div>
+            </div>)}
+          </div>
+        </div>)}
+      </div>
+      : <div className="list-card" aria-hidden="true">
+        <div className="skeleton-table-head">
+          <span className="skeleton skeleton-label skeleton-grow" style={{ maxWidth: "64px" }} />
+          <span className="skeleton skeleton-label skeleton-hide-narrow" style={{ width: "56px" }} />
+          <span className="skeleton skeleton-label skeleton-hide-narrow" style={{ width: "78px" }} />
+          <span className="skeleton skeleton-label skeleton-hide-mobile" style={{ width: "56px" }} />
+          <span className="skeleton skeleton-label" style={{ width: "68px" }} />
+          <span className="skeleton skeleton-label" style={{ width: "52px" }} />
+        </div>
+        {listSkeletonRows.map(([titleWidth, sourceWidth, repoWidth, presetWidth], index) => <div key={index} className="skeleton-table-row">
+          <span className="skeleton skeleton-title skeleton-grow" style={{ maxWidth: titleWidth }} />
+          <span className="skeleton skeleton-meta skeleton-hide-narrow" style={{ width: sourceWidth }} />
+          <span className="skeleton skeleton-meta skeleton-hide-narrow" style={{ width: repoWidth }} />
+          <span className="skeleton skeleton-meta skeleton-hide-narrow" style={{ width: presetWidth }} />
+          <span className="skeleton skeleton-pill skeleton-hide-mobile" style={{ width: "66px" }} />
+          <span className="skeleton skeleton-pill" />
+          <span className="skeleton skeleton-meta" style={{ width: "44px" }} />
+        </div>)}
+      </div>}
+  </div>;
+}
+
 export function JobsPage({ tickets, runners = [], loaded, error, role = "admin", onSignedOut, onRetry, pageSize = listPageSize }) {
   const controlled = tickets !== undefined;
   const [view, setView] = useState(savedView);
   const [source, setSource] = useState("");
   const [quick, setQuick] = useState("");
   const [page, setPage] = useState(0);
-  const [fetched, setFetched] = useState({ view: null, tickets: [], total: 0, offset: 0, hasMore: false, doneTotal: null, counts: null, sources: null });
+  const [fetched, setFetched] = useState({ queryKey: "", view: null, tickets: [], total: 0, offset: 0, hasMore: false, doneTotal: null, counts: null, sources: null });
   const [fetchedLoaded, setFetchedLoaded] = useState(false);
   const [fetchedError, setFetchedError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const onSignedOutRef = useRef(onSignedOut);
   onSignedOutRef.current = onSignedOut;
   const loaderRef = useRef(null);
+  const fetchedLoadedRef = useRef(false);
+  const viewCacheRef = useRef(new Map());
+
+  const queryKey = `${view}|${source}|${quick}|${page}|${pageSize}`;
 
   const retryFetch = useCallback(async () => {
     if (!loaderRef.current) return;
@@ -177,10 +253,18 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     if (controlled) return undefined;
     let stopped = false;
     let timer;
+    let initialDone = false;
     const path = ticketsPath({ view, source, quick, page, pageSize, doneLimit: boardDoneLimit });
+    const cached = viewCacheRef.current.get(queryKey);
+    if (cached) setFetched(cached);
+    if (fetchedLoadedRef.current) setRefreshing(true);
     const loader = createStatusLoader({
       request: () => api(path),
       apply: result => {
+        if (!initialDone) {
+          initialDone = true;
+          setRefreshing(false);
+        }
         if (result.kind === "success") {
           const data = result.status || {};
           const list = Array.isArray(data.tickets) ? data.tickets : [];
@@ -190,7 +274,8 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
             setPage(Math.max(0, Math.ceil(total / pageSize) - 1));
             return;
           }
-          setFetched({
+          const snapshot = {
+            queryKey,
             view,
             tickets: list,
             total,
@@ -199,7 +284,10 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
             doneTotal: typeof data.done_total === "number" ? data.done_total : null,
             counts: data.counts || null,
             sources: Array.isArray(data.sources) ? data.sources : null,
-          });
+          };
+          viewCacheRef.current.set(queryKey, snapshot);
+          fetchedLoadedRef.current = true;
+          setFetched(snapshot);
           setFetchedError("");
           setFetchedLoaded(true);
         } else if (result.message === new SignedOutError().message) {
@@ -216,7 +304,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     };
     load();
     return () => { stopped = true; loaderRef.current = null; loader.cancel(); window.clearTimeout(timer); };
-  }, [controlled, view, source, quick, page, pageSize]);
+  }, [controlled, queryKey, view, source, quick, page, pageSize]);
 
   const progress = runningJobs(runners);
   const running = new Set(progress.keys());
@@ -246,7 +334,10 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
 
   const isLoaded = controlled ? loaded : fetchedLoaded;
   const pageError = controlled ? error : fetchedError;
-  const viewReady = controlled || fetched.view === view;
+  const activeFetched = controlled
+    ? null
+    : (fetched.queryKey === queryKey ? fetched : (viewCacheRef.current.get(queryKey) || fetched));
+  const showRefreshing = !controlled && isLoaded && refreshing;
 
   let counts;
   let sources;
@@ -272,31 +363,36 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     pagination = paginationOf({ total, offset, count: listJobs.length, pageSize });
     hasAnyJobs = all.length > 0;
   } else {
-    const activeList = viewReady ? fetched.tickets : [];
-    counts = fetched.counts || quickCounts(fetched.tickets, source, running);
-    sources = fetched.sources || sourcesOf(fetched.tickets);
+    const activeList = activeFetched.tickets;
+    counts = activeFetched.counts || quickCounts(activeList, source, running);
+    sources = activeFetched.sources || sourcesOf(activeList);
     boardTickets = activeList;
-    boardDoneTotal = fetched.doneTotal;
-    listJobs = newestFirst(activeList);
+    boardDoneTotal = activeFetched.view === "board" ? activeFetched.doneTotal : undefined;
+    const orderedList = newestFirst(activeList);
+    listJobs = activeFetched.view === "list" ? orderedList : orderedList.slice(0, pageSize);
     pagination = paginationOf({
-      total: fetched.total,
-      offset: fetched.offset,
+      total: activeFetched.total,
+      offset: activeFetched.view === "list" ? activeFetched.offset : 0,
       count: listJobs.length,
       pageSize,
-      hasMore: fetched.hasMore,
+      hasMore: activeFetched.view === "list" ? activeFetched.hasMore : activeFetched.total > listJobs.length,
     });
-    const totalFromCounts = fetched.counts
-      ? Object.values(fetched.counts).reduce((sum, n) => sum + (n || 0), 0)
+    const totalFromCounts = activeFetched.counts
+      ? Object.values(activeFetched.counts).reduce((sum, n) => sum + (n || 0), 0)
       : 0;
-    hasAnyJobs = Boolean(source || quick) || fetched.total > 0 || fetched.tickets.length > 0 || totalFromCounts > 0 || sources.length > 0;
+    hasAnyJobs = Boolean(source || quick) || activeFetched.total > 0 || activeList.length > 0 || totalFromCounts > 0 || sources.length > 0;
   }
 
   const canRun = role !== "viewer";
   const shownCount = view === "board" ? boardTickets.length : listJobs.length;
+  const coldLoading = !isLoaded && !pageError;
 
   return <div className="page jobs-page">
     <header className="page-head">
-      <h1>Jobs</h1>
+      <div className="page-head-title">
+        <h1>Jobs</h1>
+        {showRefreshing && <span className="page-refresh" role="status" aria-label="Refreshing Jobs" title="Refreshing"><RefreshCw className="size-3.5 state-working" aria-hidden="true" /></span>}
+      </div>
       <div className="page-actions">
         <div className="range" role="group" aria-label="Show jobs as">
           <button type="button" aria-pressed={view === "board"} onClick={() => choose("board")}><Columns3 className="size-3.5" aria-hidden="true" />Board</button>
@@ -306,12 +402,14 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
       </div>
     </header>
     {pageError && <ErrorBanner message={pageError} onRetry={controlled ? onRetry : retryFetch} retrying={retrying} />}
-    {!isLoaded && !pageError && <p className="page-note" role="status">Loading jobs</p>}
+    {coldLoading && <JobsSkeleton view={view} />}
     {isLoaded && !hasAnyJobs && !pageError && <p className="empty">No jobs yet.{canRun && <> <a href="#/new">Start one</a>, or send <code>POST /machinist/run</code>.</>}</p>}
     {hasAnyJobs && <JobFilters counts={counts} sources={sources} source={source} quick={quick} onSource={changeSource} onQuick={changeQuick} />}
-    {hasAnyJobs && isLoaded && viewReady && shownCount === 0 && <p className="empty">No jobs match these filters. <button type="button" className="link-button" onClick={() => { changeSource(""); changeQuick(""); }}>Show all jobs</button></p>}
-    {viewReady && shownCount > 0 && (view === "board"
-      ? <JobBoard tickets={boardTickets} running={running} progress={progress} doneTotal={boardDoneTotal} onViewList={() => choose("list")} />
-      : <JobList jobs={listJobs} running={running} pagination={pagination} onPrev={() => goToPage(page - 1)} onNext={() => goToPage(page + 1)} />)}
+    {isLoaded && <div className="page-updating" data-refreshing={showRefreshing || undefined}>
+      {hasAnyJobs && shownCount === 0 && <p className="empty">No jobs match these filters. <button type="button" className="link-button" onClick={() => { changeSource(""); changeQuick(""); }}>Show all jobs</button></p>}
+      {shownCount > 0 && (view === "board"
+        ? <JobBoard tickets={boardTickets} running={running} progress={progress} doneTotal={boardDoneTotal} onViewList={() => choose("list")} />
+        : <JobList jobs={listJobs} running={running} pagination={pagination} onPrev={() => goToPage(page - 1)} onNext={() => goToPage(page + 1)} />)}
+    </div>}
   </div>;
 }

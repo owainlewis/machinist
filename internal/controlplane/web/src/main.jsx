@@ -38,6 +38,64 @@ async function loadStatus() {
   return { runners: runners.runners, queue: runners.queue };
 }
 
+const bootNavWidths = ["74px", "42px", "86px", "60px", "58px"];
+
+function AppBootSkeleton() {
+  return <div className="app-shell">
+    <aside className="app-sidebar" aria-hidden="true">
+      <Brand />
+      <div className="primary-nav">
+        {bootNavWidths.map((width, index) => <div key={index} className="boot-nav-item">
+          <span className="skeleton skeleton-nav-icon" />
+          <span className="skeleton skeleton-label" style={{ width }} />
+        </div>)}
+      </div>
+      <div className="sidebar-foot">
+        <div className="boot-user">
+          <span className="skeleton skeleton-avatar-sm" />
+          <span className="skeleton skeleton-label" style={{ width: "84px" }} />
+        </div>
+        <div className="boot-nav-item">
+          <span className="skeleton skeleton-nav-icon" />
+          <span className="skeleton skeleton-label" style={{ width: "56px" }} />
+        </div>
+      </div>
+    </aside>
+    <main className="app-main">
+      <div className="page page-skeleton boot-skeleton" role="status" aria-busy="true">
+        <span className="sr-only">Loading Machinist</span>
+        <div className="page-head" aria-hidden="true">
+          <span className="skeleton skeleton-page-title" />
+          <div className="page-actions">
+            <span className="skeleton skeleton-button" style={{ width: "120px" }} />
+            <span className="skeleton skeleton-button" />
+          </div>
+        </div>
+        <div className="board" aria-hidden="true">
+          {[2, 2, 1, 2].map((count, colIndex) => <div key={colIndex} className="board-column">
+            <div className="board-column-head">
+              <span className="skeleton skeleton-label" style={{ width: "68px" }} />
+              <span className="skeleton skeleton-dot" />
+            </div>
+            <div className="board-cards">
+              {Array.from({ length: count }, (_, cardIndex) => <div key={cardIndex} className="skeleton-board-card">
+                <div className="board-card-top">
+                  <span className="skeleton skeleton-meta" style={{ width: "96px" }} />
+                  <span className="skeleton skeleton-meta" style={{ width: "36px" }} />
+                </div>
+                <span className="skeleton skeleton-title" style={{ width: cardIndex % 2 === 0 ? "88%" : "72%" }} />
+                <div className="board-card-foot">
+                  <span className="skeleton skeleton-pill" style={{ width: "58px" }} />
+                </div>
+              </div>)}
+            </div>
+          </div>)}
+        </div>
+      </div>
+    </main>
+  </div>;
+}
+
 function App() {
   const [session, setSession] = useState({ checked: false, signedIn: false, me: null });
   const [authStatus, setAuthStatus] = useState(defaultAuthStatus);
@@ -136,7 +194,7 @@ function App() {
     }
   }
 
-  if (!session.checked) return null;
+  if (!session.checked) return <AppBootSkeleton />;
   if (!session.signedIn) return <SignIn authStatus={authStatus} onSignedIn={checkSession} />;
   const active = route.view === "job" || route.view === "new" ? "jobs" : route.view;
   const user = session.me?.user;
