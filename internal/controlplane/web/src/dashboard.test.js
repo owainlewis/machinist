@@ -307,6 +307,29 @@ test("Dashboard tabs show Overview, Models (with By step & cost_unknown), Spendi
   assert.equal(mergeTiles.length, 4);
   assert.ok(mergeTiles[3].querySelector("svg.sparkline"), "Human touches per PR renders a daily sparkline");
 
+  // Background sparklines mount before foreground text with accessible attributes and unique gradient IDs.
+  const sparklineTiles = [...document.querySelectorAll("#panel-overview .stat-tile")].filter(tile => tile.querySelector("svg.sparkline"));
+  assert.equal(sparklineTiles.length, 4, "PRs merged, Jobs, Human touches per PR, and Runs each render a sparkline");
+  const gradientIds = new Set();
+  for (const tile of sparklineTiles) {
+    const sparkline = tile.firstElementChild;
+    assert.equal(sparkline?.tagName.toLowerCase(), "svg", "sparkline mounts first as the background layer");
+    assert.ok(sparkline.classList.contains("sparkline"));
+    assert.equal(sparkline.getAttribute("aria-hidden"), "true");
+    assert.equal(sparkline.getAttribute("preserveAspectRatio"), "none");
+    assert.equal(sparkline.getAttribute("viewBox"), "0 0 100 32");
+    const gradient = sparkline.querySelector("defs linearGradient");
+    assert.ok(gradient?.id, "sparkline defines a translucent area gradient");
+    assert.ok(gradient.querySelector("stop.sparkline-stop-top"));
+    assert.ok(gradient.querySelector("stop.sparkline-stop-bottom"));
+    assert.equal(sparkline.querySelector("polygon")?.getAttribute("fill"), `url(#${gradient.id})`);
+    assert.equal(sparkline.querySelector("polyline")?.getAttribute("vector-effect"), "non-scaling-stroke");
+    gradientIds.add(gradient.id);
+    const label = tile.querySelector(".label");
+    assert.ok(sparkline.compareDocumentPosition(label) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, "tile text follows the background sparkline");
+  }
+  assert.equal(gradientIds.size, sparklineTiles.length, "each sparkline gradient has a unique ID");
+
   const mergeGateSection = document.querySelector('[aria-labelledby="merge-gate-heading"]');
   assert.ok(mergeGateSection, "Merge gate section renders when verdicts exist");
   assert.match(mergeGateSection.textContent, /Merge gate, for pull requests evaluated in the last 14 days/);

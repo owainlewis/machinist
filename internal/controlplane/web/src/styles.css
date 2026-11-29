@@ -444,10 +444,12 @@ a.source:hover span { text-decoration: underline; }
 @media (max-width: 520px) { .stat-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .stat-tiles-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 @media (max-width: 1000px) { .stat-tiles-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.stat-tile { position: relative; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: var(--specular); padding: 13px 15px; }
-.sparkline { position: absolute; top: 38px; right: 15px; width: 38%; height: 28px; overflow: visible; pointer-events: none; }
-.sparkline polygon { fill: color-mix(in srgb, var(--primary) 13%, transparent); }
-.sparkline polyline { fill: none; stroke: var(--info); stroke-width: 1.5; stroke-linejoin: round; }
+.stat-tile { position: relative; overflow: hidden; isolation: isolate; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: var(--specular); padding: 13px 15px; }
+.stat-tile > :not(.sparkline) { position: relative; z-index: 1; }
+.sparkline { position: absolute; right: 0; bottom: 0; left: 0; z-index: 0; display: block; width: 100%; height: 46%; max-height: 56px; overflow: visible; pointer-events: none; }
+.sparkline-stop-top { stop-color: var(--info); stop-opacity: .16; }
+.sparkline-stop-bottom { stop-color: var(--info); stop-opacity: .02; }
+.sparkline polyline { fill: none; stroke: var(--info); stroke-opacity: .36; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .stat-value { margin-top: 5px; font-size: 22px; line-height: 1.2; font-weight: 600; letter-spacing: -.024em; font-variant-numeric: tabular-nums; }
 .stat-detail { margin-top: 4px; color: var(--muted-foreground); font-size: 12px; }
 .dashboard-section { display: flex; flex-direction: column; gap: 10px; }
