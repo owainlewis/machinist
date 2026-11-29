@@ -166,7 +166,7 @@ test("Automations page lists file and UI automations, creates/edits/deletes, and
   };
 
   const { AutomationsPage } = await server.ssrLoadModule("/src/automations-view.jsx");
-  const runners = [{ name: "vm-runner", harnesses: ["steps", "claude", "codex"] }];
+  const runners = [{ name: "vm-runner", last_contact: new Date().toISOString(), harnesses: ["steps", "claude", "codex"] }];
   await act(async () => root.render(React.createElement(AutomationsPage, { runners, onSignedOut() {} })));
 
   await eventually(() => assert.equal(document.querySelectorAll("table.automations tbody tr").length, 2));

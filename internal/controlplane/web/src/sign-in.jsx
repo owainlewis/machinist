@@ -32,9 +32,11 @@ function buildOAuthStartURL(startUrl, hash) {
   return `${base}${sep}return_to=${encodeURIComponent("/" + hash)}`;
 }
 
-export function SignIn({ authStatus = { methods: [], token_signin_enabled: true }, onSignedIn }) {
+export function SignIn({ authStatus = { methods: [], token_signin_enabled: true }, error: initialError = "", onRetry, onSignedIn }) {
   const [token, setToken] = useState("");
-  const [error, setError] = useState(() => parseHashError(window.location.hash));
+  const [error, setError] = useState(() => parseHashError(window.location.hash) || initialError);
+  const [showingBootError, setShowingBootError] = useState(() => !parseHashError(window.location.hash) && Boolean(initialError));
+  const [retrying, setRetrying] = useState(false);
   const [invite, setInvite] = useState(null);
   const [preparingInvite, setPreparingInvite] = useState(false);
   const [pending, setPending] = useState(false);
@@ -43,12 +45,23 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
   const tokenEnabled = Boolean(authStatus.token_signin_enabled);
 
   useEffect(() => {
+    if (initialError) {
+      setError(initialError);
+      setShowingBootError(true);
+    } else if (showingBootError) {
+      setError("");
+      setShowingBootError(false);
+    }
+  }, [initialError, showingBootError]);
+
+  useEffect(() => {
     const secret = parseInviteSecret(window.location.hash);
     if (!secret) return;
     // Strip the secret from browser history immediately so it cannot linger.
     window.history.replaceState(null, "", "#/sign-in");
     let cancelled = false;
     setPreparingInvite(true);
+    setShowingBootError(false);
     setError("");
     api("/api/v1/invites/prepare", { method: "POST", body: { token: secret } })
       .then(prepared => {
@@ -63,9 +76,20 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
     return () => { cancelled = true; };
   }, []);
 
+  async function retry() {
+    if (!onRetry) return;
+    setRetrying(true);
+    try {
+      await onRetry();
+    } finally {
+      setRetrying(false);
+    }
+  }
+
   async function submit(event) {
     event.preventDefault();
     setPending(true);
+    setShowingBootError(false);
     setError("");
     try {
       await api("/api/v1/session", { method: "POST", body: { token: token.trim() } });
@@ -97,7 +121,7 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
           {pending ? "Signing in" : "Sign in"}
         </Button>
       </form>}
-      {error && <ErrorBanner message={error} />}
+      {error && <ErrorBanner message={error} onRetry={showingBootError && onRetry ? retry : undefined} retrying={retrying} />}
     </div>
   </main>;
 }

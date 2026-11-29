@@ -82,3 +82,54 @@ test("SignIn shows token creation helper hint immediately when token sign-in is 
   assert.match(hint.textContent, /machinist token create <name>/);
   assert.equal(document.querySelector('[role="alert"]'), null);
 });
+
+test("App passes boot /api/v1/auth/status fetch errors to SignIn and recovers on retry", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  let attempts = 0;
+  globalThis.fetch = async url => {
+    if (url === "/api/v1/auth/status") {
+      attempts += 1;
+      if (attempts === 1) {
+        return { ok: false, status: 503, json: async () => ({ error: "control plane starting" }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ authenticated: false, methods: ["github"], token_signin_enabled: true }) };
+    }
+    throw new Error(`unexpected ${url}`);
+  };
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  let appRoot;
+  context.after(async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    await act(async () => appRoot?.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const loaded = await server.ssrLoadModule("/src/main.jsx");
+  appRoot = loaded.appRoot;
+
+  for (let i = 0; i < 40 && !document.querySelector(".sign-in"); i++) {
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+  }
+  const alert = document.querySelector('.sign-in [role="alert"]');
+  assert.ok(alert, "expected boot error banner on SignIn");
+  assert.match(alert.textContent, /control plane starting/);
+
+  const retryBtn = alert.querySelector(".page-error-retry");
+  assert.ok(retryBtn, "expected Retry button on boot error banner");
+  await act(async () => retryBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+  for (let i = 0; i < 40 && !document.querySelector(".sign-in-oauth-btn"); i++) {
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+  }
+  assert.ok(document.querySelector(".sign-in-oauth-btn"), "retry loads updated auth methods");
+  assert.equal(document.querySelector('.sign-in [role="alert"]'), null, "boot error clears after successful retry");
+});

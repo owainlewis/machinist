@@ -177,9 +177,17 @@ export function automationRunPath(name) {
   return `${automationPath(name)}/run`;
 }
 
-export function onlineHarnessSet(runners = []) {
+const runnerOnlineWindowMillis = 90_000;
+
+function runnerOnline(runner, now = Date.now()) {
+  const seen = Date.parse(runner?.last_contact);
+  return Number.isFinite(seen) && now - seen < runnerOnlineWindowMillis;
+}
+
+export function onlineHarnessSet(runners = [], now = Date.now()) {
   const set = new Set();
   for (const runner of runners || []) {
+    if (!runnerOnline(runner, now)) continue;
     for (const name of runner.harnesses || []) {
       if (name !== "steps") set.add(name);
     }

@@ -73,7 +73,16 @@ test("automationPayload and canSaveAutomation handle manual and scheduled forms"
     automationPayload({ name: "audit", repo: "owner/app", preset: "default", schedule: "", timezone: "", prompt: "Audit", runs_on: [" gpu ", "vpc", ""] }, { includeName: false }),
     { repo: "owner/app", preset: "default", harness: "", model: "", schedule: "", timezone: "", prompt: "Audit", runs_on: ["gpu", "vpc"] },
   );
-  assert.deepEqual([...onlineHarnessSet([{ harnesses: ["steps", "claude", "codex"] }])], ["claude", "codex"]);
+  const now = Date.parse("2026-11-29T12:00:00Z");
+  assert.deepEqual(
+    [...onlineHarnessSet([
+      { name: "fresh", last_contact: "2026-11-29T11:59:30Z", harnesses: ["steps", "claude", "codex"] },
+      { name: "boundary", last_contact: "2026-11-29T11:58:30Z", harnesses: ["steps", "pi"] },
+      { name: "stale", last_contact: "2026-11-29T11:50:00Z", harnesses: ["steps", "agy"] },
+      { name: "missing-contact", harnesses: ["steps", "agy"] },
+    ], now)],
+    ["claude", "codex"],
+  );
 });
 
 test("automation helpers validate, serialize, and override preset vars", () => {

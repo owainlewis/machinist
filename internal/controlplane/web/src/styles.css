@@ -564,7 +564,7 @@ a.source:hover span { text-decoration: underline; }
 .sign-in-card form { display: flex; flex-direction: column; align-items: stretch; }
 .sign-in .brand { padding: 0 0 24px; }
 .sign-in .form-error, .sign-in .page-error { margin-top: 12px; }
-.sign-in button { margin-top: 16px; }
+.sign-in form button { margin-top: 16px; }
 .sign-in-oauth-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; border-radius: 8px; background: var(--foreground); color: var(--background); font-size: 14px; font-weight: 500; text-decoration: none; transition: opacity .15s ease; }
 .sign-in-oauth-btn:hover { opacity: .9; }
 .sign-in-invite { margin: 0 0 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--muted); font-size: 13px; line-height: 1.45; }
@@ -578,7 +578,6 @@ a.source:hover span { text-decoration: underline; }
 @keyframes skeleton-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) {
   .board-dot, .live-dot, .board-card[data-state="running"]::before, .board-card[data-state="waiting_for_ci"]::before, .pipeline li[data-state="running"] .pipeline-node::after { animation: none; }
-  .skeleton { animation: none; background: var(--muted); }
   .board-card:hover { transform: none; }
 }
 
@@ -605,7 +604,7 @@ a.source:hover span { text-decoration: underline; }
   .job-head h1 { font-size: 19px; }
   .job-facts { gap: 8px 20px; }
   .step-row { grid-template-columns: auto minmax(0, 1fr) auto auto; }
-  .step-error, .step-spend { display: none; }
+  .step-error, .step-note, .step-spend { display: none; }
   .group-table:not(.spend-group-table) th:nth-child(3), .group-table:not(.spend-group-table) td:nth-child(3), .group-table:not(.spend-group-table) th:nth-child(4), .group-table:not(.spend-group-table) td:nth-child(4) { display: none; }
   .rate-track { display: none; }
   /* The last date label is centred on a narrow column, so it needs room past the plot's edge. */
@@ -990,6 +989,9 @@ a.source:hover span { text-decoration: underline; }
   .skeleton-hide-mobile { display: none; }
   .app-sidebar .boot-nav-item { height: 3.1rem; flex-direction: column; justify-content: center; gap: .3rem; padding: 0 .1rem; }
   .app-sidebar .boot-user { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; background: var(--muted); }
 }
 
 
