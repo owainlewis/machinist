@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +42,9 @@ const (
 	maxDiagnosticBytes    = 4096
 	defaultNonRootUID     = 1000
 	defaultNonRootGID     = 1000
+	containerNamePrefix   = "machinist-"
+	managedByLabel        = "machinist.managed-by=machinist"
+	runnerIDLabel         = "machinist.runner-id"
 )
 
 // RunDirs holds the isolated per-run host directories mounted into a container.
@@ -78,6 +83,9 @@ type Connector struct {
 	Config config.Docker
 	// Env names the host environment variables forwarded to each container.
 	Env []string
+	// RunnerID scopes container labels and startup orphan sweeps to this runner
+	// instance so co-located Docker runners never affect each other's containers.
+	RunnerID string
 
 	// Test hooks. Production code leaves these nil.
 	runCmd         func(ctx context.Context, env []string, limit int, args ...string) ([]byte, error)
@@ -259,9 +267,26 @@ func (c Connector) ProbeHarnesses(ctx context.Context) ([]string, error) {
 	return found, nil
 }
 
+// RunnerID derives a deterministic, host-local identifier for a Docker runner
+// from its data directory so co-located runners scope orphan cleanup to their
+// own containers.
+func RunnerID(dataDirectory string) string {
+	trimmed := strings.TrimSpace(dataDirectory)
+	if trimmed == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(trimmed); err == nil {
+		trimmed = abs
+	} else {
+		trimmed = filepath.Clean(trimmed)
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	return hex.EncodeToString(sum[:12])
+}
+
 // ContainerName returns the deterministic Docker container name for a run ID.
 func ContainerName(runID string) string {
-	return "machinist-" + runID
+	return containerNamePrefix + runID
 }
 
 // BuildRunArgs assembles the hardened docker run argument list and the process
@@ -274,16 +299,21 @@ func (c Connector) BuildRunArgs(containerName string, dirs RunDirs, token, user 
 		"run",
 		"--rm",
 		"--name", containerName,
-		"--label", "machinist.managed-by=machinist",
-		"--label", "machinist.run-id=" + strings.TrimPrefix(containerName, "machinist-"),
+		"--label", managedByLabel,
+		"--label", "machinist.run-id=" + strings.TrimPrefix(containerName, containerNamePrefix),
+	}
+	if runnerID := strings.TrimSpace(c.RunnerID); runnerID != "" {
+		args = append(args, "--label", runnerIDLabel+"="+runnerID)
+	}
+	args = append(args,
 		"--user", user,
 		"--read-only",
 		"--cap-drop=ALL",
 		"--security-opt=no-new-privileges",
-		"--pids-limit=" + strconv.Itoa(cfg.PIDsLimit),
-		"--memory=" + cfg.Memory,
-		"--cpus=" + strconv.FormatFloat(cfg.CPUs, 'f', -1, 64),
-	}
+		"--pids-limit="+strconv.Itoa(cfg.PIDsLimit),
+		"--memory="+cfg.Memory,
+		"--cpus="+strconv.FormatFloat(cfg.CPUs, 'f', -1, 64),
+	)
 	if cfg.Runtime != "" {
 		args = append(args, "--runtime="+cfg.Runtime)
 	}
@@ -448,7 +478,11 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	defer cancel()
 
 	containerName := ContainerName(request.RunID)
-	args, cmdEnv := c.BuildRunArgs(containerName, dirs, token, user)
+	runConnector := c
+	if strings.TrimSpace(runConnector.RunnerID) == "" && dataDirectory != "" {
+		runConnector.RunnerID = RunnerID(dataDirectory)
+	}
+	args, cmdEnv := runConnector.BuildRunArgs(containerName, dirs, token, user)
 
 	relEvents := path.Join("runtime", "runs", request.RunID, "events.jsonl")
 	dstEvents := filepath.Join(dataDirectory, "runs", request.RunID, "events.jsonl")
@@ -547,8 +581,71 @@ func (c Connector) prepareRunDirs(root string) (RunDirs, string, error) {
 	return dirs, user, nil
 }
 
+// SweepOrphans removes Docker containers left behind by a previous crashed
+// instance of this runner. Containers are matched by both the Machinist
+// management label and this connector's RunnerID label (plus the machinist-
+// name prefix) so unrelated containers and sibling runners' containers are
+// never touched. When RunnerID is empty, SweepOrphans is a no-op.
+func (c Connector) SweepOrphans(ctx context.Context, log io.Writer) ([]string, error) {
+	runnerID := strings.TrimSpace(c.RunnerID)
+	if runnerID == "" {
+		return nil, nil
+	}
+	listCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	defer cancel()
+	out, err := c.command(
+		listCtx,
+		nil,
+		1<<20,
+		"ps", "-a",
+		"--filter", "label="+managedByLabel,
+		"--filter", "label="+runnerIDLabel+"="+runnerID,
+		"--format", "{{.Names}}",
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list orphaned docker containers: %w", err)
+	}
+	seen := make(map[string]struct{})
+	var candidates []string
+	for _, line := range strings.Split(string(out), "\n") {
+		name := strings.TrimPrefix(strings.TrimSpace(line), "/")
+		if !strings.HasPrefix(name, containerNamePrefix) || strings.ContainsAny(name, " \t\r\n") {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		candidates = append(candidates, name)
+	}
+	var removed []string
+	var errs []error
+	for _, name := range candidates {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		didRemove, rmErr := c.removeContainerContext(ctx, name)
+		if rmErr != nil {
+			errs = append(errs, rmErr)
+			continue
+		}
+		if didRemove {
+			removed = append(removed, name)
+			if log != nil {
+				fmt.Fprintf(log, "machinist: removed orphaned docker container %s\n", name)
+			}
+		}
+	}
+	return removed, errors.Join(errs...)
+}
+
 func (c Connector) removeContainer(name string) (bool, error) {
-	cleanup, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+	return c.removeContainerContext(context.Background(), name)
+}
+
+func (c Connector) removeContainerContext(ctx context.Context, name string) (bool, error) {
+	cleanup, cancel := context.WithTimeout(ctx, cleanupTimeout)
 	defer cancel()
 	_, err := c.command(cleanup, nil, 64<<10, "rm", "-f", name)
 	if err == nil {

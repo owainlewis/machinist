@@ -22,7 +22,10 @@ const (
 	// HomeDirectory is the isolated per-run home directory inside the container.
 	HomeDirectory = "/home/agent"
 
-	maxRequestBytes = 8 << 20
+	// maxRequestBytes bounds request.json inside the sandbox: 4 MiB of factory
+	// files plus a 4 MiB raw checkpoint (~5.33 MiB base64 in JSON) and headroom,
+	// safely below agentrunner.Client's 32 MiB response cap.
+	maxRequestBytes = 16 << 20
 )
 
 // Sandbox executes one run inside an ephemeral Docker container. It reads

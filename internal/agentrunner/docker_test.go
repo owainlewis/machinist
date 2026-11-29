@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/dockerrunner"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 )
@@ -245,5 +246,210 @@ func TestDaemonStreamsLiveEventsDuringDockerRun(t *testing.T) {
 	}
 	if gotPoll.Kind != "docker" || !gotPoll.Probed || strings.Join(gotPoll.Harnesses, ",") != "steps,claude" {
 		t.Fatalf("poll = %+v", gotPoll)
+	}
+}
+
+func seedFakeDockerContainer(t *testing.T, state, name string, labels map[string]string) string {
+	t.Helper()
+	body, err := json.Marshal(fakeDockerContainer{Name: name, Labels: labels})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(state, "container-"+name+".json")
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestDockerDaemonSweepsOwnOrphansBeforePollingAndLeavesSiblingsUntouched(t *testing.T) {
+	state := installFakeDocker(t, "", "claude")
+	t.Setenv("GH_TOKEN", "fixture-github")
+
+	dirA := filepath.Join(t.TempDir(), "runner-a")
+	dirB := filepath.Join(t.TempDir(), "runner-b")
+	idA := dockerrunner.RunnerID(dirA)
+	idB := dockerrunner.RunnerID(dirB)
+
+	ownOrphan := seedFakeDockerContainer(t, state, "machinist-run_aaaaaaaaaaaaaaaaaaaaaaaa", map[string]string{
+		"machinist.managed-by": "machinist",
+		"machinist.run-id":     "run_aaaaaaaaaaaaaaaaaaaaaaaa",
+		"machinist.runner-id":  idA,
+	})
+	siblingActive := seedFakeDockerContainer(t, state, "machinist-run_bbbbbbbbbbbbbbbbbbbbbbbb", map[string]string{
+		"machinist.managed-by": "machinist",
+		"machinist.run-id":     "run_bbbbbbbbbbbbbbbbbbbbbbbb",
+		"machinist.runner-id":  idB,
+	})
+	unscopedManaged := seedFakeDockerContainer(t, state, "machinist-run_cccccccccccccccccccccccc", map[string]string{
+		"machinist.managed-by": "machinist",
+		"machinist.run-id":     "run_cccccccccccccccccccccccc",
+	})
+	unrelated := seedFakeDockerContainer(t, state, "postgres-local", map[string]string{
+		"app": "postgres",
+	})
+
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("runner-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu                      sync.Mutex
+		ownOrphanGoneBeforePoll bool
+		pollObserved            bool
+	)
+	polled := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/runners/poll") {
+			_, statErr := os.Stat(ownOrphan)
+			mu.Lock()
+			if !pollObserved {
+				pollObserved = true
+				ownOrphanGoneBeforePoll = os.IsNotExist(statErr)
+			}
+			mu.Unlock()
+			select {
+			case polled <- struct{}{}:
+			default:
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+
+	cfgA := config.Runner{
+		ControlPlane:  server.URL,
+		TokenFile:     tokenFile,
+		DataDirectory: dirA,
+		Slots:         1,
+		Docker:        &config.Docker{Image: "ghcr.io/owainlewis/machinist-runner:latest"},
+	}
+
+	// Constructing the Docker executor (shared by runner check and runner start)
+	// must NOT sweep containers.
+	executorA, err := NewDocker(t.Context(), cfgA, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ownOrphan); err != nil {
+		t.Fatalf("NewDocker unexpectedly removed orphan container: %v", err)
+	}
+
+	// Running `agentrunner.Check` must NOT sweep containers either.
+	_ = Check(t.Context(), executorA, cfgA, "owner/repo", io.Discard)
+	for label, path := range map[string]string{
+		"ownOrphan":       ownOrphan,
+		"siblingActive":   siblingActive,
+		"unscopedManaged": unscopedManaged,
+		"unrelated":       unrelated,
+	} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("Check unexpectedly removed %s: %v", label, err)
+		}
+	}
+
+	var logBuf bytes.Buffer
+	daemonA, err := NewDaemon(cfgA, executorA, &logBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemonA.pollInterval = 10 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { _ = daemonA.Run(ctx); close(done) }()
+
+	select {
+	case <-polled:
+	case <-time.After(10 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("daemon never polled")
+	}
+	cancel()
+	<-done
+
+	mu.Lock()
+	goneBeforePoll := ownOrphanGoneBeforePoll
+	mu.Unlock()
+	if !goneBeforePoll {
+		t.Fatal("expected Runner A's orphan container to be swept BEFORE the first poll request")
+	}
+	if !strings.Contains(logBuf.String(), "removed orphaned docker container machinist-run_aaaaaaaaaaaaaaaaaaaaaaaa") {
+		t.Fatalf("expected daemon log to record removed orphan, got %q", logBuf.String())
+	}
+
+	// Sibling runner's container, unscoped container, and unrelated container must remain intact.
+	for label, path := range map[string]string{
+		"siblingActive":   siblingActive,
+		"unscopedManaged": unscopedManaged,
+		"unrelated":       unrelated,
+	} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("daemon sweep unexpectedly removed %s: %v", label, err)
+		}
+	}
+}
+
+type failingSweeperExecutor struct {
+	sweepErr error
+}
+
+func (f failingSweeperExecutor) Execute(context.Context, runner.RunRequest) runner.RunResult {
+	return runner.RunResult{State: runner.StateSucceeded}
+}
+
+func (f failingSweeperExecutor) SweepOrphans(context.Context, io.Writer) error {
+	return f.sweepErr
+}
+
+func TestDaemonLogsWarningAndContinuesWhenOrphanSweepFails(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("runner-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	polled := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/runners/poll") {
+			select {
+			case polled <- struct{}{}:
+			default:
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+
+	var logBuf bytes.Buffer
+	daemon, err := NewDaemon(config.Runner{
+		ControlPlane:  server.URL,
+		TokenFile:     tokenFile,
+		DataDirectory: t.TempDir(),
+		Slots:         1,
+	}, failingSweeperExecutor{sweepErr: io.ErrUnexpectedEOF}, &logBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon.pollInterval = 10 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { _ = daemon.Run(ctx); close(done) }()
+
+	select {
+	case <-polled:
+	case <-time.After(5 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("daemon did not poll after sweep warning")
+	}
+	cancel()
+	<-done
+
+	if !strings.Contains(logBuf.String(), "warning: could not sweep orphaned containers") {
+		t.Fatalf("expected warning in daemon log, got %q", logBuf.String())
 	}
 }

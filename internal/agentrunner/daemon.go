@@ -58,6 +58,10 @@ type harnessProber interface {
 	ProbeHarnesses(ctx context.Context) ([]string, error)
 }
 
+type orphanSweeper interface {
+	SweepOrphans(ctx context.Context, log io.Writer) error
+}
+
 func NewDaemon(runnerConfig config.Runner, executor Executor, log io.Writer) (*Daemon, error) {
 	token, err := runnerConfig.Token()
 	if err != nil {
@@ -114,6 +118,13 @@ func (d *Daemon) InstalledHarnesses() ([]string, bool) {
 // Run serves every slot until ctx ends. A slot polls only when it is free, so
 // the number of slots is the concurrency limit.
 func (d *Daemon) Run(ctx context.Context) error {
+	if ctx.Err() == nil {
+		if sweeper, ok := d.executor.(orphanSweeper); ok {
+			if err := sweeper.SweepOrphans(ctx, d.log); err != nil && ctx.Err() == nil {
+				fmt.Fprintf(d.log, "machinist: warning: could not sweep orphaned containers: %v\n", err)
+			}
+		}
+	}
 	var slots sync.WaitGroup
 	for range d.config.Slots {
 		slots.Go(func() { d.serveSlot(ctx) })

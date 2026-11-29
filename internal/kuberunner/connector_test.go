@@ -54,6 +54,56 @@ func TestReceiveAcceptsOneBoundedJSONRequest(t *testing.T) {
 	}
 }
 
+func TestReceiveAllowsLargeCheckpointAndRejectsOversize(t *testing.T) {
+	t.Run("accepts 4 MiB factory files plus 4 MiB raw checkpoint", func(t *testing.T) {
+		req := fixtureRequest()
+		req.Files = map[string]string{
+			"prompts/large.md": strings.Repeat("f", 4<<20),
+		}
+		req.ResumeFromStep = "verify"
+		req.Checkpoint = &protocol.Checkpoint{
+			FailedStep: "verify",
+			HeadSHA:    strings.Repeat("a", 40),
+			BaseRef:    "origin/HEAD",
+			BaseSHA:    strings.Repeat("b", 40),
+			Patch:      []byte(strings.Repeat("p", 3<<20)),
+			Worktree:   []byte(strings.Repeat("w", 1<<20)),
+		}
+		body, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(body) <= 8<<20 || len(body) > 16<<20 {
+			t.Fatalf("expected realistic resumed payload between 8 MiB and 16 MiB, got %d bytes", len(body))
+		}
+		directory := t.TempDir()
+		if err := Receive(strings.NewReader(string(body)), directory); err != nil {
+			t.Fatalf("Receive rejected valid %d-byte resumed request: %v", len(body), err)
+		}
+		got, err := readRequest(directory)
+		if err != nil {
+			t.Fatalf("readRequest failed: %v", err)
+		}
+		if got.ResumeFromStep != "verify" || len(got.Files["prompts/large.md"]) != 4<<20 {
+			t.Fatalf("decoded request files/resume mismatch: resume=%q fileLen=%d", got.ResumeFromStep, len(got.Files["prompts/large.md"]))
+		}
+		if got.Checkpoint == nil || len(got.Checkpoint.Patch) != 3<<20 || len(got.Checkpoint.Worktree) != 1<<20 {
+			t.Fatalf("decoded checkpoint mismatch")
+		}
+	})
+
+	t.Run("rejects request larger than 16 MiB", func(t *testing.T) {
+		directory := t.TempDir()
+		oversize := `"` + strings.Repeat("x", 16<<20) + `"`
+		if err := Receive(strings.NewReader(oversize), directory); err == nil {
+			t.Fatal("expected Receive to reject >16 MiB payload")
+		}
+		if _, err := os.Stat(filepath.Join(directory, "ready")); err == nil {
+			t.Fatal("oversize request marked ready")
+		}
+	})
+}
+
 func TestJobGivesTheSecretOnlyToTheAgentContainer(t *testing.T) {
 	object := (Connector{Config: configuration()}).manifest("test-job", 300)
 	text := string(mustJSON(object))
