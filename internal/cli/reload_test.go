@@ -68,9 +68,9 @@ github:
 		startDone <- Execute(ctx, []string{"start"}, strings.NewReader(""), &bytes.Buffer{}, notifier, "test")
 	}()
 
-	var boundAddr string
+	var boundURL string
 	select {
-	case boundAddr = <-notifier.ready:
+	case boundURL = <-notifier.ready:
 	case code := <-startDone:
 		t.Fatalf("start exited early with code %d: %s", code, notifier.body.String())
 	case <-time.After(15 * time.Second):
@@ -178,7 +178,7 @@ github:
 
 	stdout.Reset()
 	stderr.Reset()
-	if code := Execute(ctx, []string{"reload", "--url=http://" + boundAddr, "--token=" + opToken}, strings.NewReader(""), &stdout, &stderr, "test"); code != 0 {
+	if code := Execute(ctx, []string{"reload", "--url=" + boundURL, "--token=" + opToken}, strings.NewReader(""), &stdout, &stderr, "test"); code != 0 {
 		t.Fatalf("remote reload failed: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "No reloadable changes applied.") || !strings.Contains(stdout.String(), "server.listen") {
@@ -197,7 +197,7 @@ github:
 	// Reload against stopped control plane returns a clear connection error.
 	stdout.Reset()
 	stderr.Reset()
-	if code := Execute(t.Context(), []string{"reload", "--url=http://" + boundAddr, "--token=" + opToken}, strings.NewReader(""), &stdout, &stderr, "test"); code == 0 || !strings.Contains(stderr.String(), "could not reach control plane") {
+	if code := Execute(t.Context(), []string{"reload", "--url=" + boundURL, "--token=" + opToken}, strings.NewReader(""), &stdout, &stderr, "test"); code == 0 || !strings.Contains(stderr.String(), "could not reach control plane") {
 		t.Fatalf("stopped reload: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 }

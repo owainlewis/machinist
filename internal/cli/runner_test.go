@@ -3,6 +3,10 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +17,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/fakegh"
+	"github.com/owainlewis/machinist/internal/tickets"
 )
 
 func writeConfigFile(t *testing.T, directory, name, body string) string {
@@ -56,10 +61,129 @@ func TestStartReportsListeningAfterBindAndStopsOnCancellation(t *testing.T) {
 	defer cancel()
 	stderr := &cancelOnListen{cancel: cancel}
 	exitCode := Execute(ctx, []string{"start", "--config=" + writeStartConfig(t)}, strings.NewReader(""), &bytes.Buffer{}, stderr, "test")
-	listening := regexp.MustCompile(`(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z machinist: control plane listening on 127\.0\.0\.1:\d+$`)
+	listening := regexp.MustCompile(`(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z machinist: control plane listening on http://127\.0\.0\.1:\d+$`)
 	if exitCode != 0 || !listening.MatchString(stderr.body.String()) {
 		t.Fatalf("exit code = %d, stderr = %q", exitCode, stderr.body.String())
 	}
+}
+
+func writeTestRSAKey(t *testing.T, directory, name string) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	return writeConfigFile(t, directory, name, string(block))
+}
+
+func runStartUntilListening(t *testing.T, configPath string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	stderr := &cancelOnListen{cancel: cancel}
+	exitCode := Execute(ctx, []string{"start", "--config=" + configPath}, strings.NewReader(""), &bytes.Buffer{}, stderr, "test")
+	if exitCode != 0 {
+		t.Fatalf("start exit code = %d, stderr = %q", exitCode, stderr.body.String())
+	}
+	return stderr.body.String()
+}
+
+func TestStartStartupDiagnostics(t *testing.T) {
+	t.Run("warns about missing operator token and missing GitHub auth", func(t *testing.T) {
+		fakegh.Install(t, "machinist-bot")
+		t.Setenv("GH_TOKEN", "")
+		t.Setenv("GITHUB_TOKEN", "")
+		logs := runStartUntilListening(t, writeStartConfig(t))
+		for _, want := range []string{
+			"control plane listening on http://127.0.0.1:",
+			"machinist token create <name>",
+			"neither github.app nor GH_TOKEN is configured",
+		} {
+			if !strings.Contains(logs, want) {
+				t.Fatalf("logs missing %q:\n%s", want, logs)
+			}
+		}
+	})
+
+	t.Run("runner token and revoked operator token still hint to create operator token", func(t *testing.T) {
+		fakegh.Install(t, "machinist-bot")
+		t.Setenv("GH_TOKEN", "fixture")
+		configPath := writeStartConfig(t)
+		store, err := tickets.Open(filepath.Join(filepath.Dir(configPath), "tickets.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.CreateToken(t.Context(), "local", tickets.RoleRunner); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.CreateToken(t.Context(), "old-op", tickets.RoleOperator); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RevokeToken(t.Context(), "old-op"); err != nil {
+			t.Fatal(err)
+		}
+		store.Close()
+
+		logs := runStartUntilListening(t, configPath)
+		if !strings.Contains(logs, "machinist token create <name>") {
+			t.Fatalf("expected missing operator token hint:\n%s", logs)
+		}
+		if strings.Contains(logs, "neither github.app nor GH_TOKEN") {
+			t.Fatalf("unexpected GitHub auth warning when GH_TOKEN is set:\n%s", logs)
+		}
+	})
+
+	t.Run("active operator token and GH_TOKEN suppress hints", func(t *testing.T) {
+		fakegh.Install(t, "machinist-bot")
+		t.Setenv("GH_TOKEN", "fixture")
+		configPath := writeStartConfig(t)
+		store, err := tickets.Open(filepath.Join(filepath.Dir(configPath), "tickets.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.CreateToken(t.Context(), "alice", tickets.RoleOperator); err != nil {
+			t.Fatal(err)
+		}
+		store.Close()
+
+		logs := runStartUntilListening(t, configPath)
+		if strings.Contains(logs, "machinist token create") {
+			t.Fatalf("unexpected missing-token hint:\n%s", logs)
+		}
+		if strings.Contains(logs, "neither github.app nor GH_TOKEN") {
+			t.Fatalf("unexpected GitHub auth warning:\n%s", logs)
+		}
+	})
+
+	t.Run("github.app suppresses missing GH_TOKEN warning", func(t *testing.T) {
+		t.Setenv("GH_TOKEN", "")
+		t.Setenv("GITHUB_TOKEN", "")
+		directory := t.TempDir()
+		writeConfigFile(t, directory, "factory/presets/default.yaml", "description: Test.\nsteps:\n  - name: work\n    run: \"true\"\n")
+		writeTestRSAKey(t, directory, "app.pem")
+		configPath := writeConfigFile(t, directory, "config.yaml", "server:\n  listen: 127.0.0.1:0\n  database: tickets.db\n  factory: factory\n\ngithub:\n  handle: machinist-bot\n  app:\n    id: 12345\n    private_key_file: app.pem\n")
+
+		logs := runStartUntilListening(t, configPath)
+		if strings.Contains(logs, "neither github.app nor GH_TOKEN") {
+			t.Fatalf("unexpected GitHub auth warning when github.app is configured:\n%s", logs)
+		}
+	})
+
+	t.Run("OAuth enabled suppresses missing operator token hint", func(t *testing.T) {
+		fakegh.Install(t, "machinist-bot")
+		t.Setenv("GH_TOKEN", "fixture")
+		t.Setenv("GITHUB_OAUTH_CLIENT_ID", "client-id")
+		t.Setenv("GITHUB_OAUTH_CLIENT_SECRET", "client-secret")
+		directory := t.TempDir()
+		writeConfigFile(t, directory, "factory/presets/default.yaml", "description: Test.\nsteps:\n  - name: work\n    run: \"true\"\n")
+		configPath := writeConfigFile(t, directory, "config.yaml", "server:\n  listen: 127.0.0.1:0\n  public_url: http://127.0.0.1:7331\n  database: tickets.db\n  factory: factory\n\nauth:\n  github:\n    enabled: true\n\ngithub:\n  handle: machinist-bot\n")
+
+		logs := runStartUntilListening(t, configPath)
+		if strings.Contains(logs, "machinist token create") {
+			t.Fatalf("unexpected missing-token hint when OAuth is enabled:\n%s", logs)
+		}
+	})
 }
 
 func TestStartRejectsInvalidFactory(t *testing.T) {
@@ -249,9 +373,14 @@ func TestRunnerTokenScopeWarning(t *testing.T) {
 				directory := t.TempDir()
 				path := writeConfigFile(t, directory, "runner.yaml", runnerConfigBody)
 				writeConfigFile(t, directory, "runner.token", "runner-token\n")
-				// Fail git locally so check cannot reach GitHub.
+				// Fail git locally so check cannot reach GitHub, and provide a fake
+				// claude stub so host PATH differences do not add a zero-harness warning.
 				git := writeConfigFile(t, directory, "bin/git", "#!/bin/sh\nexit 1\n")
 				if err := os.Chmod(git, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				claude := writeConfigFile(t, directory, "bin/claude", "#!/bin/sh\nexit 0\n")
+				if err := os.Chmod(claude, 0o700); err != nil {
 					t.Fatal(err)
 				}
 				t.Setenv("PATH", filepath.Dir(git)+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -282,4 +411,77 @@ func TestRunnerTokenScopeWarning(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestRunnerStartDiagnosticsAndMissingEnv(t *testing.T) {
+	t.Run("logs discovered harnesses and labels on startup", func(t *testing.T) {
+		t.Setenv("GH_TOKEN", "fixture")
+		directory := t.TempDir()
+		bin := filepath.Join(directory, "bin")
+		for _, name := range []string{"claude", "codex"} {
+			tool := writeConfigFile(t, directory, "bin/"+name, "#!/bin/sh\nexit 0\n")
+			if err := os.Chmod(tool, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", bin)
+		path := writeConfigFile(t, directory, "runner.yaml", runnerConfigBody+"labels: [macos, gpu]\n")
+		writeConfigFile(t, directory, "runner.token", "token\n")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		stderr := &cancelOnConnect{cancel: cancel}
+		if exitCode := Execute(ctx, []string{"runner", "start", "--config=" + path}, strings.NewReader(""), &bytes.Buffer{}, stderr, "test"); exitCode != 0 {
+			t.Fatalf("exit code = %d, stderr = %q", exitCode, stderr.String())
+		}
+		out := stderr.String()
+		if !strings.Contains(out, "machinist: runner harnesses: claude, codex; labels: gpu, macos") {
+			t.Fatalf("stderr = %q", out)
+		}
+		if strings.Contains(out, "no agent harnesses found") {
+			t.Fatalf("unexpected zero-harness warning:\n%s", out)
+		}
+	})
+
+	t.Run("warns when zero harnesses are found on PATH", func(t *testing.T) {
+		t.Setenv("GH_TOKEN", "fixture")
+		directory := t.TempDir()
+		t.Setenv("PATH", t.TempDir())
+		path := writeConfigFile(t, directory, "runner.yaml", runnerConfigBody)
+		writeConfigFile(t, directory, "runner.token", "token\n")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		stderr := &cancelOnConnect{cancel: cancel}
+		if exitCode := Execute(ctx, []string{"runner", "start", "--config=" + path}, strings.NewReader(""), &bytes.Buffer{}, stderr, "test"); exitCode != 0 {
+			t.Fatalf("exit code = %d, stderr = %q", exitCode, stderr.String())
+		}
+		out := stderr.String()
+		for _, want := range []string{
+			"machinist: runner harnesses: none; labels: none",
+			"machinist: warning: no agent harnesses found on PATH (checked: agy, claude, codex, pi)",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("stderr missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("missing env variable error is actionable", func(t *testing.T) {
+		t.Setenv("ANTHROPIC_API_KEY", "")
+		directory := t.TempDir()
+		path := writeConfigFile(t, directory, "runner.yaml", "control_plane: http://127.0.0.1:1\ntoken_file: runner.token\nenv: [ANTHROPIC_API_KEY]\n")
+		writeConfigFile(t, directory, "runner.token", "token\n")
+
+		var stderr bytes.Buffer
+		exitCode := Execute(t.Context(), []string{"runner", "start", "--config=" + path}, strings.NewReader(""), &bytes.Buffer{}, &stderr, "test")
+		if exitCode != 2 {
+			t.Fatalf("exit code = %d, stderr = %q", exitCode, stderr.String())
+		}
+		for _, want := range []string{"ANTHROPIC_API_KEY", "runner.yaml", "login: true"} {
+			if !strings.Contains(stderr.String(), want) {
+				t.Fatalf("stderr missing %q:\n%s", want, stderr.String())
+			}
+		}
+	})
 }

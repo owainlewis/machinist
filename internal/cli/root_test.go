@@ -80,9 +80,132 @@ func TestInitInstallsDefaultConfiguration(t *testing.T) {
 	if _, err := config.LoadConfig(path); err != nil {
 		t.Fatalf("load installed configuration: %v", err)
 	}
-	if !strings.Contains(stdout.String(), "created config.yaml") || !strings.Contains(stdout.String(), "Set github.handle and repositories in config.yaml") {
-		t.Fatalf("stdout = %q", stdout.String())
+	wantRunner, err := machinistexamples.Files.ReadFile("runner.yaml")
+	if err != nil {
+		t.Fatal(err)
 	}
+	gotRunner, err := os.ReadFile(filepath.Join(directory, "runner.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotRunner, wantRunner) {
+		t.Fatal("installed runner.yaml does not match its default")
+	}
+	for _, wantText := range []string{
+		"created config.yaml",
+		"Set github.handle and repositories in config.yaml",
+		`machinist token create "$USER"`,
+		"GH_TOKEN=$(gh auth token) machinist start",
+		"GH_TOKEN=$(gh auth token) machinist runner start",
+	} {
+		if !strings.Contains(stdout.String(), wantText) {
+			t.Fatalf("stdout missing %q:\n%s", wantText, stdout.String())
+		}
+	}
+}
+
+func TestInitFlagsPrePopulateConfigAndRunner(t *testing.T) {
+	t.Run("all flags produce ready-to-run files and copy-paste next steps", func(t *testing.T) {
+		directory := inTempDirectory(t)
+		var stdout, stderr bytes.Buffer
+
+		exitCode := Execute(t.Context(), []string{"init", "--repo", "owner/name", "--handle", "bot", "--login"}, strings.NewReader(""), &stdout, &stderr, "test")
+		if exitCode != 0 {
+			t.Fatalf("exit code = %d, stderr = %q", exitCode, stderr.String())
+		}
+		cfg, err := config.LoadConfig(filepath.Join(directory, "config.yaml"))
+		if err != nil {
+			t.Fatalf("load config.yaml: %v", err)
+		}
+		if cfg.GitHub.Handle != "bot" {
+			t.Fatalf("handle = %q, want bot", cfg.GitHub.Handle)
+		}
+		if !slices.Equal(cfg.GitHub.Repositories, []string{"owner/name"}) {
+			t.Fatalf("repositories = %v, want [owner/name]", cfg.GitHub.Repositories)
+		}
+		runnerCfg, err := config.LoadRunner(filepath.Join(directory, "runner.yaml"))
+		if err != nil {
+			t.Fatalf("load runner.yaml: %v", err)
+		}
+		if !runnerCfg.Login || len(runnerCfg.Env) != 0 {
+			t.Fatalf("runner login = %v, env = %v, want login=true and empty env", runnerCfg.Login, runnerCfg.Env)
+		}
+		out := stdout.String()
+		for _, wantText := range []string{
+			"1. Create an operator token to sign in:",
+			`machinist token create "$USER"`,
+			"2. Start the control plane:",
+			"GH_TOKEN=$(gh auth token) machinist start",
+			"3. In another terminal, start the local runner:",
+			"GH_TOKEN=$(gh auth token) machinist runner start",
+		} {
+			if !strings.Contains(out, wantText) {
+				t.Fatalf("stdout missing %q:\n%s", wantText, out)
+			}
+		}
+		if strings.Contains(out, "Set github.handle") || strings.Contains(out, "ANTHROPIC_API_KEY") {
+			t.Fatalf("ready-to-run init should not ask user to edit config/runner:\n%s", out)
+		}
+	})
+
+	t.Run("repeatable repo deduplicates case-insensitively and preserves order", func(t *testing.T) {
+		directory := inTempDirectory(t)
+		var stdout, stderr bytes.Buffer
+
+		exitCode := Execute(t.Context(), []string{"init", "--repo", "owner/one", "--repo", "owner/two", "--repo", "OWNER/ONE"}, strings.NewReader(""), &stdout, &stderr, "test")
+		if exitCode != 0 {
+			t.Fatalf("exit code = %d, stderr = %q", exitCode, stderr.String())
+		}
+		cfg, err := config.LoadConfig(filepath.Join(directory, "config.yaml"))
+		if err != nil {
+			t.Fatalf("load config.yaml: %v", err)
+		}
+		if !slices.Equal(cfg.GitHub.Repositories, []string{"owner/one", "owner/two"}) {
+			t.Fatalf("repositories = %v, want [owner/one owner/two]", cfg.GitHub.Repositories)
+		}
+		if !strings.Contains(stdout.String(), "Set github.handle in config.yaml") {
+			t.Fatalf("stdout = %q", stdout.String())
+		}
+	})
+
+	t.Run("named directory includes cd step", func(t *testing.T) {
+		inTempDirectory(t)
+		var stdout, stderr bytes.Buffer
+
+		exitCode := Execute(t.Context(), []string{"init", "my-machinist", "--repo", "owner/name", "--handle", "bot", "--login"}, strings.NewReader(""), &stdout, &stderr, "test")
+		if exitCode != 0 {
+			t.Fatalf("exit code = %d, stderr = %q", exitCode, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "1. Enter the configuration directory:\n       cd my-machinist\n") {
+			t.Fatalf("stdout missing cd step:\n%s", stdout.String())
+		}
+	})
+
+	t.Run("invalid flags fail before creating files", func(t *testing.T) {
+		for _, test := range []struct {
+			name string
+			args []string
+			want string
+		}{
+			{name: "bad repo format", args: []string{"init", "--repo", "not-a-repo"}, want: "invalid --repo"},
+			{name: "repo with dotdot", args: []string{"init", "--repo", "owner/a..b"}, want: "invalid --repo"},
+			{name: "empty handle", args: []string{"init", "--handle", ""}, want: "invalid --handle"},
+			{name: "handle with spaces", args: []string{"init", "--handle", "bad handle"}, want: "invalid --handle"},
+			{name: "handle with slash", args: []string{"init", "--handle", "owner/bot"}, want: "invalid --handle"},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				directory := inTempDirectory(t)
+				var stderr bytes.Buffer
+				exitCode := Execute(t.Context(), test.args, strings.NewReader(""), &bytes.Buffer{}, &stderr, "test")
+				if exitCode != 2 || !strings.Contains(stderr.String(), test.want) {
+					t.Fatalf("exit code = %d, stderr = %q, want substring %q", exitCode, stderr.String(), test.want)
+				}
+				if _, err := os.Stat(filepath.Join(directory, "config.yaml")); !os.IsNotExist(err) {
+					t.Fatalf("init created config.yaml despite invalid flag: err = %v", err)
+				}
+			})
+		}
+	})
 }
 
 func TestInitLeavesLegacyFactoryDirectoryUntouched(t *testing.T) {

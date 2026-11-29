@@ -51,6 +51,9 @@ func NewDaemon(runnerConfig config.Runner, executor Executor, log io.Writer) (*D
 	if err != nil {
 		return nil, err
 	}
+	if log == nil {
+		log = io.Discard
+	}
 	daemon := &Daemon{
 		config:            runnerConfig,
 		client:            NewClient(runnerConfig.ControlPlane, token),
@@ -81,6 +84,16 @@ func NewDaemon(runnerConfig config.Runner, executor Executor, log io.Writer) (*D
 		}
 	}
 	return daemon, nil
+}
+
+// InstalledHarnesses returns the harnesses discovered at startup and whether
+// discovery ran. It returns (nil, false) for runners such as Kubernetes that
+// cannot inspect their step environment.
+func (d *Daemon) InstalledHarnesses() ([]string, bool) {
+	if d.installed == nil {
+		return nil, false
+	}
+	return append([]string(nil), d.installed...), true
 }
 
 // Run serves every slot until ctx ends. A slot polls only when it is free, so

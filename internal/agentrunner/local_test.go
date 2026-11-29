@@ -47,8 +47,14 @@ func localRequest(steps ...runner.Step) runner.RunRequest {
 func TestNewLocalRequiresEveryVariableItPasses(t *testing.T) {
 	t.Setenv("GH_TOKEN", "")
 	cfg := config.Runner{Env: []string{"MACHINIST_TEST_KEY"}}
-	if _, err := NewLocal(cfg); err == nil || !strings.Contains(err.Error(), "MACHINIST_TEST_KEY") {
-		t.Fatalf("error = %v", err)
+	_, err := NewLocal(cfg)
+	if err == nil {
+		t.Fatal("expected error for unset env variable")
+	}
+	for _, want := range []string{"MACHINIST_TEST_KEY", "runner.yaml", "login: true"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want substring %q", err.Error(), want)
+		}
 	}
 	t.Setenv("MACHINIST_TEST_KEY", "y")
 	if _, err := NewLocal(cfg); err != nil {
