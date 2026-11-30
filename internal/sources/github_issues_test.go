@@ -1047,3 +1047,154 @@ func TestParseNextLinkRejectsCrossHost(t *testing.T) {
 		t.Fatalf("cross host link must be rejected, got %q", got)
 	}
 }
+
+func TestGitHubIssuesPipelineLabelRouting(t *testing.T) {
+	p := newGHPolling(t, "owner/repo")
+	regionDefault := "eu-west-1"
+	presets := map[string]factory.Preset{
+		"default": {Name: "default"},
+		"spec-and-build": {
+			Name:   "spec-and-build",
+			Inputs: map[string]factory.Input{"region": {Default: &regionDefault}},
+		},
+		"cross-model-review": {Name: "cross-model-review"},
+	}
+	p.poller.Intake.Update("default", []string{"owner/repo"}, func(name string) (factory.Preset, bool) {
+		preset, ok := presets[name]
+		return preset, ok
+	})
+
+	p.poll(t)
+	p.now = p.now.Add(time.Minute)
+
+	// 1. No pipeline label -> falls back to source default.
+	iss1 := p.fake.addIssue("owner/repo", 101, "Plain issue", "No pipeline label", "machinist", "alice", p.now)
+	iss1.labels = append(iss1.labels, "bug")
+
+	// 2. pipeline:<name> (case-insensitive prefix, trimmed) -> routes to spec-and-build.
+	iss2 := p.fake.addIssue("owner/repo", 102, "Spec issue", "Use spec-and-build", "machinist", "alice", p.now.Add(time.Second))
+	iss2.labels = append(iss2.labels, " Pipeline: spec-and-build ")
+
+	// 3. Legacy preset:<name> alias -> routes to cross-model-review.
+	iss3 := p.fake.addIssue("owner/repo", 103, "Review issue", "Use preset alias", "machinist", "alice", p.now.Add(2*time.Second))
+	iss3.labels = append(iss3.labels, "Preset:cross-model-review")
+
+	// 4. Agreeing pipeline: and preset: labels -> accepted cleanly.
+	iss4 := p.fake.addIssue("owner/repo", 104, "Agreeing labels", "Same pipeline", "machinist", "alice", p.now.Add(3*time.Second))
+	iss4.labels = append(iss4.labels, "pipeline:spec-and-build", "preset:spec-and-build")
+
+	p.poll(t)
+
+	byTitle := map[string]tickets.Ticket{}
+	for _, tk := range p.tickets(t) {
+		byTitle[tk.Title] = tk
+	}
+	if len(byTitle) != 4 {
+		t.Fatalf("tickets = %+v, want 4", byTitle)
+	}
+	if got := byTitle["Plain issue"].Agent; got != "default" {
+		t.Fatalf("#101 pipeline = %q, want default", got)
+	}
+	if tk := byTitle["Spec issue"]; tk.Agent != "spec-and-build" || tk.Vars["region"] != "eu-west-1" {
+		t.Fatalf("#102 ticket = %+v, want agent=spec-and-build vars[region]=eu-west-1", tk)
+	}
+	if got := byTitle["Review issue"].Agent; got != "cross-model-review" {
+		t.Fatalf("#103 pipeline = %q, want cross-model-review", got)
+	}
+	if got := byTitle["Agreeing labels"].Agent; got != "spec-and-build" {
+		t.Fatalf("#104 pipeline = %q, want spec-and-build", got)
+	}
+}
+
+func TestGitHubIssuesPipelineLabelValidationErrorsAndDedup(t *testing.T) {
+	p := newGHPolling(t, "owner/repo")
+	presets := map[string]factory.Preset{
+		"default":            {Name: "default"},
+		"spec-and-build":     {Name: "spec-and-build"},
+		"cross-model-review": {Name: "cross-model-review"},
+		"deploy": {
+			Name: "deploy",
+			Inputs: map[string]factory.Input{
+				"environment": {Description: "Target environment"},
+			},
+		},
+	}
+	p.poller.Intake.Update("default", []string{"owner/repo"}, func(name string) (factory.Preset, bool) {
+		preset, ok := presets[name]
+		return preset, ok
+	})
+
+	p.poll(t)
+	p.now = p.now.Add(time.Minute)
+
+	// 1. Unknown pipeline.
+	iss1 := p.fake.addIssue("owner/repo", 201, "Unknown", "Body", "machinist", "alice", p.now)
+	iss1.labels = append(iss1.labels, "pipeline:nonexistent")
+
+	// 2. Pipeline with required inputs.
+	iss2 := p.fake.addIssue("owner/repo", 202, "Required inputs", "Body", "machinist", "alice", p.now.Add(time.Second))
+	iss2.labels = append(iss2.labels, "pipeline:deploy")
+
+	// 3. Conflicting pipeline labels.
+	iss3 := p.fake.addIssue("owner/repo", 203, "Conflicting", "Body", "machinist", "alice", p.now.Add(2*time.Second))
+	iss3.labels = append(iss3.labels, "pipeline:spec-and-build", "preset:cross-model-review")
+
+	// 4. Unauthorized user applying trigger label with bad pipeline label -> ignored silently.
+	iss4 := p.fake.addIssue("owner/repo", 204, "Untrusted", "Body", "machinist", "eve", p.now.Add(3*time.Second))
+	iss4.labels = append(iss4.labels, "pipeline:nonexistent")
+
+	p.poll(t)
+
+	if listed := p.tickets(t); len(listed) != 0 {
+		t.Fatalf("invalid pipeline issues started jobs: %+v", listed)
+	}
+
+	checks := []struct {
+		num   int
+		wants []string
+	}{
+		{201, []string{`pipeline "nonexistent" does not exist`, githubCommentMarker}},
+		{202, []string{`pipeline "deploy"`, `required inputs (environment)`, githubCommentMarker}},
+		{203, []string{`multiple conflicting pipeline labels`, `"cross-model-review"`, `"spec-and-build"`, githubCommentMarker}},
+	}
+	for _, tc := range checks {
+		comments := p.fake.issueComments("owner/repo", tc.num)
+		if len(comments) != 1 {
+			t.Fatalf("#%d comments = %q, want 1", tc.num, comments)
+		}
+		for _, want := range tc.wants {
+			if !strings.Contains(comments[0], want) {
+				t.Fatalf("#%d comment = %q, want substring %q", tc.num, comments[0], want)
+			}
+		}
+	}
+	if comments := p.fake.issueComments("owner/repo", 204); len(comments) != 0 {
+		t.Fatalf("untrusted #204 received comments: %q", comments)
+	}
+
+	// Repeated polls after updatedAt advances must NOT post duplicate error comments.
+	p.now = p.now.Add(time.Minute)
+	p.fake.mu.Lock()
+	iss1.updatedAt = p.now
+	iss2.updatedAt = p.now
+	iss3.updatedAt = p.now
+	p.fake.mu.Unlock()
+	p.poll(t)
+	for _, tc := range checks {
+		if comments := p.fake.issueComments("owner/repo", tc.num); len(comments) != 1 {
+			t.Fatalf("#%d comments after repeat poll = %q, want still 1", tc.num, comments)
+		}
+	}
+
+	// Fixing #201's label lets the next poll start the job with the valid pipeline.
+	p.now = p.now.Add(time.Minute)
+	p.fake.mu.Lock()
+	iss1.labels = []string{"machinist", "pipeline:spec-and-build"}
+	iss1.updatedAt = p.now
+	p.fake.mu.Unlock()
+	p.poll(t)
+	listed := p.tickets(t)
+	if len(listed) != 1 || listed[0].Title != "Unknown" || listed[0].Agent != "spec-and-build" {
+		t.Fatalf("tickets after fixing #201 = %+v, want #201 with spec-and-build", listed)
+	}
+}

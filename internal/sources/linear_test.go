@@ -190,6 +190,9 @@ func (f *fakeLinear) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if !strings.Contains(request.Query, "creator { id }") {
 				node.Creator = nil
 			}
+			if !strings.Contains(request.Query, "labels { nodes { name } }") {
+				node.Labels.Nodes = nil
+			}
 			// Linear lists the newest history first and leaves out the rest.
 			history := node.History.Nodes
 			node.History.Nodes = nil
@@ -377,7 +380,7 @@ func TestAnAssignmentStartsOneJob(t *testing.T) {
 			query = sent
 		}
 	}
-	for _, want := range []string{`assignee: {id: {eq: "app-user"}}`, "project { id name }", "toAssigneeId"} {
+	for _, want := range []string{`assignee: {id: {eq: "app-user"}}`, "project { id name }", "labels { nodes { name } }", "toAssigneeId"} {
 		if !strings.Contains(query, want) {
 			t.Fatalf("query lacks %s:\n%s", want, query)
 		}
@@ -1373,5 +1376,221 @@ func TestAnIssueThatMapsToNoRepositoryIsToldOnce(t *testing.T) {
 	p.poll(t)
 	if comments := p.linear.news("lost"); len(comments) != 2 {
 		t.Fatalf("comments = %q", comments)
+	}
+}
+
+func (f *fakeLinear) setLabels(id string, names ...string) {
+	f.set(id, func(issue *fakeIssue) {
+		issue.Labels.Nodes = make([]struct {
+			Name string `json:"name"`
+		}, len(names))
+		for i, name := range names {
+			issue.Labels.Nodes[i].Name = name
+		}
+	})
+}
+
+func TestLinearPipelineLabelRouting(t *testing.T) {
+	p := newPolling(t)
+	regionDefault := "us-east-1"
+	presets := map[string]factory.Preset{
+		"default": {Name: "default"},
+		"spec-and-build": {
+			Name:   "spec-and-build",
+			Inputs: map[string]factory.Input{"region": {Default: &regionDefault}},
+		},
+		"cross-model-review": {Name: "cross-model-review"},
+		"deploy": {
+			Name: "deploy",
+			Inputs: map[string]factory.Input{
+				"environment": {Description: "Target environment"},
+			},
+		},
+	}
+	p.poller.Intake.Update("default", []string{"owner/repo"}, func(name string) (factory.Preset, bool) {
+		preset, ok := presets[name]
+		return preset, ok
+	})
+
+	p.poll(t)
+	p.now = p.now.Add(time.Minute)
+
+	// 1. No pipeline label -> falls back to source default.
+	p.linear.delegate("plain", "ENG", "owain", p.now)
+	p.linear.setLabels("plain", "bug", "backend")
+
+	// 2. pipeline:<name> with mixed-case prefix and whitespace -> routes to spec-and-build and resolves default vars.
+	p.linear.delegate("spec", "ENG", "owain", p.now.Add(time.Second))
+	p.linear.setLabels("spec", "feature", " Pipeline: spec-and-build ")
+
+	// 3. Legacy preset:<name> alias with uppercase prefix -> routes to cross-model-review.
+	p.linear.delegate("review", "ENG", "owain", p.now.Add(2*time.Second))
+	p.linear.setLabels("review", "PRESET:cross-model-review")
+
+	// 4. Duplicate labels agreeing on the same pipeline -> accepted cleanly.
+	p.linear.delegate("agree", "ENG", "owain", p.now.Add(3*time.Second))
+	p.linear.setLabels("agree", "pipeline:spec-and-build", "preset:spec-and-build")
+
+	p.poll(t)
+
+	byTitle := map[string]tickets.Ticket{}
+	for _, tk := range p.tickets(t) {
+		byTitle[tk.Title] = tk
+	}
+	if len(byTitle) != 4 {
+		t.Fatalf("tickets = %+v, want 4", byTitle)
+	}
+	if got := byTitle["Fix plain"].Agent; got != "default" {
+		t.Fatalf("plain pipeline = %q, want default", got)
+	}
+	if tk := byTitle["Fix spec"]; tk.Agent != "spec-and-build" || tk.Vars["region"] != "us-east-1" {
+		t.Fatalf("spec ticket = %+v, want agent=spec-and-build vars[region]=us-east-1", tk)
+	}
+	if got := byTitle["Fix review"].Agent; got != "cross-model-review" {
+		t.Fatalf("review pipeline = %q, want cross-model-review", got)
+	}
+	if got := byTitle["Fix agree"].Agent; got != "spec-and-build" {
+		t.Fatalf("agree pipeline = %q, want spec-and-build", got)
+	}
+
+	// Adding conflicting labels to an issue that already has a job must NOT post an error comment.
+	p.now = p.now.Add(time.Minute)
+	p.linear.setLabels("plain", "pipeline:spec-and-build", "pipeline:cross-model-review")
+	p.linear.set("plain", func(issue *fakeIssue) { issue.UpdatedAt = p.now })
+	p.poll(t)
+	if comments := p.linear.news("plain"); len(comments) != 0 {
+		t.Fatalf("already-started issue received unexpected comments: %q", comments)
+	}
+}
+
+func TestLinearPipelineLabelValidationErrorsAndDedup(t *testing.T) {
+	p := newPolling(t)
+	presets := map[string]factory.Preset{
+		"default":            {Name: "default"},
+		"spec-and-build":     {Name: "spec-and-build"},
+		"cross-model-review": {Name: "cross-model-review"},
+		"deploy": {
+			Name: "deploy",
+			Inputs: map[string]factory.Input{
+				"target":      {Description: "Target"},
+				"environment": {Description: "Environment"},
+			},
+		},
+	}
+	p.poller.Intake.Update("default", []string{"owner/repo"}, func(name string) (factory.Preset, bool) {
+		preset, ok := presets[name]
+		return preset, ok
+	})
+
+	p.poll(t)
+	p.now = p.now.Add(time.Minute)
+
+	// 1. Unknown pipeline.
+	p.linear.delegate("unknown", "ENG", "owain", p.now)
+	p.linear.setLabels("unknown", "pipeline:does-not-exist")
+
+	// 2. Pipeline with required inputs (no default).
+	p.linear.delegate("req", "ENG", "owain", p.now.Add(time.Second))
+	p.linear.setLabels("req", "pipeline:deploy")
+
+	// 3. Conflicting pipeline: and preset: labels.
+	p.linear.delegate("conflict", "ENG", "owain", p.now.Add(2*time.Second))
+	p.linear.setLabels("conflict", "pipeline:spec-and-build", "preset:cross-model-review")
+
+	// 4. Empty pipeline name after prefix.
+	p.linear.delegate("empty", "ENG", "owain", p.now.Add(3*time.Second))
+	p.linear.setLabels("empty", "pipeline:   ")
+
+	// 5. Disallowed user with invalid pipeline label -> silently ignored (no comment).
+	p.linear.delegate("outsider", "ENG", "mallory", p.now.Add(4*time.Second))
+	p.linear.setLabels("outsider", "pipeline:does-not-exist")
+
+	p.poll(t)
+
+	// None of these may start a job or fall back to default.
+	if listed := p.tickets(t); len(listed) != 0 {
+		t.Fatalf("invalid pipeline issues started jobs: %+v", listed)
+	}
+
+	checks := []struct {
+		id    string
+		wants []string
+	}{
+		{"unknown", []string{`pipeline "does-not-exist" does not exist`}},
+		{"req", []string{`pipeline "deploy"`, `required inputs (environment, target)`}},
+		{"conflict", []string{`multiple conflicting pipeline labels`, `"cross-model-review"`, `"spec-and-build"`}},
+		{"empty", []string{`does not name a pipeline`}},
+	}
+	for _, tc := range checks {
+		comments := p.linear.news(tc.id)
+		if len(comments) != 1 {
+			t.Fatalf("%s comments = %q, want 1", tc.id, comments)
+		}
+		for _, want := range tc.wants {
+			if !strings.Contains(comments[0], want) {
+				t.Fatalf("%s comment = %q, want substring %q", tc.id, comments[0], want)
+			}
+		}
+	}
+	if comments := p.linear.news("outsider"); len(comments) != 0 {
+		t.Fatalf("outsider received comment: %q", comments)
+	}
+
+	// Subsequent edits / comment-triggered updatedAt bumps must NOT duplicate comments.
+	p.now = p.now.Add(time.Minute)
+	for _, tc := range checks {
+		p.linear.set(tc.id, func(issue *fakeIssue) { issue.UpdatedAt = p.now })
+	}
+	p.poll(t)
+	for _, tc := range checks {
+		if comments := p.linear.news(tc.id); len(comments) != 1 {
+			t.Fatalf("%s comments after repeat poll = %q, want still 1", tc.id, comments)
+		}
+	}
+	if listed := p.tickets(t); len(listed) != 0 {
+		t.Fatalf("tickets after repeat poll = %+v, want 0", listed)
+	}
+
+	// Fixing the label on "unknown" causes the next poll to start the job with the valid pipeline.
+	p.now = p.now.Add(time.Minute)
+	p.linear.setLabels("unknown", "pipeline:spec-and-build")
+	p.linear.set("unknown", func(issue *fakeIssue) { issue.UpdatedAt = p.now })
+	p.poll(t)
+	listed := p.tickets(t)
+	if len(listed) != 1 || listed[0].Title != "Fix unknown" || listed[0].Agent != "spec-and-build" {
+		t.Fatalf("tickets after fixing label = %+v, want Fix unknown with spec-and-build", listed)
+	}
+}
+
+func TestLinearInvalidPipelineLiveReload(t *testing.T) {
+	p := newPolling(t)
+	p.poll(t)
+	p.now = p.now.Add(time.Minute)
+
+	// Initially only "default" is loaded; "spec-and-build" is rejected.
+	p.linear.delegate("live", "ENG", "owain", p.now)
+	p.linear.setLabels("live", "pipeline:spec-and-build")
+	p.poll(t)
+	if listed := p.tickets(t); len(listed) != 0 {
+		t.Fatalf("tickets before reload = %+v, want 0", listed)
+	}
+	if comments := p.linear.news("live"); len(comments) != 1 || !strings.Contains(comments[0], `pipeline "spec-and-build" does not exist`) {
+		t.Fatalf("comments before reload = %q", comments)
+	}
+
+	// Live reload adds "spec-and-build" via Intake.Update.
+	p.poller.Intake.Update("default", []string{"owner/repo"}, func(name string) (factory.Preset, bool) {
+		if name == "default" || name == "spec-and-build" {
+			return factory.Preset{Name: name}, true
+		}
+		return factory.Preset{}, false
+	})
+
+	p.now = p.now.Add(time.Minute)
+	p.linear.set("live", func(issue *fakeIssue) { issue.UpdatedAt = p.now })
+	p.poll(t)
+	listed := p.tickets(t)
+	if len(listed) != 1 || listed[0].Agent != "spec-and-build" {
+		t.Fatalf("tickets after live reload = %+v, want spec-and-build", listed)
 	}
 }

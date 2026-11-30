@@ -123,7 +123,7 @@ linear:
 | --- | --- |
 | `app_user_id` | The Machinist app's Linear user. Delegating or assigning an issue to it starts a job |
 | `allowed_users` | The Linear user IDs who may start jobs. A delegation or assignment by anyone else is ignored |
-| `pipeline` | The pipeline Linear jobs use (legacy alias: `preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`) |
+| `pipeline` | The default pipeline Linear jobs use (legacy alias: `preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`). Can be overridden per issue with a `pipeline:<name>` label |
 | `projects` | Linear project, by name or ID, to repository. Names match in any case. Each repository must be in `github.repositories` or **Settings → Projects** |
 | `teams` | Linear team key to repository, for issues whose project is not in `projects`. Each repository must be in `github.repositories` or **Settings → Projects** |
 | `poll_interval` | Time between polls. Defaults to `60s`, and must be at least `10s` |
@@ -170,6 +170,24 @@ the client ID and secret win.
 3. Otherwise no job starts. Machinist logs why and comments on the issue that its project
    and team map to no repository. It comments once each time the issue is handed to it, not
    on every edit.
+
+## Choose a pipeline per issue
+
+By default, Linear jobs run the `linear.pipeline` configured in `config.yaml` (or
+`server.default_pipeline` if unset). To run a different pipeline for a specific issue, add a
+`pipeline:<name>` label to the issue (legacy alias: `preset:<name>`, matched case-insensitively on
+the prefix with whitespace trimmed), such as `pipeline:spec-and-build` or
+`pipeline:cross-model-review`.
+
+- The named pipeline is validated against the currently loaded factory pipelines (including changes
+  applied live with `machinist reload`).
+- If an issue has multiple `pipeline:` / `preset:` labels naming different pipelines, names a
+  pipeline that does not exist, or names a pipeline declaring required
+  [pipeline inputs](factory.md#pipeline-inputs) with no `default:`, Machinist does not start a job
+  and does not fall back to the default pipeline. Instead, it comments on the issue explaining why
+  (once per assignment, not on every poll or edit).
+- Once you update or remove the label so it resolves to a valid pipeline, Machinist picks the issue
+  up on the next poll.
 
 ## What Machinist does in Linear
 

@@ -135,6 +135,10 @@ type start struct {
 	parentTicketID, mergeSHA                                            string
 	vars                                                                map[string]string
 	runsOn                                                              []string
+	// preResolved skips re-looking up the preset and resolving its vars when
+	// the caller (such as Poller) has already validated against Intake.
+	preResolved  bool
+	resolvedVars map[string]string
 }
 
 func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, error) {
@@ -143,17 +147,21 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 	} else if !errors.Is(err, tickets.ErrNotFound) {
 		return tickets.Ticket{}, false, err
 	}
-	// A one-off job names no preset and gets the default one.
-	defaultPreset, presets := i.presetConfig()
-	if job.preset == "" {
-		job.preset = defaultPreset
-	}
-	if presets == nil {
-		return tickets.Ticket{}, false, invalid("pipeline %q does not exist", job.preset)
-	}
-	preset, ok := presets(job.preset)
-	if !ok {
-		return tickets.Ticket{}, false, invalid("pipeline %q does not exist", job.preset)
+	var preset factory.Preset
+	if !job.preResolved {
+		// A one-off job names no preset and gets the default one.
+		defaultPreset, presets := i.presetConfig()
+		if job.preset == "" {
+			job.preset = defaultPreset
+		}
+		if presets == nil {
+			return tickets.Ticket{}, false, invalid("pipeline %q does not exist", job.preset)
+		}
+		var ok bool
+		preset, ok = presets(job.preset)
+		if !ok {
+			return tickets.Ticket{}, false, invalid("pipeline %q does not exist", job.preset)
+		}
 	}
 	repository, connected, err := i.repository(ctx, job.repo)
 	if err != nil {
@@ -162,19 +170,22 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 	if !connected {
 		return tickets.Ticket{}, false, invalid("vars.repo %q is not connected", job.repo)
 	}
-	var inputVars map[string]string
-	for name, value := range job.vars {
-		if name == repoVar {
-			continue
+	resolvedVars := job.resolvedVars
+	if !job.preResolved {
+		var inputVars map[string]string
+		for name, value := range job.vars {
+			if name == repoVar {
+				continue
+			}
+			if inputVars == nil {
+				inputVars = make(map[string]string, len(job.vars))
+			}
+			inputVars[name] = value
 		}
-		if inputVars == nil {
-			inputVars = make(map[string]string, len(job.vars))
+		resolvedVars, err = preset.ResolveVars(inputVars)
+		if err != nil {
+			return tickets.Ticket{}, false, invalid("%v", err)
 		}
-		inputVars[name] = value
-	}
-	resolvedVars, err := preset.ResolveVars(inputVars)
-	if err != nil {
-		return tickets.Ticket{}, false, invalid("%v", err)
 	}
 	prompt := strings.TrimSpace(job.prompt)
 	if prompt == "" {
