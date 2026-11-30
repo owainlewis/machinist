@@ -27,8 +27,6 @@ var skippedTestMarkers = []skippedTestMarker{
 	{needle: "it.skip(", label: "it.skip"},
 	{needle: "test.skip(", label: "test.skip"},
 	{needle: "describe.skip(", label: "describe.skip"},
-	{needle: "it.fixme(", label: "it.fixme"},
-	{needle: "test.fixme(", label: "test.fixme"},
 	{needle: "xit(", label: "xit"},
 	{needle: "xtest(", label: "xtest"},
 	{needle: "xdescribe(", label: "xdescribe"},
@@ -36,6 +34,15 @@ var skippedTestMarkers = []skippedTestMarker{
 	{needle: "@unittest.skip", label: "@unittest.skip"},
 	{needle: "pytest.skip(", label: "pytest.skip"},
 	{needle: "#[ignore", label: "#[ignore]"},
+}
+
+// jsSkippedTestMarkers apply only to JS/TS test files and are matched after
+// comments are stripped, so documentation such as `// avoid test.fixme(` is
+// not flagged. The markers above are always matched on the raw added line:
+// comment stripping is heuristic and must never hide a marker caught before.
+var jsSkippedTestMarkers = []skippedTestMarker{
+	{needle: "it.fixme(", label: "it.fixme"},
+	{needle: "test.fixme(", label: "test.fixme"},
 }
 
 // CheckTripwire runs deterministic checks on the branch diff against base
@@ -165,7 +172,7 @@ func isJSTestFile(path string) bool {
 func findSkippedTests(patch string) []string {
 	var findings []string
 	var currentFile string
-	inBlockComment := false
+	state := jsCode
 	addFinding := func(label string) {
 		entry := fmt.Sprintf("skips tests in %s (%s)", currentFile, label)
 		if currentFile == "" {
@@ -179,71 +186,107 @@ func findSkippedTests(patch string) []string {
 		line := strings.TrimRight(raw, "\r\n")
 		if after, ok := strings.CutPrefix(line, "+++ b/"); ok {
 			currentFile = after
-			inBlockComment = false
+			state = jsCode
 			continue
 		}
 		if strings.HasPrefix(line, "+++ ") || !strings.HasPrefix(line, "+") {
-			inBlockComment = false
+			state = jsCode
 			continue
 		}
 		added := line[1:]
-		jsTest := isJSTestFile(currentFile)
-		if jsTest {
-			added, inBlockComment = stripJSComments(added, inBlockComment)
-		}
 		for _, marker := range skippedTestMarkers {
 			if containsSkippedMarker(added, marker.needle) {
 				addFinding(marker.label)
 			}
 		}
-		if jsTest && containsNodeTestSkipOption(added) {
+		if !isJSTestFile(currentFile) {
+			continue
+		}
+		var code string
+		code, state = stripJSComments(added, state)
+		for _, marker := range jsSkippedTestMarkers {
+			if containsSkippedMarker(code, marker.needle) {
+				addFinding(marker.label)
+			}
+		}
+		if containsNodeTestSkipOption(code) {
 			addFinding("{ skip: ... }")
 		}
 	}
 	return findings
 }
 
+// jsLexState is the lexer state carried between consecutive added lines of a
+// JS/TS file: plain code, inside a /* block comment */, or inside a
+// `template literal` that spans lines.
+type jsLexState int
+
+const (
+	jsCode jsLexState = iota
+	jsBlockComment
+	jsTemplate
+)
+
 // stripJSComments removes // and /* ... */ comments from a single JS/TS line
-// while ignoring comment delimiters inside single-, double-, or backtick-quoted
-// string literals. It tracks multi-line block comments across consecutive added
-// lines via inBlockComment.
-func stripJSComments(line string, inBlockComment bool) (string, bool) {
+// while ignoring comment delimiters inside string and template literals and
+// after a backslash (as in regex literals such as /\/\//). It carries block
+// comments and template literals across consecutive added lines via state.
+// A quote that is not closed on the line is treated as running to the end of
+// the line, so a stray quote can never open a comment. The text of a
+// template literal that spans lines is dropped from the output.
+func stripJSComments(line string, state jsLexState) (string, jsLexState) {
 	var b strings.Builder
 	b.Grow(len(line))
 	i := 0
+	switch state {
+	case jsBlockComment:
+		end := strings.Index(line, "*/")
+		if end < 0 {
+			return "", jsBlockComment
+		}
+		b.WriteByte(' ')
+		i = end + 2
+	case jsTemplate:
+		end := findClosingQuoteFrom(line, 0, '`')
+		if end < 0 {
+			return "", jsTemplate
+		}
+		i = end + 1
+	}
 	for i < len(line) {
-		if inBlockComment {
-			end := strings.Index(line[i:], "*/")
+		ch := line[i]
+		switch {
+		case ch == '"' || ch == '\'' || ch == '`':
+			end := findClosingQuote(line, i)
 			if end < 0 {
-				return b.String(), true
+				// Keep an empty literal in place of the unterminated one so a
+				// value such as `skip: "` is still seen as a string reason.
+				b.WriteString(`""`)
+				if ch == '`' {
+					return b.String(), jsTemplate
+				}
+				return b.String(), jsCode
+			}
+			b.WriteString(line[i : end+1])
+			i = end + 1
+		case ch == '\\' && i+1 < len(line):
+			b.WriteString(line[i : i+2])
+			i += 2
+		case ch == '/' && i+1 < len(line) && line[i+1] == '/':
+			return b.String(), jsCode
+		case ch == '/' && i+1 < len(line) && line[i+1] == '*':
+			end := strings.Index(line[i+2:], "*/")
+			if end < 0 {
+				return b.String(), jsBlockComment
 			}
 			b.WriteByte(' ')
-			i += end + 2
-			inBlockComment = false
-			continue
+			i += 2 + end + 2
+		default:
+			b.WriteByte(ch)
+			i++
 		}
-		ch := line[i]
-		if ch == '"' || ch == '\'' || ch == '`' {
-			if end := findClosingQuote(line, i); end > i {
-				b.WriteString(line[i : end+1])
-				i = end + 1
-				continue
-			}
-		}
-		if ch == '/' && i+1 < len(line) {
-			if line[i+1] == '/' {
-				return b.String(), false
-			}
-			if line[i+1] == '*' {
-				inBlockComment = true
-				i += 2
-				continue
-			}
-		}
-		b.WriteByte(ch)
-		i++
 	}
-	return b.String(), inBlockComment
+	return b.String(), jsCode
 }
 
 // containsNodeTestSkipOption reports whether a comment-stripped JS/TS line
@@ -293,8 +336,13 @@ func matchNodeTestSkipValue(line string, pos int) bool {
 // findClosingQuote returns the index of the matching unescaped closing quote
 // for line[start] on the same line, or -1 if none is found.
 func findClosingQuote(line string, start int) int {
-	quote := line[start]
-	for i := start + 1; i < len(line); i++ {
+	return findClosingQuoteFrom(line, start+1, line[start])
+}
+
+// findClosingQuoteFrom returns the index of the first unescaped quote at or
+// after from, or -1 if none is found.
+func findClosingQuoteFrom(line string, from int, quote byte) int {
+	for i := from; i < len(line); i++ {
 		if line[i] == '\\' {
 			i++
 			continue

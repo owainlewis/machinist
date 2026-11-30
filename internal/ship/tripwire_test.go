@@ -231,6 +231,70 @@ func TestCheckTripwireIgnoresBenignSkipOptionsCommentsAndNonTestFiles(t *testing
 	}
 }
 
+func TestFindSkippedTestsCommentStrippingNeverHidesMarkers(t *testing.T) {
+	tests := []struct {
+		name  string
+		added []string
+		want  []string
+	}{
+		{
+			name: "block comment opener inside multi-line template literal",
+			added: []string{
+				"const css = `",
+				"  a { color: red } /* note",
+				"`;",
+				`test.skip("x", () => {});`,
+				`test("y", { skip: true }, () => {});`,
+				`test.fixme("z", () => {});`,
+			},
+			want: []string{
+				"skips tests in web/a.test.js (test.skip)",
+				"skips tests in web/a.test.js ({ skip: ... })",
+				"skips tests in web/a.test.js (test.fixme)",
+			},
+		},
+		{
+			name: "line comment opener inside multi-line template literal",
+			added: []string{
+				"const url = `see",
+				"  https://example.com`; test(\"y\", { skip: true }, () => {});",
+			},
+			want: []string{"skips tests in web/a.test.js ({ skip: ... })"},
+		},
+		{
+			name: "skip-like text inside multi-line template literal",
+			added: []string{
+				"const doc = `",
+				"  use { skip: true } to skip",
+				"`;",
+			},
+		},
+		{
+			name:  "regex literal with escaped slashes",
+			added: []string{`const re = /\/\//; test.skip("x"); it.fixme("y"); test("z", { skip: true });`},
+			want: []string{
+				"skips tests in web/a.test.js (test.skip)",
+				"skips tests in web/a.test.js (it.fixme)",
+				"skips tests in web/a.test.js ({ skip: ... })",
+			},
+		},
+		{
+			name:  "pre-existing markers still match inside comments",
+			added: []string{`// test.skip("x", () => {});`},
+			want:  []string{"skips tests in web/a.test.js (test.skip)"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			patch := "--- a/web/a.test.js\n+++ b/web/a.test.js\n@@ -1,0 +1 @@\n+" + strings.Join(tt.added, "\n+") + "\n"
+			got := findSkippedTests(patch)
+			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
+				t.Fatalf("findings =\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
 func TestApplyTripwireOverridesApprovedGateAndPersists(t *testing.T) {
 	dir := t.TempDir()
 	original := Gate{Decision: GateApprove, Risk: RiskLow, Reason: "Looks tiny."}
