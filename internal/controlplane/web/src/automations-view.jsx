@@ -13,7 +13,7 @@ import {
 import { State, relativeTime } from "./display.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
 import { jobState, runningJobs } from "./jobs.js";
-import { initialInputValues, presetInputs } from "./new-job.js";
+import { initialInputValues, pipelineInputs } from "./new-job.js";
 import { jobHref } from "./routes.js";
 import { createStatusLoader } from "./status-loader.js";
 
@@ -42,7 +42,7 @@ function AutomationRow({ automation, running, now, canRun, confirmingDelete, del
     <td className="automation-detail">{automation.repo}</td>
     <td className="automation-detail automation-preset">
       <div className="automation-preset-cell">
-        <span>{automation.agent}</span>
+        <span>{automation.pipeline || automation.preset || automation.agent}</span>
         {hasAgentOverride && <span className="automation-override-badge">
           {automation.harness && <HarnessMark harness={automation.harness} className="automation-override-mark" />}
           <span>{[automation.harness ? harnessLabel(automation.harness) : "", automation.model].filter(Boolean).join(" · ")}</span>
@@ -106,7 +106,7 @@ function AutomationsEmpty({ canRun, onNew }) {
       <h2 id="automations-empty-title" className="chart-title">No automations yet</h2>
     </div>
     <p className="page-note">
-      Save reusable agent prompts with a repository, preset, optional harness/model, and optional cron schedule — then run them on demand or on a schedule. Every run appears in <a href="#/jobs">Jobs</a>.
+      Save reusable agent prompts with a repository, pipeline, optional harness/model, and optional cron schedule — then run them on demand or on a schedule. Every run appears in <a href="#/jobs">Jobs</a>.
     </p>
     {canRun && <div className="automations-empty-actions">
       <Button type="button" onClick={onNew}>
@@ -166,12 +166,15 @@ function useEditorOptions(onSignedOut) {
   const load = useCallback(async () => {
     const seq = ++seqRef.current;
     try {
-      const [repos, presets] = await Promise.all([api("/api/v1/repositories"), api("/api/v1/presets")]);
+      const [repos, pipelinesRes] = await Promise.all([api("/api/v1/repositories"), api("/api/v1/pipelines")]);
       if (!mountedRef.current || seq !== seqRef.current) return;
+      const pipelines = Array.isArray(pipelinesRes?.pipelines)
+        ? pipelinesRes.pipelines
+        : Array.isArray(pipelinesRes?.presets) ? pipelinesRes.presets : [];
       setOptions({
         repositories: Array.isArray(repos?.repositories) ? repos.repositories : [],
-        presets: Array.isArray(presets?.presets) ? presets.presets : [],
-        defaultPreset: presets?.default || "",
+        pipelines,
+        defaultPipeline: pipelinesRes?.default || "",
       });
       setLoadError("");
     } catch (failure) {
@@ -204,10 +207,11 @@ function useEditorOptions(onSignedOut) {
 
 function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved, onSignedOut }) {
   const editing = Boolean(automation);
+  const savedPipeline = automation?.pipeline || automation?.preset || automation?.agent || "";
   const { options, loading: optionsLoading, loadError, retrying: optionsRetrying, retry: retryOptions } = useEditorOptions(onSignedOut);
   const [name, setName] = useState(automation?.name || "");
   const [repo, setRepo] = useState(automation?.repo || "");
-  const [preset, setPreset] = useState(automation?.agent || "");
+  const [pipeline, setPipeline] = useState(savedPipeline);
   const [harness, setHarness] = useState(automation?.harness || "");
   const [model, setModel] = useState(automation?.model || "");
   const [schedule, setSchedule] = useState(automation?.schedule || "");
@@ -231,15 +235,15 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
 
   useEffect(() => {
     if (!options) return;
-    const nextPreset = preset || options.defaultPreset || options.presets[0]?.name || "";
+    const nextPipeline = pipeline || options.defaultPipeline || options.pipelines[0]?.name || "";
     setRepo(current => current || options.repositories[0] || "");
-    setPreset(current => current || nextPreset);
-    if (!varsInitialized.current && nextPreset) {
+    setPipeline(current => current || nextPipeline);
+    if (!varsInitialized.current && nextPipeline) {
       varsInitialized.current = true;
-      const presetObj = options.presets.find(item => item.name === nextPreset);
-      setVars(initialInputValues(presetObj, editing && nextPreset === automation?.agent ? automation?.vars : null));
+      const pipelineObj = options.pipelines.find(item => item.name === nextPipeline);
+      setVars(initialInputValues(pipelineObj, editing && nextPipeline === savedPipeline ? automation?.vars : null));
     }
-  }, [options, preset, editing, automation]);
+  }, [options, pipeline, editing, automation, savedPipeline]);
 
   useEffect(() => {
     const onKeyDown = event => {
@@ -254,19 +258,19 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
     if (next !== harness) setModel("");
   }
 
-  function changePreset(next) {
-    setPreset(next);
-    const nextObj = options?.presets.find(item => item.name === next);
-    setVars(initialInputValues(nextObj, editing && next === automation?.agent ? automation?.vars : null));
+  function changePipeline(next) {
+    setPipeline(next);
+    const nextObj = options?.pipelines.find(item => item.name === next);
+    setVars(initialInputValues(nextObj, editing && next === savedPipeline ? automation?.vars : null));
   }
 
-  const selectedPreset = options?.presets.find(item => item.name === preset);
-  const declaredInputs = presetInputs(selectedPreset);
-  const form = { name, repo, preset, harness, model, schedule, timezone, prompt, runs_on: automation?.runs_on, vars };
-  const ready = canSaveAutomation(form, { requireName: !editing, presetInputs: declaredInputs }) && !pending;
+  const selectedPipeline = options?.pipelines.find(item => item.name === pipeline);
+  const declaredInputs = pipelineInputs(selectedPipeline);
+  const form = { name, repo, pipeline, harness, model, schedule, timezone, prompt, runs_on: automation?.runs_on, vars };
+  const ready = canSaveAutomation(form, { requireName: !editing, pipelineInputs: declaredInputs }) && !pending;
   const repoOptions = options ? (repo && !options.repositories.includes(repo) ? [repo, ...options.repositories] : options.repositories) : (repo ? [repo] : []);
-  const presetNames = options ? options.presets.map(item => item.name) : [];
-  const presetOptions = options ? (preset && !presetNames.includes(preset) ? [preset, ...presetNames] : presetNames) : (preset ? [preset] : []);
+  const pipelineNames = options ? options.pipelines.map(item => item.name) : [];
+  const pipelineOptions = options ? (pipeline && !pipelineNames.includes(pipeline) ? [pipeline, ...pipelineNames] : pipelineNames) : (pipeline ? [pipeline] : []);
 
   async function submit(event) {
     event.preventDefault();
@@ -276,7 +280,7 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
     try {
       const path = editing ? automationPath(automation.name) : "/api/v1/automations";
       const method = editing ? "PUT" : "POST";
-      await api(path, { method, body: automationPayload(form, { includeName: !editing, presetInputs: selectedPreset ? declaredInputs : undefined }) });
+      await api(path, { method, body: automationPayload(form, { includeName: !editing, pipelineInputs: selectedPipeline ? declaredInputs : undefined }) });
       if (!mounted.current) return;
       onSaved?.();
       onClose();
@@ -330,20 +334,20 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
               </Select>}
           </div>
           <div>
-            <label className="field-label" htmlFor="automation-edit-preset">Preset</label>
-            {optionsLoading && !presetOptions.length
+            <label className="field-label" htmlFor="automation-edit-pipeline">Pipeline</label>
+            {optionsLoading && !pipelineOptions.length
               ? <span className="skeleton skeleton-control" aria-hidden="true" />
-              : <Select id="automation-edit-preset" value={preset} onChange={changePreset} disabled={pending || !presetOptions.length}>
-                {presetOptions.map(item => <option key={item} value={item}>{item}</option>)}
+              : <Select id="automation-edit-pipeline" value={pipeline} onChange={changePipeline} disabled={pending || !pipelineOptions.length}>
+                {pipelineOptions.map(item => <option key={item} value={item}>{item}</option>)}
               </Select>}
           </div>
         </div>
         {optionsLoading && <p className="field-status" role="status" aria-busy="true">
           <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
-          Loading repositories and presets
+          Loading repositories and pipelines
         </p>}
         {declaredInputs.length > 0 && <fieldset className="preset-inputs">
-          <legend className="field-label">Inputs</legend>
+          <legend className="field-label">Pipeline inputs</legend>
           <div className="preset-inputs-grid">
             {declaredInputs.map(item => <div key={item.name} className="preset-input-field">
               <label className="field-label" htmlFor={`automation-edit-var-${item.name}`}>
@@ -368,7 +372,7 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
           <div>
             <label className="field-label" htmlFor="automation-edit-harness">Harness <span className="field-optional">(optional)</span></label>
             <Select id="automation-edit-harness" value={harness} onChange={changeHarness} disabled={pending}>
-              <option value="">Preset default</option>
+              <option value="">Pipeline default</option>
               {automationHarnesses.map(item => <option key={item} value={item}>{harnessOptionLabel(item, onlineHarnesses)}</option>)}
             </Select>
           </div>
@@ -439,9 +443,10 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
 }
 
 function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, onSignedOut }) {
+  const savedPipeline = automation.pipeline || automation.preset || automation.agent || "";
   const { options, loading: optionsLoading, loadError, retrying: optionsRetrying, retry: retryOptions } = useEditorOptions(onSignedOut);
   const [repo, setRepo] = useState(automation.repo || "");
-  const [preset, setPreset] = useState(automation.agent || "");
+  const [pipeline, setPipeline] = useState(savedPipeline);
   const [harness, setHarness] = useState(automation.harness || "");
   const [model, setModel] = useState(automation.model || "");
   const [vars, setVars] = useState(() => (automation.vars ? { ...automation.vars } : {}));
@@ -463,9 +468,9 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
   useEffect(() => {
     if (!options || varsInitialized.current) return;
     varsInitialized.current = true;
-    const presetObj = options.presets.find(item => item.name === preset);
-    setVars(initialInputValues(presetObj, automation.vars));
-  }, [options, preset, automation]);
+    const pipelineObj = options.pipelines.find(item => item.name === pipeline);
+    setVars(initialInputValues(pipelineObj, automation.vars));
+  }, [options, pipeline, automation]);
 
   useEffect(() => {
     const onKeyDown = event => {
@@ -480,32 +485,32 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
     if (next !== harness) setModel("");
   }
 
-  function changePreset(next) {
-    setPreset(next);
-    const nextObj = options?.presets.find(item => item.name === next);
-    setVars(initialInputValues(nextObj, next === automation.agent ? automation.vars : null));
+  function changePipeline(next) {
+    setPipeline(next);
+    const nextObj = options?.pipelines.find(item => item.name === next);
+    setVars(initialInputValues(nextObj, next === savedPipeline ? automation.vars : null));
   }
 
   function resetToSaved() {
     setRepo(automation.repo || "");
-    setPreset(automation.agent || "");
+    setPipeline(savedPipeline);
     setHarness(automation.harness || "");
     setModel(automation.model || "");
-    const savedPresetObj = options?.presets.find(item => item.name === (automation.agent || ""));
-    setVars(initialInputValues(savedPresetObj, automation.vars));
+    const savedPipelineObj = options?.pipelines.find(item => item.name === savedPipeline);
+    setVars(initialInputValues(savedPipelineObj, automation.vars));
     setPrompt(automation.prompt || "");
   }
 
-  const selectedPreset = options?.presets.find(item => item.name === preset);
-  const declaredInputs = presetInputs(selectedPreset);
-  const current = declaredInputs.length > 0 ? { repo, preset, harness, model, prompt, vars } : { repo, preset, harness, model, prompt };
+  const selectedPipeline = options?.pipelines.find(item => item.name === pipeline);
+  const declaredInputs = pipelineInputs(selectedPipeline);
+  const current = declaredInputs.length > 0 ? { repo, pipeline, harness, model, prompt, vars } : { repo, pipeline, harness, model, prompt };
   const edited = isRunEdited(current, automation, declaredInputs);
-  const ready = canRunAutomation(prompt, vars, declaredInputs) && Boolean(repo && preset) && !pending;
+  const ready = canRunAutomation(prompt, vars, declaredInputs) && Boolean(repo && pipeline) && !pending;
   const activeTicket = automation.last_ticket?.state === "working" ? automation.last_ticket : null;
   const activeState = activeTicket ? jobState(activeTicket, running.has(activeTicket.id)) : "";
   const repoOptions = options ? (repo && !options.repositories.includes(repo) ? [repo, ...options.repositories] : options.repositories) : [repo].filter(Boolean);
-  const presetNames = options ? options.presets.map(item => item.name) : [];
-  const presetOptions = options ? (preset && !presetNames.includes(preset) ? [preset, ...presetNames] : presetNames) : [preset].filter(Boolean);
+  const pipelineNames = options ? options.pipelines.map(item => item.name) : [];
+  const pipelineOptions = options ? (pipeline && !pipelineNames.includes(pipeline) ? [pipeline, ...pipelineNames] : pipelineNames) : [pipeline].filter(Boolean);
 
   async function submit(event) {
     event.preventDefault();
@@ -560,20 +565,20 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
               </Select>}
           </div>
           <div>
-            <label className="field-label" htmlFor="automation-run-preset">Preset</label>
-            {optionsLoading && !presetOptions.length
+            <label className="field-label" htmlFor="automation-run-pipeline">Pipeline</label>
+            {optionsLoading && !pipelineOptions.length
               ? <span className="skeleton skeleton-control" aria-hidden="true" />
-              : <Select id="automation-run-preset" value={preset} onChange={changePreset} disabled={pending || !presetOptions.length}>
-                {presetOptions.map(item => <option key={item} value={item}>{item}</option>)}
+              : <Select id="automation-run-pipeline" value={pipeline} onChange={changePipeline} disabled={pending || !pipelineOptions.length}>
+                {pipelineOptions.map(item => <option key={item} value={item}>{item}</option>)}
               </Select>}
           </div>
         </div>
         {optionsLoading && <p className="field-status" role="status" aria-busy="true">
           <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
-          Loading repositories and presets
+          Loading repositories and pipelines
         </p>}
         {declaredInputs.length > 0 && <fieldset className="preset-inputs">
-          <legend className="field-label">Inputs</legend>
+          <legend className="field-label">Pipeline inputs</legend>
           <div className="preset-inputs-grid">
             {declaredInputs.map(item => <div key={item.name} className="preset-input-field">
               <label className="field-label" htmlFor={`automation-run-var-${item.name}`}>
@@ -598,7 +603,7 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
           <div>
             <label className="field-label" htmlFor="automation-run-harness">Harness</label>
             <Select id="automation-run-harness" value={harness} onChange={changeHarness} disabled={pending}>
-              <option value="">Preset default</option>
+              <option value="">Pipeline default</option>
               {automationHarnesses.map(item => <option key={item} value={item}>{harnessOptionLabel(item, onlineHarnesses)}</option>)}
             </Select>
           </div>
@@ -745,7 +750,7 @@ export function AutomationsView({ running = new Set(), runners = [], role = "adm
           <tr>
             <th scope="col">Automation</th>
             <th scope="col">Repository</th>
-            <th scope="col" className="automation-preset-col">Preset</th>
+            <th scope="col" className="automation-preset-col">Pipeline</th>
             <th scope="col">Schedule</th>
             <th scope="col">Next due</th>
             <th scope="col">Last run</th>

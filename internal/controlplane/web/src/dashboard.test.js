@@ -375,7 +375,7 @@ test("Dashboard tabs show Overview, Models (with By step & cost_unknown), Spendi
   await eventually(() => assert.equal(document.querySelectorAll("#panel-models tbody tr").length, 1));
   assert.match(document.querySelector("#panel-models tbody tr").textContent, /review.*gemini-4-neon-high/);
 
-  // 3. Spending tab: MTD, rolling-range, Cost per merged PR, Daily spend chart, Model/Repo/Preset tables.
+  // 3. Spending tab: MTD, rolling-range, Cost per merged PR, Daily spend chart, Model/Repo/Pipeline tables.
   await act(async () => document.querySelector("#tab-spending").click());
   await eventually(() => assert.ok(document.querySelector('[role="tabpanel"]#panel-spending')));
   const spendText = document.querySelector("#panel-spending").textContent;
@@ -385,7 +385,8 @@ test("Dashboard tabs show Overview, Models (with By step & cost_unknown), Spendi
   assert.ok(document.querySelector('[aria-labelledby="spend-chart"]'));
   assert.ok(document.querySelector('[aria-labelledby="spend-models-table"]'));
   assert.ok(document.querySelector('[aria-labelledby="spend-repos-table"]')?.classList.contains("spend-group-table"));
-  assert.ok(document.querySelector('[aria-labelledby="spend-presets-table"]')?.classList.contains("spend-group-table"));
+  assert.ok(document.querySelector('[aria-labelledby="spend-pipelines-table"]')?.classList.contains("spend-group-table"));
+  assert.equal(document.querySelector("#spend-pipelines-table")?.textContent, "Spend by pipeline");
 
   // Hovering the last column of Daily spend shows reported spend + unreported runs.
   const spendCols = document.querySelectorAll('[aria-labelledby="spend-chart"] .chart-column');

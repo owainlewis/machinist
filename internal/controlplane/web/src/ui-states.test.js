@@ -67,15 +67,15 @@ function setValue(element, value) {
 }
 
 test("NewJobPage disables all sibling inputs with spinner while starting, and retries failed page load", { timeout: 30000 }, async context => {
-  let presetCalls = 0;
+  let pipelineCalls = 0;
   const runDeferred = deferred();
   const env = await setupDOM(context, {
     url: "http://localhost/#/new",
     fetchImpl: async (url, options = {}) => {
-      if (url === "/api/v1/presets") {
-        presetCalls += 1;
-        if (presetCalls === 1) return reply(500, { error: "presets temporarily unavailable" });
-        return reply(200, { default: "ship", presets: [{ name: "ship", description: "Ship it", steps: [{ name: "code", agents: [] }] }] });
+      if (url === "/api/v1/pipelines") {
+        pipelineCalls += 1;
+        if (pipelineCalls === 1) return reply(500, { error: "pipelines temporarily unavailable" });
+        return reply(200, { default: "ship", pipelines: [{ name: "ship", description: "Ship it", steps: [{ name: "code", agents: [] }] }] });
       }
       if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/repo"] });
       if (url === "/api/v1/runners") return reply(200, { runners: [] });
@@ -91,7 +91,7 @@ test("NewJobPage disables all sibling inputs with spinner while starting, and re
   await eventually(() => {
     const banner = document.querySelector('.page .page-error[role="alert"]');
     assert.ok(banner, "expected .page-error banner inside .page");
-    assert.match(banner.textContent, /presets temporarily unavailable/);
+    assert.match(banner.textContent, /pipelines temporarily unavailable/);
     assert.ok(banner.querySelector("button"), "expected Retry button in error banner");
   });
 
@@ -105,7 +105,7 @@ test("NewJobPage disables all sibling inputs with spinner while starting, and re
   await act(async () => { submitBtn.click(); });
 
   assert.equal(document.querySelector("#new-job-repo").disabled, true, "repo select disabled while starting");
-  assert.equal(document.querySelector("#new-job-preset").disabled, true, "preset select disabled while starting");
+  assert.equal(document.querySelector("#new-job-pipeline").disabled, true, "pipeline select disabled while starting");
   assert.equal(document.querySelector("#new-job-harness").disabled, true, "harness select disabled while starting");
   assert.equal(document.querySelector("#new-job-model").disabled, true, "model input disabled while starting");
   assert.equal(document.querySelector("#new-job-prompt").disabled, true, "prompt textarea disabled while starting");
@@ -117,7 +117,7 @@ test("NewJobPage disables all sibling inputs with spinner while starting, and re
   await act(async () => runDeferred.resolve(reply(500, { error: "runner queue full" })));
   await eventually(() => assert.equal(document.querySelector("#new-job-prompt").disabled, false));
   assert.equal(document.querySelector("#new-job-repo").disabled, false);
-  assert.equal(document.querySelector("#new-job-preset").disabled, false);
+  assert.equal(document.querySelector("#new-job-pipeline").disabled, false);
   assert.match(document.querySelector('[role="alert"]')?.textContent || "", /runner queue full/);
 });
 

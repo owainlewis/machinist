@@ -283,10 +283,10 @@ export function RunnersPage({ runners = [], queue, loaded, error, role = "admin"
   const missingL = missingLabels(queue);
   const totalMissing = missingH.length + missingL.length;
   const blockedHint = missingH.length > 0 && missingL.length > 0
-    ? "Install the harness or add the label in runner.yaml and restart the runner, or update the presets."
+    ? "Install the harness or add the label in runner.yaml and restart the runner, or update the pipelines."
     : missingL.length > 0
-      ? "Add the label to a runner in runner.yaml and restart the runner, or update the preset's runs_on."
-      : "Install the harness on a runner and restart the runner, or change the presets' agents.";
+      ? "Add the label to a runner in runner.yaml and restart the runner, or update the pipeline's runs_on."
+      : "Install the harness on a runner and restart the runner, or change the pipelines' agents.";
   return <div className="page runners-page">
     <header className="page-head runners-head">
       <div className="page-head-main">

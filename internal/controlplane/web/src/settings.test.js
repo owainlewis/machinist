@@ -3,15 +3,15 @@ import test from "node:test";
 import { agentFrontMatter, agentOverridden, checkLink, dayLabel, durationShort, factoryUpdateLine, githubLine, githubWarnings, groupAgents, pollLabel, roleLabel, scopeLabel, settingsPages, sortedEntries, stepKind, stepKindLabel, stepNodePreview, stepShellPreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 
 test("the side nav lists one page per topic, overview first", () => {
-  assert.deepEqual(settingsPages.map(([page]) => page), ["overview", "projects", "github", "linear", "tokens", "team", "presets", "account"]);
+  assert.deepEqual(settingsPages.map(([page]) => page), ["overview", "projects", "github", "linear", "tokens", "team", "pipelines", "account"]);
 });
 
 test("a setup check links to the page that holds more about it", () => {
   assert.deepEqual(checkLink("GitHub"), ["#/settings/github", "Open GitHub settings"]);
   assert.deepEqual(checkLink("GitHub Issues"), ["#/settings/github", "Open GitHub settings"]);
   assert.deepEqual(checkLink("Projects"), ["#/settings/projects", "Open Projects settings"]);
-  assert.deepEqual(checkLink("Agents"), ["#/settings/presets", "Open Agents settings"]);
-  assert.deepEqual(checkLink("Factory"), ["#/settings/presets", "Open Presets and agents"]);
+  assert.deepEqual(checkLink("Agents"), ["#/settings/pipelines", "Open Agents settings"]);
+  assert.deepEqual(checkLink("Factory"), ["#/settings/pipelines", "Open Pipelines and agents"]);
   assert.deepEqual(checkLink("Runner"), ["#/runners", "Open Runners"], "runners have a page of their own");
   assert.deepEqual(checkLink("Unknown"), ["", ""]);
 });
@@ -74,7 +74,8 @@ test("preset steps distinguish gate, trigger, direct agent, script+agent, and sh
   const agent = { name: "implement", run: "machinist agent implement", agents: [{ name: "implement", harness: "claude" }] };
   const scriptAgent = { name: "review", run: "review.sh", scripts: [{ path: "scripts/review.sh", content: "machinist agent review" }], agents: [{ name: "review", harness: "claude" }] };
   const gate = { name: "approve-prod", gate: { message: "Promote to production?\nSecond line", timeout_millis: 86400000, details: "smoke.md" }, agents: [] };
-  const trigger = { name: "deploy-staging", trigger: { preset: "deploy", vars: { env: "staging", region: "us" } }, agents: [] };
+  const trigger = { name: "deploy-staging", trigger: { pipeline: "deploy", vars: { env: "staging", region: "us" } }, agents: [] };
+  const legacyTrigger = { name: "deploy-legacy", trigger: { preset: "rollback" }, agents: [] };
 
   assert.equal(stepKind(shell), "shell");
   assert.equal(stepKindLabel(shell), "Shell");
@@ -100,6 +101,7 @@ test("preset steps distinguish gate, trigger, direct agent, script+agent, and sh
   assert.equal(stepKindLabel(trigger), "Trigger");
   assert.equal(stepShellPreview(trigger), "");
   assert.equal(stepNodePreview(trigger), "→ deploy");
+  assert.equal(stepNodePreview(legacyTrigger), "→ rollback");
 
   assert.deepEqual(sortedEntries({ z: "1", a: "2" }), [["a", "2"], ["z", "1"]]);
   assert.deepEqual(sortedEntries(null), []);
@@ -118,41 +120,41 @@ test("durations, front matter, and override detection format cleanly", () => {
   assert.equal(agentOverridden({ harness: "claude", model: "opus" }, { harness: "claude", model: "sonnet" }), true);
 });
 
-test("groupAgents separates reusable roles, collapses identical prompts, groups preset-specific agents, and isolates unused agents", () => {
-  // Single preset keeps active agents flat and separates unused ones.
+test("groupAgents separates reusable roles, collapses identical prompts, groups pipeline-specific agents, and isolates unused agents", () => {
+  // Single pipeline keeps active agents flat and separates unused ones.
   const single = groupAgents([
-    { name: "implement", harness: "claude", prompt: "Implement.", presets: ["default"] },
-    { name: "unused", harness: "codex", prompt: "Unused.", presets: [] },
+    { name: "implement", harness: "claude", prompt: "Implement.", pipelines: ["default"] },
+    { name: "unused", harness: "codex", prompt: "Unused.", pipelines: [] },
   ]);
   assert.equal(single.hasShared, false);
   assert.deepEqual(single.primary.map(group => group.key), ["implement"]);
-  assert.deepEqual(single.presetGroups, []);
+  assert.deepEqual(single.pipelineGroups, []);
   assert.deepEqual(single.unused.map(group => group.key), ["unused"]);
 
-  // Shared roles, duplicate-prompt variants, preset-specific agents, and unused agents.
+  // Shared roles, duplicate-prompt variants, pipeline-specific agents, and unused agents (supporting legacy presets field).
   const mixed = groupAgents([
-    { name: "implement", harness: "claude", prompt: "Implement the task.", presets: ["default"] },
+    { name: "implement", harness: "claude", prompt: "Implement the task.", pipelines: ["default"] },
     { name: "implement-neon", harness: "agy", model: "gemini-4-neon-high", prompt: "  Implement the task.\n", presets: ["neon"] },
-    { name: "review", harness: "claude", prompt: "Review the diff.", presets: ["default", "neon"] },
-    { name: "writer", harness: "claude", prompt: "Write a spec.", presets: ["spec"] },
-    { name: "scratch", harness: "pi", prompt: "Old prompt.", presets: [] },
+    { name: "review", harness: "claude", prompt: "Review the diff.", pipelines: ["default", "neon"] },
+    { name: "writer", harness: "claude", prompt: "Write a spec.", pipelines: ["spec"] },
+    { name: "scratch", harness: "pi", prompt: "Old prompt.", pipelines: [] },
   ]);
   assert.equal(mixed.hasShared, true);
   assert.deepEqual(mixed.primary.map(group => group.key), ["implement", "review"]);
   assert.deepEqual(mixed.primary[0].variants.map(v => v.name), ["implement", "implement-neon"]);
-  assert.deepEqual(mixed.primary[0].presets, ["default", "neon"]);
+  assert.deepEqual(mixed.primary[0].pipelines, ["default", "neon"]);
   assert.deepEqual(mixed.primary[0].harnesses, ["claude", "agy"]);
-  assert.equal(mixed.presetGroups.length, 1);
-  assert.equal(mixed.presetGroups[0].preset, "spec");
-  assert.deepEqual(mixed.presetGroups[0].groups.map(group => group.key), ["writer"]);
+  assert.equal(mixed.pipelineGroups.length, 1);
+  assert.equal(mixed.pipelineGroups[0].pipeline, "spec");
+  assert.deepEqual(mixed.pipelineGroups[0].groups.map(group => group.key), ["writer"]);
   assert.deepEqual(mixed.unused.map(group => group.key), ["scratch"]);
 
-  // Multiple presets with completely disjoint agents group by preset.
+  // Multiple pipelines with completely disjoint agents group by pipeline.
   const disjoint = groupAgents([
-    { name: "coder", harness: "claude", prompt: "Code.", presets: ["coding"] },
+    { name: "coder", harness: "claude", prompt: "Code.", pipelines: ["coding"] },
     { name: "writer", harness: "agy", prompt: "Write.", presets: ["spec"] },
   ]);
   assert.equal(disjoint.hasShared, false);
   assert.deepEqual(disjoint.primary, []);
-  assert.deepEqual(disjoint.presetGroups.map(entry => entry.preset), ["coding", "spec"]);
+  assert.deepEqual(disjoint.pipelineGroups.map(entry => entry.pipeline), ["coding", "spec"]);
 });

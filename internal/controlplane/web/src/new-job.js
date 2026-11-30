@@ -17,7 +17,7 @@ export function harnessOptionLabel(name, onlineHarnesses = new Set()) {
 }
 
 export function modelPlaceholder(harness = "") {
-  return modelPlaceholders[String(harness ?? "").trim()] || "Preset / harness default";
+  return modelPlaceholders[String(harness ?? "").trim()] || "Pipeline / harness default";
 }
 
 // randomHex uses getRandomValues, which works on plain http too. randomUUID
@@ -55,9 +55,9 @@ export function keyFor(last, body, make = newJobKey) {
   return { key: make(), fields };
 }
 
-// presetInputs returns a preset's declared inputs in alphabetical order.
-export function presetInputs(preset) {
-  const declared = preset?.inputs;
+// pipelineInputs returns a pipeline's declared inputs in alphabetical order.
+export function pipelineInputs(pipeline) {
+  const declared = pipeline?.inputs;
   if (!declared || typeof declared !== "object") return [];
   return Object.entries(declared)
     .sort(([a], [b]) => a.localeCompare(b))
@@ -69,11 +69,11 @@ export function presetInputs(preset) {
     }));
 }
 
-// initialInputValues builds the initial input map for a preset, applying saved
+// initialInputValues builds the initial input map for a pipeline, applying saved
 // overrides when present and falling back to each declared default.
-export function initialInputValues(preset, saved = null) {
+export function initialInputValues(pipeline, saved = null) {
   const values = {};
-  for (const item of presetInputs(preset)) {
+  for (const item of pipelineInputs(pipeline)) {
     if (saved && Object.prototype.hasOwnProperty.call(saved, item.name) && saved[item.name] !== undefined && saved[item.name] !== null) {
       values[item.name] = String(saved[item.name]);
     } else {
@@ -84,10 +84,12 @@ export function initialInputValues(preset, saved = null) {
 }
 
 // runRequest is the body of POST /machinist/run for what the form holds.
-export function runRequest({ key, preset, repo, prompt, inputs, presetInputs: declared, harness = "", model = "" }) {
+export function runRequest({ key, pipeline, preset, repo, prompt, inputs, pipelineInputs: declared, presetInputs: legacyDeclared, harness = "", model = "" }) {
+  const selectedPipeline = pipeline ?? preset;
+  const declaredInputs = declared ?? legacyDeclared;
   const vars = { repo };
-  if (Array.isArray(declared) && declared.length > 0) {
-    for (const item of declared) {
+  if (Array.isArray(declaredInputs) && declaredInputs.length > 0) {
+    for (const item of declaredInputs) {
       const hasValue = inputs && Object.prototype.hasOwnProperty.call(inputs, item.name);
       vars[item.name] = hasValue ? String(inputs[item.name] ?? "") : (item.default ?? "");
     }
@@ -96,7 +98,7 @@ export function runRequest({ key, preset, repo, prompt, inputs, presetInputs: de
       if (name !== "repo" && value !== undefined && value !== null) vars[name] = String(value);
     }
   }
-  const body = { key, preset, vars, prompt: prompt.trim() };
+  const body = { key, pipeline: selectedPipeline, vars, prompt: prompt.trim() };
   const trimmedHarness = String(harness ?? "").trim();
   const trimmedModel = String(model ?? "").trim();
   if (trimmedHarness) body.harness = trimmedHarness;
@@ -104,20 +106,22 @@ export function runRequest({ key, preset, repo, prompt, inputs, presetInputs: de
   return body;
 }
 
-// The form can start a job once it has a preset, a repository, a prompt, and
-// every required preset input.
-export function canStart({ preset, repo, prompt, inputs = {}, presetInputs: declared = [] }) {
-  if (!preset || !repo || !prompt.trim()) return false;
-  for (const item of declared) {
+// The form can start a job once it has a pipeline, a repository, a prompt, and
+// every required pipeline input.
+export function canStart({ pipeline, preset, repo, prompt, inputs = {}, pipelineInputs: declared, presetInputs: legacyDeclared }) {
+  const selectedPipeline = pipeline ?? preset;
+  const declaredInputs = declared ?? legacyDeclared ?? [];
+  if (!selectedPipeline || !repo || !prompt.trim()) return false;
+  for (const item of declaredInputs) {
     if (item.required && !String(inputs?.[item.name] ?? "").trim()) return false;
   }
   return true;
 }
 
-// The preset to show first: the configured default, or else the first.
-export function initialPreset(presets, preferred) {
-  if (presets.some(preset => preset.name === preferred)) return preferred;
-  return presets[0]?.name || "";
+// The pipeline to show first: the configured default, or else the first.
+export function initialPipeline(pipelines, preferred) {
+  if (pipelines.some(pipeline => pipeline.name === preferred)) return preferred;
+  return pipelines[0]?.name || "";
 }
 
 const runnerOnlineWindowMillis = 90_000;

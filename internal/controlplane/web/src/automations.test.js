@@ -39,39 +39,39 @@ test("runAutomationBody sends overrides only for changed fields", () => {
   assert.equal(runAutomationBody("  Check PRs\n", "Check PRs"), undefined);
   assert.deepEqual(runAutomationBody("  Custom prompt  ", "Check PRs"), { prompt: "Custom prompt" });
 
-  const saved = { repo: "owner/app", agent: "default", harness: "claude", model: "opus", prompt: "Check PRs" };
-  assert.equal(isRunEdited({ repo: "owner/app", preset: "default", harness: "claude", model: "opus", prompt: "Check PRs" }, saved), false);
-  assert.equal(runAutomationBody({ repo: "owner/app", preset: "default", harness: "claude", model: "opus", prompt: "Check PRs" }, saved), undefined);
+  const saved = { repo: "owner/app", pipeline: "default", agent: "default", harness: "claude", model: "opus", prompt: "Check PRs" };
+  assert.equal(isRunEdited({ repo: "owner/app", pipeline: "default", harness: "claude", model: "opus", prompt: "Check PRs" }, saved), false);
+  assert.equal(runAutomationBody({ repo: "owner/app", pipeline: "default", harness: "claude", model: "opus", prompt: "Check PRs" }, saved), undefined);
   assert.deepEqual(
-    runAutomationBody({ repo: "owner/api", preset: "neon", harness: "codex", model: "gpt-5-codex", prompt: "Check PRs" }, saved),
-    { repo: "owner/api", preset: "neon", harness: "codex", model: "gpt-5-codex" },
+    runAutomationBody({ repo: "owner/api", pipeline: "neon", harness: "codex", model: "gpt-5-codex", prompt: "Check PRs" }, saved),
+    { repo: "owner/api", pipeline: "neon", harness: "codex", model: "gpt-5-codex" },
   );
   assert.deepEqual(
-    runAutomationBody({ repo: "owner/app", preset: "default", harness: "", model: "", prompt: "Check PRs" }, saved),
+    runAutomationBody({ repo: "owner/app", pipeline: "default", harness: "", model: "", prompt: "Check PRs" }, saved),
     { harness: "", model: "" },
   );
 
   assert.equal(automationPath("daily-review"), "/api/v1/automations/daily-review");
   assert.equal(automationRunPath("daily-review"), "/api/v1/automations/daily-review/run");
-  assert.match(automationExample, /schedule:.*\ntimezone:.*\nrepo:.*\npreset:/);
+  assert.match(automationExample, /schedule:.*\ntimezone:.*\nrepo:.*\npipeline:/);
 });
 
 test("automationPayload and canSaveAutomation handle manual and scheduled forms", () => {
-  assert.equal(canSaveAutomation({ name: "", repo: "o/r", preset: "default", prompt: "Go" }), false);
-  assert.equal(canSaveAutomation({ name: "", repo: "o/r", preset: "default", prompt: "Go" }, { requireName: false }), true);
-  assert.equal(canSaveAutomation({ name: "audit", repo: "o/r", preset: "default", prompt: "Go" }), true);
+  assert.equal(canSaveAutomation({ name: "", repo: "o/r", pipeline: "default", prompt: "Go" }), false);
+  assert.equal(canSaveAutomation({ name: "", repo: "o/r", pipeline: "default", prompt: "Go" }, { requireName: false }), true);
+  assert.equal(canSaveAutomation({ name: "audit", repo: "o/r", pipeline: "default", prompt: "Go" }), true);
 
   assert.deepEqual(
-    automationPayload({ name: " audit ", repo: "owner/app", preset: "default", harness: "codex", model: "gpt-5-codex", schedule: "", timezone: "UTC", prompt: " Audit " }),
-    { name: "audit", repo: "owner/app", preset: "default", harness: "codex", model: "gpt-5-codex", schedule: "", timezone: "", prompt: "Audit" },
+    automationPayload({ name: " audit ", repo: "owner/app", pipeline: "default", harness: "codex", model: "gpt-5-codex", schedule: "", timezone: "UTC", prompt: " Audit " }),
+    { name: "audit", repo: "owner/app", pipeline: "default", harness: "codex", model: "gpt-5-codex", schedule: "", timezone: "", prompt: "Audit" },
   );
   assert.deepEqual(
-    automationPayload({ name: "audit", repo: "owner/app", preset: "default", schedule: "0 9 * * *", timezone: "", prompt: "Audit" }, { includeName: false }),
-    { repo: "owner/app", preset: "default", harness: "", model: "", schedule: "0 9 * * *", timezone: "UTC", prompt: "Audit" },
+    automationPayload({ name: "audit", repo: "owner/app", pipeline: "default", schedule: "0 9 * * *", timezone: "", prompt: "Audit" }, { includeName: false }),
+    { repo: "owner/app", pipeline: "default", harness: "", model: "", schedule: "0 9 * * *", timezone: "UTC", prompt: "Audit" },
   );
   assert.deepEqual(
-    automationPayload({ name: "audit", repo: "owner/app", preset: "default", schedule: "", timezone: "", prompt: "Audit", runs_on: [" gpu ", "vpc", ""] }, { includeName: false }),
-    { repo: "owner/app", preset: "default", harness: "", model: "", schedule: "", timezone: "", prompt: "Audit", runs_on: ["gpu", "vpc"] },
+    automationPayload({ name: "audit", repo: "owner/app", pipeline: "default", schedule: "", timezone: "", prompt: "Audit", runs_on: [" gpu ", "vpc", ""] }, { includeName: false }),
+    { repo: "owner/app", pipeline: "default", harness: "", model: "", schedule: "", timezone: "", prompt: "Audit", runs_on: ["gpu", "vpc"] },
   );
   const now = Date.parse("2026-11-29T12:00:00Z");
   assert.deepEqual(
@@ -85,32 +85,32 @@ test("automationPayload and canSaveAutomation handle manual and scheduled forms"
   );
 });
 
-test("automation helpers validate, serialize, and override preset vars", () => {
+test("automation helpers validate, serialize, and override pipeline vars", () => {
   const declared = [
     { name: "environment", description: "Env", default: undefined, required: true },
     { name: "region", description: "Region", default: "us-east-1", required: false },
   ];
-  assert.equal(canSaveAutomation({ name: "deploy", repo: "o/r", preset: "deploy", prompt: "Go", vars: { environment: "", region: "us-east-1" } }, { presetInputs: declared }), false);
-  assert.equal(canSaveAutomation({ name: "deploy", repo: "o/r", preset: "deploy", prompt: "Go", vars: { environment: "staging", region: "us-east-1" } }, { presetInputs: declared }), true);
+  assert.equal(canSaveAutomation({ name: "deploy", repo: "o/r", pipeline: "deploy", prompt: "Go", vars: { environment: "", region: "us-east-1" } }, { pipelineInputs: declared }), false);
+  assert.equal(canSaveAutomation({ name: "deploy", repo: "o/r", pipeline: "deploy", prompt: "Go", vars: { environment: "staging", region: "us-east-1" } }, { pipelineInputs: declared }), true);
   assert.deepEqual(
-    automationPayload({ name: "deploy", repo: "o/r", preset: "deploy", prompt: "Go", vars: { environment: "staging" } }, { presetInputs: declared }),
-    { name: "deploy", repo: "o/r", preset: "deploy", prompt: "Go", harness: "", model: "", schedule: "", timezone: "", vars: { environment: "staging", region: "us-east-1" } },
+    automationPayload({ name: "deploy", repo: "o/r", pipeline: "deploy", prompt: "Go", vars: { environment: "staging" } }, { pipelineInputs: declared }),
+    { name: "deploy", repo: "o/r", pipeline: "deploy", prompt: "Go", harness: "", model: "", schedule: "", timezone: "", vars: { environment: "staging", region: "us-east-1" } },
   );
   assert.deepEqual(
-    automationPayload({ name: "deploy", repo: "o/r", preset: "deploy", prompt: "Go", vars: { environment: "staging", region: "us-east-1" } }, { includeName: false, presetInputs: undefined }),
-    { repo: "o/r", preset: "deploy", prompt: "Go", harness: "", model: "", schedule: "", timezone: "", vars: { environment: "staging", region: "us-east-1" } },
+    automationPayload({ name: "deploy", repo: "o/r", pipeline: "deploy", prompt: "Go", vars: { environment: "staging", region: "us-east-1" } }, { includeName: false, pipelineInputs: undefined }),
+    { repo: "o/r", pipeline: "deploy", prompt: "Go", harness: "", model: "", schedule: "", timezone: "", vars: { environment: "staging", region: "us-east-1" } },
   );
   assert.deepEqual(
-    automationPayload({ name: "deploy", repo: "o/r", preset: "default", prompt: "Go", vars: { environment: "staging" } }, { includeName: false, presetInputs: [] }),
-    { repo: "o/r", preset: "default", prompt: "Go", harness: "", model: "", schedule: "", timezone: "" },
+    automationPayload({ name: "deploy", repo: "o/r", pipeline: "default", prompt: "Go", vars: { environment: "staging" } }, { includeName: false, pipelineInputs: [] }),
+    { repo: "o/r", pipeline: "default", prompt: "Go", harness: "", model: "", schedule: "", timezone: "" },
   );
 
-  const saved = { repo: "o/r", agent: "deploy", harness: "", model: "", prompt: "Go", vars: { environment: "staging", region: "us-east-1" } };
-  assert.equal(isRunEdited({ repo: "o/r", preset: "deploy", harness: "", model: "", prompt: "Go", vars: { environment: "staging", region: "us-east-1" } }, saved, declared), false);
-  assert.equal(runAutomationBody({ repo: "o/r", preset: "deploy", harness: "", model: "", prompt: "Go", vars: { environment: "staging", region: "us-east-1" } }, saved, declared), undefined);
-  assert.equal(isRunEdited({ repo: "o/r", preset: "deploy", harness: "", model: "", prompt: "Go", vars: { environment: "prod", region: "us-east-1" } }, saved, declared), true);
+  const saved = { repo: "o/r", preset: "deploy", harness: "", model: "", prompt: "Go", vars: { environment: "staging", region: "us-east-1" } };
+  assert.equal(isRunEdited({ repo: "o/r", pipeline: "deploy", harness: "", model: "", prompt: "Go", vars: { environment: "staging", region: "us-east-1" } }, saved, declared), false);
+  assert.equal(runAutomationBody({ repo: "o/r", pipeline: "deploy", harness: "", model: "", prompt: "Go", vars: { environment: "staging", region: "us-east-1" } }, saved, declared), undefined);
+  assert.equal(isRunEdited({ repo: "o/r", pipeline: "deploy", harness: "", model: "", prompt: "Go", vars: { environment: "prod", region: "us-east-1" } }, saved, declared), true);
   assert.deepEqual(
-    runAutomationBody({ repo: "o/r", preset: "deploy", harness: "", model: "", prompt: "Go", vars: { environment: "prod", region: "us-east-1" } }, saved, declared),
+    runAutomationBody({ repo: "o/r", pipeline: "deploy", harness: "", model: "", prompt: "Go", vars: { environment: "prod", region: "us-east-1" } }, saved, declared),
     { vars: { environment: "prod", region: "us-east-1" } },
   );
   assert.equal(canRunAutomation("Go", { environment: "" }, declared), false);

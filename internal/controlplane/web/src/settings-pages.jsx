@@ -10,7 +10,7 @@ import { AgentBadge, AgentBadges } from "./agent-badge.jsx";
 import { agentSummary, harnessLabel } from "./agents.js";
 import { relativeTime } from "./display.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
-import { presetInputs } from "./new-job.js";
+import { pipelineInputs } from "./new-job.js";
 import { agentFrontMatter, agentOverridden, dayLabel, durationShort, factoryUpdateLine, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 import { sentence, SettingsHead } from "./setup-page.jsx";
 
@@ -157,9 +157,9 @@ function TokensSkeleton() {
   </div>;
 }
 
-function PresetsSkeleton() {
+function PipelinesSkeleton() {
   return <div className="settings-skeleton" role="status" aria-busy="true">
-    <span className="sr-only">Loading presets</span>
+    <span className="sr-only">Loading pipelines</span>
     <section className="settings-section" aria-hidden="true">
       <span className="skeleton skeleton-heading" style={{ width: "76px" }} />
       <ul className="preset-cards">
@@ -263,7 +263,7 @@ export function GitHubPage({ onSignedOut }) {
               <Fact name="Allowed users" hint="Only their label applications and follow-up comments start jobs.">
                 <ul className="settings-values">{(issues.allowed_users || []).map(user => <li key={user}><code>{user}</code></li>)}</ul>
               </Fact>
-              {issues.preset && <Fact name="Preset"><code>{issues.preset}</code></Fact>}
+              {(issues.pipeline || issues.preset) && <Fact name="Pipeline"><code>{issues.pipeline || issues.preset}</code></Fact>}
               {issues.poll_seconds > 0 && <Fact name="Poll interval">{pollLabel(issues.poll_seconds)}</Fact>}
               {issues.max_jobs_per_hour > 0 && <Fact name="Limit">{issues.max_jobs_per_hour} jobs an hour</Fact>}
             </Facts>
@@ -333,7 +333,7 @@ export function LinearPage({ onSignedOut }) {
         <Fact name="Allowed users" hint="Only their assignments start jobs.">
           <ul className="settings-values">{linear.allowed_users.map(user => <li key={user}><code>{user}</code></li>)}</ul>
         </Fact>
-        <Fact name="Preset"><code>{linear.preset}</code></Fact>
+        <Fact name="Pipeline"><code>{linear.pipeline || linear.preset}</code></Fact>
         <Fact name="Poll interval">{pollLabel(linear.poll_seconds)}</Fact>
         <Fact name="Limit">{linear.max_jobs_per_hour} jobs an hour</Fact>
         <Fact name="Sign-in" hint={linear.renews ? "Machinist gets and renews its own access token. The secret is never shown." : "A fixed access token, read from the environment. It is never shown."}><EnvNames names={linear.credential_env} /></Fact>
@@ -594,25 +594,25 @@ function TokenRow({ token, busy, activeAction = "", confirming, onAskRegenerate,
   </li>;
 }
 
-function PresetCard({ preset, isDefault, agentsByName }) {
+function PipelineCard({ pipeline, isDefault, agentsByName }) {
   const [selectedIndex, setSelectedIndex] = useState(null);
-  const selectedStep = selectedIndex !== null ? preset.steps[selectedIndex] : null;
-  const timeout = durationShort(preset.timeout_millis);
-  const runsOn = preset.runs_on || [];
-  const inputs = presetInputs(preset);
-  const onMerge = preset.on_merge || [];
+  const selectedStep = selectedIndex !== null ? pipeline.steps[selectedIndex] : null;
+  const timeout = durationShort(pipeline.timeout_millis);
+  const runsOn = pipeline.runs_on || [];
+  const inputs = pipelineInputs(pipeline);
+  const onMerge = pipeline.on_merge || [];
   const toggleStep = index => setSelectedIndex(current => (current === index ? null : index));
 
   return <li className="panel preset-card">
     <div className="preset-card-head">
       <div className="settings-row-main">
-        <strong>{preset.name}</strong>
+        <strong>{pipeline.name}</strong>
         {isDefault && <span className="pill pill-info">Default</span>}
-        {preset.extends && <span className="pill preset-extends"><GitFork className="size-3" aria-hidden="true" />extends <code>{preset.extends}</code></span>}
-        {(preset.harness || preset.model) && <span className="agent-badge preset-override-badge" data-harness={preset.harness || undefined}>
-          {preset.harness && <HarnessMark harness={preset.harness} className="agent-badge-mark" />}
-          <span>{preset.harness ? harnessLabel(preset.harness) : "Model override"}</span>
-          {preset.model && <span className="agent-badge-model">{preset.model}</span>}
+        {pipeline.extends && <span className="pill preset-extends"><GitFork className="size-3" aria-hidden="true" />extends <code>{pipeline.extends}</code></span>}
+        {(pipeline.harness || pipeline.model) && <span className="agent-badge preset-override-badge" data-harness={pipeline.harness || undefined}>
+          {pipeline.harness && <HarnessMark harness={pipeline.harness} className="agent-badge-mark" />}
+          <span>{pipeline.harness ? harnessLabel(pipeline.harness) : "Model override"}</span>
+          {pipeline.model && <span className="agent-badge-model">{pipeline.model}</span>}
         </span>}
         {timeout && <span className="pill">{timeout}</span>}
         {runsOn.length > 0 && <span className="preset-runs-on" aria-label={`Runs on ${runsOn.join(", ")}`}>
@@ -620,10 +620,10 @@ function PresetCard({ preset, isDefault, agentsByName }) {
           {runsOn.map(label => <span key={label} className="runner-label">{label}</span>)}
         </span>}
       </div>
-      {preset.description && <p className="ticket-meta">{preset.description}</p>}
+      {pipeline.description && <p className="ticket-meta">{pipeline.description}</p>}
     </div>
-    <section className="pipeline preset-pipeline" aria-label={`Pipeline for ${preset.name}`}>
-      <ol className="preset-step-list" aria-label={`Steps of ${preset.name}`}>{preset.steps.map((step, index) => {
+    <section className="pipeline preset-pipeline" aria-label={`Pipeline for ${pipeline.name}`}>
+      <ol className="preset-step-list" aria-label={`Steps of ${pipeline.name}`}>{pipeline.steps.map((step, index) => {
         const kind = stepKind(step);
         const kindText = stepKindLabel(step);
         const stepTimeout = durationShort(step.timeout_millis || step.gate?.timeout_millis);
@@ -650,7 +650,7 @@ function PresetCard({ preset, isDefault, agentsByName }) {
         </li>;
       })}</ol>
     </section>
-    {(inputs.length > 0 || onMerge.length > 0) && <dl className="preset-meta" aria-label={`Metadata for ${preset.name}`}>
+    {(inputs.length > 0 || onMerge.length > 0) && <dl className="preset-meta" aria-label={`Metadata for ${pipeline.name}`}>
       {inputs.length > 0 && <div className="preset-meta-row">
         <dt>Inputs</dt>
         <dd>
@@ -669,10 +669,11 @@ function PresetCard({ preset, isDefault, agentsByName }) {
         <dt>On merge</dt>
         <dd>
           <ul className="preset-meta-list">{onMerge.map((spec, index) => {
+            const target = spec.pipeline || spec.preset;
             const vars = sortedEntries(spec.vars);
-            return <li key={`${spec.preset}-${index}`} className="preset-meta-item">
+            return <li key={`${target}-${index}`} className="preset-meta-item">
               <Zap className="size-3" aria-hidden="true" />
-              <code>{spec.preset}</code>
+              <code>{target}</code>
               {vars.length > 0 && <span className="preset-meta-vars">{vars.map(([name, value]) => <code key={name}>{name}={value}</code>)}</span>}
             </li>;
           })}</ul>
@@ -726,8 +727,8 @@ function StepInspector({ step, index, agentsByName, onClose }) {
     </>}
     {step.trigger && <>
       <div className="inspector-block">
-        <h3 className="label">Target preset</h3>
-        <span className="inspector-file-label"><Zap className="size-3.5" aria-hidden="true" /><code>{step.trigger.preset}</code></span>
+        <h3 className="label">Target pipeline</h3>
+        <span className="inspector-file-label"><Zap className="size-3.5" aria-hidden="true" /><code>{step.trigger.pipeline || step.trigger.preset}</code></span>
       </div>
       {triggerVars.length > 0 && <div className="inspector-block">
         <h3 className="label">Variables</h3>
@@ -776,13 +777,13 @@ function StepInspector({ step, index, agentsByName, onClose }) {
 
 function AgentGroupRow({ group, fileAgentsByName }) {
   const [open, setOpen] = useState(false);
-  const { primary, variants, presets, uses, harnesses, prompt } = group;
+  const { primary, variants, pipelines, uses, harnesses, prompt } = group;
   const multi = variants.length > 1;
-  const usageLabel = !presets.length
-    ? "No preset"
-    : presets.length <= 3
-      ? presets.join(", ")
-      : `${presets.length} presets`;
+  const usageLabel = !pipelines.length
+    ? "No pipeline"
+    : pipelines.length <= 3
+      ? pipelines.join(", ")
+      : `${pipelines.length} pipelines`;
 
   return <li className="agent-row" data-expanded={open || undefined}>
     <button type="button" className="agent-row-toggle" aria-expanded={open} onClick={() => setOpen(value => !value)}>
@@ -809,9 +810,10 @@ function AgentGroupRow({ group, fileAgentsByName }) {
           <h3 className="label">Variants sharing this prompt</h3>
           <ul className="inspector-variants">{variants.map(variant => {
             const frontMatter = agentFrontMatter(variant);
+            const variantPipelines = variant.pipelines || variant.presets || [];
             const variantUses = variant.uses?.length
-              ? variant.uses
-              : (variant.presets || []).map(preset => ({ preset, step: "", harness: variant.harness, model: variant.model || "" }));
+              ? variant.uses.map(use => ({ ...use, pipeline: use.pipeline || use.preset || "" }))
+              : variantPipelines.map(pipeline => ({ pipeline, step: "", harness: variant.harness, model: variant.model || "" }));
             return <li key={variant.name} className="inspector-variant">
               <div className="inspector-agent-head">
                 <HarnessMark harness={variant.harness} className="size-4" />
@@ -819,8 +821,8 @@ function AgentGroupRow({ group, fileAgentsByName }) {
                 <span className="ticket-meta">{variant.model ? `${harnessLabel(variant.harness)} · ${variant.model}` : agentSummary(variant)}</span>
               </div>
               {frontMatter && <pre className="inspector-code">{`---\n${frontMatter}\n---`}</pre>}
-              {variantUses.length > 0 && <ul className="inspector-uses">{variantUses.map((use, idx) => <li key={`${use.preset}-${use.step}-${idx}`}>
-                <span className="inspector-use-target"><code>{use.preset}</code>{use.step && <><span>→</span><code>{use.step}</code></>}</span>
+              {variantUses.length > 0 && <ul className="inspector-uses">{variantUses.map((use, idx) => <li key={`${use.pipeline}-${use.step}-${idx}`}>
+                <span className="inspector-use-target"><code>{use.pipeline}</code>{use.step && <><span>→</span><code>{use.step}</code></>}</span>
                 <AgentBadge agent={{ name: variant.name, harness: use.harness, model: use.model }} step={use.step || variant.name} />
                 {agentOverridden(use, variant) && <span className="pill pill-info">Overridden</span>}
               </li>)}</ul>}
@@ -840,8 +842,9 @@ function AgentGroupRow({ group, fileAgentsByName }) {
             <h3 className="label">Used by</h3>
             <ul className="inspector-uses">{uses.map((use, idx) => {
               const fileAgent = fileAgentsByName.get(use.agent) || primary;
-              return <li key={`${use.preset}-${use.step}-${idx}`}>
-                <span className="inspector-use-target"><code>{use.preset}</code>{use.step && <><span>→</span><code>{use.step}</code></>}</span>
+              const usePipeline = use.pipeline || use.preset || "";
+              return <li key={`${usePipeline}-${use.step}-${idx}`}>
+                <span className="inspector-use-target"><code>{usePipeline}</code>{use.step && <><span>→</span><code>{use.step}</code></>}</span>
                 <AgentBadge agent={{ name: fileAgent.name, harness: use.harness, model: use.model }} step={use.step || fileAgent.name} />
                 {agentOverridden(use, fileAgent) && <span className="pill pill-info">Overridden</span>}
               </li>;
@@ -858,26 +861,27 @@ function AgentGroupRow({ group, fileAgentsByName }) {
   </li>;
 }
 
-export function PresetsPage({ onSignedOut }) {
-  const { data, error, refreshing, retrying, retry } = useResource(["/api/v1/presets", "/api/v1/agents"], onSignedOut);
-  const [presets, agents] = data || [];
-  const [showPresetSpecific, setShowPresetSpecific] = useState(false);
+export function PipelinesPage({ onSignedOut }) {
+  const { data, error, refreshing, retrying, retry } = useResource(["/api/v1/pipelines", "/api/v1/agents"], onSignedOut);
+  const [pipelinesRes, agents] = data || [];
+  const [showPipelineSpecific, setShowPipelineSpecific] = useState(false);
   const [showUnused, setShowUnused] = useState(false);
-  const updates = presets?.updates || [];
+  const pipelineList = pipelinesRes?.pipelines || pipelinesRes?.presets || [];
+  const updates = pipelinesRes?.updates || [];
   const agentsByName = new Map((agents?.agents || []).map(agent => [agent.name, agent]));
   const grouped = groupAgents(agents?.agents || []);
-  const presetSpecificCount = grouped.presetGroups.reduce((sum, entry) => sum + entry.groups.length, 0);
-  const hasActiveAgents = grouped.primary.length > 0 || presetSpecificCount > 0;
+  const pipelineSpecificCount = grouped.pipelineGroups.reduce((sum, entry) => sum + entry.groups.length, 0);
+  const hasActiveAgents = grouped.primary.length > 0 || pipelineSpecificCount > 0;
   const loading = !data && !error;
 
   return <>
     <SettingsHead
-      title="Presets and agents"
-      sub={data && `${presets.presets.length} ${presets.presets.length === 1 ? "preset" : "presets"} and ${agents.agents.length} ${agents.agents.length === 1 ? "agent" : "agents"}.`}
+      title="Pipelines and agents"
+      sub={data && `${pipelineList.length} ${pipelineList.length === 1 ? "pipeline" : "pipelines"} and ${agents.agents.length} ${agents.agents.length === 1 ? "agent" : "agents"}.`}
       loading={loading}
       refreshing={Boolean(data && refreshing)}
     />
-    <p className="page-note">These come from <code>factory/presets</code> and <code>factory/agents</code>. Click any step or agent to inspect its script, front matter, or prompt. Change them in git and run <code>machinist reload</code>.</p>
+    <p className="page-note">These come from <code>factory/pipelines/</code> and <code>factory/agents/</code>. Click any step or agent to inspect its script, front matter, or prompt. Change them in git and run <code>machinist reload</code>.</p>
     {updates.length > 0 && <div className="page-warning factory-warning" role="status">
       <p><strong>{factoryUpdateLine(updates)}</strong> Run <code>machinist factory upgrade</code>, then <code>machinist reload</code>.</p>
       <ul className="factory-warning-files">
@@ -889,11 +893,13 @@ export function PresetsPage({ onSignedOut }) {
       </ul>
     </div>}
     {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
-    {loading && <PresetsSkeleton />}
+    {loading && <PipelinesSkeleton />}
     {data && <>
-      <section className="settings-section" aria-labelledby="presets-title">
-        <h2 id="presets-title" className="chart-title">Presets</h2>
-        <ul className="preset-cards">{presets.presets.map(preset => <PresetCard key={preset.name} preset={preset} isDefault={preset.name === presets.default} agentsByName={agentsByName} />)}</ul>
+      <section className="settings-section" aria-labelledby="pipelines-title">
+        <h2 id="pipelines-title" className="chart-title">Pipelines</h2>
+        {pipelineList.length
+          ? <ul className="preset-cards">{pipelineList.map(pipeline => <PipelineCard key={pipeline.name} pipeline={pipeline} isDefault={pipeline.name === pipelinesRes.default} agentsByName={agentsByName} />)}</ul>
+          : <p className="empty">No pipelines yet. Add a YAML file under <code>factory/pipelines/</code> and run <code>machinist reload</code>.</p>}
       </section>
       <section className="settings-section" aria-labelledby="agents-title">
         <h2 id="agents-title" className="chart-title">Agents</h2>
@@ -905,22 +911,22 @@ export function PresetsPage({ onSignedOut }) {
                 {grouped.primary.map(group => <AgentGroupRow key={group.key} group={group} fileAgentsByName={agentsByName} />)}
               </ul>
             </div>}
-            {grouped.presetGroups.length > 0 && (grouped.hasShared
+            {grouped.pipelineGroups.length > 0 && (grouped.hasShared
               ? <div className="token-revoked-section">
-                <Button type="button" variant="ghost" size="sm" className="token-revoked-toggle" aria-expanded={showPresetSpecific} onClick={() => setShowPresetSpecific(open => !open)}>
-                  <ChevronRight className={cn("size-3.5 token-revoked-chevron", showPresetSpecific && "token-revoked-chevron-open")} aria-hidden="true" />
-                  {showPresetSpecific ? `Hide preset-specific (${presetSpecificCount})` : `Show preset-specific (${presetSpecificCount})`}
+                <Button type="button" variant="ghost" size="sm" className="token-revoked-toggle" aria-expanded={showPipelineSpecific} onClick={() => setShowPipelineSpecific(open => !open)}>
+                  <ChevronRight className={cn("size-3.5 token-revoked-chevron", showPipelineSpecific && "token-revoked-chevron-open")} aria-hidden="true" />
+                  {showPipelineSpecific ? `Hide pipeline-specific (${pipelineSpecificCount})` : `Show pipeline-specific (${pipelineSpecificCount})`}
                 </Button>
-                {showPresetSpecific && <div className="agent-preset-groups">{grouped.presetGroups.map(({ preset, groups }) => <div key={preset} className="agent-section-group">
-                  <h3 className="label">Only in {preset}</h3>
-                  <ul className="list" aria-label={`Agents only in ${preset}`}>
+                {showPipelineSpecific && <div className="agent-preset-groups">{grouped.pipelineGroups.map(({ pipeline, groups }) => <div key={pipeline} className="agent-section-group">
+                  <h3 className="label">Only in {pipeline}</h3>
+                  <ul className="list" aria-label={`Agents only in ${pipeline}`}>
                     {groups.map(group => <AgentGroupRow key={group.key} group={group} fileAgentsByName={agentsByName} />)}
                   </ul>
                 </div>)}</div>}
               </div>
-              : <div className="agent-preset-groups">{grouped.presetGroups.map(({ preset, groups }) => <div key={preset} className="agent-section-group">
-                <h3 className="label">{preset}</h3>
-                <ul className="list" aria-label={`Agents in ${preset}`}>
+              : <div className="agent-preset-groups">{grouped.pipelineGroups.map(({ pipeline, groups }) => <div key={pipeline} className="agent-section-group">
+                <h3 className="label">{pipeline}</h3>
+                <ul className="list" aria-label={`Agents in ${pipeline}`}>
                   {groups.map(group => <AgentGroupRow key={group.key} group={group} fileAgentsByName={agentsByName} />)}
                 </ul>
               </div>)}</div>)}

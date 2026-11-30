@@ -31,7 +31,7 @@ function JobRow({ ticket, running }) {
     <td className="job-title"><a href={jobHref(ticket.id)}>{ticket.title || ticket.id}</a></td>
     <td className="job-detail job-source"><Source source={ticket.source} /></td>
     <td className="job-detail">{ticket.repo}</td>
-    <td className="job-detail job-preset">{ticket.agent}</td>
+    <td className="job-detail job-preset">{ticket.pipeline || ticket.preset || ticket.agent}</td>
     <td className="job-pr"><PRChip ticket={ticket} /></td>
     <td className="job-risk"><RiskBadge ticket={ticket} /></td>
     <td><State value={jobState(ticket, running)} /></td>
@@ -43,7 +43,7 @@ function JobList({ jobs, running, pagination, onPrev, onNext }) {
   const showPagination = pagination && (pagination.totalPages > 1 || pagination.hasPrev || pagination.hasNext);
   return <>
     <div className="list-card"><table className="jobs">
-      <thead><tr><th scope="col">Job</th><th scope="col" className="job-detail job-source">Source</th><th scope="col" className="job-detail">Repository</th><th scope="col" className="job-detail job-preset">Preset</th><th scope="col" className="job-pr">PR</th><th scope="col" className="job-risk">Risk</th><th scope="col">Status</th><th scope="col" className="job-updated">Updated</th></tr></thead>
+      <thead><tr><th scope="col">Job</th><th scope="col" className="job-detail job-source">Source</th><th scope="col" className="job-detail">Repository</th><th scope="col" className="job-detail job-preset">Pipeline</th><th scope="col" className="job-pr">PR</th><th scope="col" className="job-risk">Risk</th><th scope="col">Status</th><th scope="col" className="job-updated">Updated</th></tr></thead>
       <tbody>{jobs.map(ticket => <JobRow key={ticket.id} ticket={ticket} running={running.has(ticket.id)} />)}</tbody>
     </table></div>
     {showPagination && <nav className="pagination" aria-label="Jobs pages">
@@ -87,8 +87,9 @@ function GateBadge({ ticket }) {
 
 function JobCard({ ticket, state, showState, progress, now }) {
   const isGate = state === "waiting";
-  const hasPreset = Boolean(ticket.agent);
-  const hasFooter = showState || isGate || hasPreset || Boolean(ticket.pr_number) || Boolean(mergeGateRisk(ticket));
+  const pipelineName = ticket.pipeline || ticket.preset || ticket.agent;
+  const hasPipeline = Boolean(pipelineName);
+  const hasFooter = showState || isGate || hasPipeline || Boolean(ticket.pr_number) || Boolean(mergeGateRisk(ticket));
   return <li className="board-card" data-state={state}>
     <div className="board-card-top">
       <span className="board-card-repo"><Source source={ticket.source} compact /><span>{ticket.repo}</span></span>
@@ -99,7 +100,7 @@ function JobCard({ ticket, state, showState, progress, now }) {
     {hasFooter && <div className="board-card-foot">
       {showState && <State value={state} />}
       {isGate && <GateBadge ticket={ticket} />}
-      {hasPreset && <span className="preset-badge" title={`Preset: ${ticket.agent}`}>{ticket.agent}</span>}
+      {hasPipeline && <span className="preset-badge" title={`Pipeline: ${pipelineName}`}>{pipelineName}</span>}
       <PRChip ticket={ticket} />
       <RiskBadge ticket={ticket} />
     </div>}

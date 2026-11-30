@@ -51,7 +51,8 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
         cycle: { merged: 3, reviewed: 2, to_merge: { median: 7_200_000, p90: 10_800_000 }, to_pr: { median: 1_800_000, p90: 2_400_000 }, to_review: { median: 3_600_000, p90: 3_600_000 }, review_to_merge: { median: null, p90: null } },
         touches: { replies: 2, reruns: 1, reviews: 1, per_pr: 4 / 3 } });
     }
-    if (url === "/api/v1/presets") return reply(200, { default: "coding", presets: [{ name: "coding", description: "Implement the prompt and open a pull request.", steps: [{ name: "checkout", agents: [] }, { name: "implement", agents: [{ name: "implement", harness: "claude" }] }, { name: "publish", agents: [{ name: "publish", harness: "claude" }] }] }, { name: "spec", description: "Write a spec.", steps: [{ name: "checkout", agents: [] }, { name: "write", agents: [{ name: "writer", harness: "agy", model: "gemini-4-neon-high" }] }] }] });
+    if (url === "/api/v1/pipelines") return reply(200, { default: "coding", pipelines: [{ name: "coding", description: "Implement the prompt and open a pull request.", steps: [{ name: "checkout", agents: [] }, { name: "implement", agents: [{ name: "implement", harness: "claude" }] }, { name: "publish", agents: [{ name: "publish", harness: "claude" }] }] }, { name: "spec", description: "Write a spec.", steps: [{ name: "checkout", agents: [] }, { name: "write", agents: [{ name: "writer", harness: "agy", model: "gemini-4-neon-high" }] }] }] });
+    if (url === "/api/v1/agents") return reply(200, { agents: [] });
     if (url === "/machinist/run" && options.method === "POST") {
       started.push(JSON.parse(options.body));
       if (holdRun) return new Promise(resolve => { releaseRun = () => resolve(reply(201, { id: "t_new", state: "queued" })); });
@@ -120,7 +121,7 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   await eventually(() => assert.equal(document.querySelector(".stat-tile:nth-child(2) .stat-value")?.textContent, "2h 0m"));
   assert.equal(document.querySelector("h1").textContent, "Dashboard");
   assert.equal(document.querySelectorAll('[aria-labelledby="runs-chart"] .chart-column').length, 14);
-  assert.match(document.querySelector("#presets-table").parentElement.textContent, /coding.*50%.*1m 30s/);
+  assert.match(document.querySelector("#pipelines-table").parentElement.textContent, /coding.*50%.*1m 30s/);
   const merge = document.querySelector('[aria-labelledby="merge-heading"]');
   assert.deepEqual([...merge.querySelectorAll(".stat-tile")].map(tile => tile.querySelector(".stat-value").textContent), ["30m 0s", "1h 0m", "None yet", "1.3"]);
   assert.match(merge.textContent, /2 of 3 merged PRs reviewed by a person/);
@@ -141,25 +142,30 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   await act(async () => { window.location.hash = "#/jobs"; });
   await eventually(() => assert.ok(document.querySelector('a[href="#/new"]')));
   await act(async () => document.querySelector('.page-head a[href="#/new"]').click());
-  await eventually(() => assert.ok(document.querySelector("#new-job-preset")));
+  await eventually(() => assert.ok(document.querySelector("#new-job-pipeline")));
   assert.equal(document.querySelector("h1").textContent, "New job");
   assert.equal(document.querySelector('nav a[aria-current="page"]').textContent, "Jobs");
-  assert.equal(document.querySelector("#new-job-preset").value, "coding", "the default preset is chosen");
+  assert.equal(document.querySelector("#new-job-pipeline").value, "coding", "the default pipeline is chosen");
   assert.equal(document.querySelector("#new-job-repo").value, "owner/repo");
-  assert.equal(document.querySelector("#new-job-preset-about p").textContent, "Implement the prompt and open a pull request.");
+  assert.equal(document.querySelector("#new-job-pipeline-about p").textContent, "Implement the prompt and open a pull request.");
   assert.deepEqual([...document.querySelectorAll(".preset-steps li")].map(item => item.textContent), ["checkout", "implement", "publish"]);
   assert.deepEqual([...document.querySelectorAll(".preset-agents .agent-badge")].map(badge => badge.title), ["Agent implement, on Claude Code, model the harness default", "Agent publish, on Claude Code, model the harness default"]);
   const start = () => [...document.querySelectorAll("form button")].find(button => /Start job/.test(button.textContent));
   assert.equal(start().disabled, true, "a job needs a prompt");
-  await choose("#new-job-preset", "spec");
-  assert.equal(document.querySelector("#new-job-preset-about p").textContent, "Write a spec.");
+  await choose("#new-job-pipeline", "spec");
+  assert.equal(document.querySelector("#new-job-pipeline-about p").textContent, "Write a spec.");
   await type("#new-job-prompt", "  Write a spec for dark mode\n\nCover the settings page.  ");
   assert.match(document.querySelector(".field-hint").textContent, /Write a spec for dark mode/);
   await act(async () => start().click());
   await eventually(() => assert.equal(document.querySelector("h1").textContent, "Center the toasts"));
   assert.equal(started.length, 1);
   assert.match(started[0].key, /^ui-/);
-  assert.deepEqual({ ...started[0], key: undefined }, { key: undefined, preset: "spec", vars: { repo: "owner/repo" }, prompt: "Write a spec for dark mode\n\nCover the settings page." });
+  assert.deepEqual({ ...started[0], key: undefined }, { key: undefined, pipeline: "spec", vars: { repo: "owner/repo" }, prompt: "Write a spec for dark mode\n\nCover the settings page." });
+
+  // #/settings/presets redirects cleanly to #/settings/pipelines and renders Pipelines and agents.
+  await act(async () => { window.location.hash = "#/settings/presets"; });
+  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Pipelines and agents"));
+  assert.equal(window.location.hash, "#/settings/pipelines");
 
   // A job that starts after someone has left the form must not pull them back.
   holdRun = true;

@@ -408,12 +408,14 @@ test("Board cards show preset badges and Trigger source icon so parent and child
     {
       ...makeTicket(1, { state: "done", source: "linear", minutesAgo: 2 }),
       title: "Ship billing v2",
+      pipeline: "feature",
       agent: "feature",
     },
     {
       ...makeTicket(2, { state: "working", source: "trigger", minutesAgo: 1 }),
       title: "Ship billing v2",
-      agent: "deploy",
+      preset: "deploy",
+      agent: "",
       parent_ticket_id: "t_0001",
     },
   ];
@@ -424,9 +426,16 @@ test("Board cards show preset badges and Trigger source icon so parent and child
   const doneCard = document.querySelector('[aria-labelledby="board-done"] .board-card');
   const queuedCard = document.querySelector('[aria-labelledby="board-queued"] .board-card');
   assert.equal(doneCard.querySelector(".preset-badge")?.textContent, "feature");
+  assert.equal(doneCard.querySelector(".preset-badge")?.getAttribute("title"), "Pipeline: feature");
   assert.equal(queuedCard.querySelector(".preset-badge")?.textContent, "deploy");
+  assert.equal(queuedCard.querySelector(".preset-badge")?.getAttribute("title"), "Pipeline: deploy");
   assert.ok(queuedCard.querySelector('.source[data-source="trigger"] svg'), "trigger source renders its icon");
   assert.equal(queuedCard.querySelector('.source[data-source="trigger"]')?.getAttribute("title"), "Trigger");
+
+  // List view column header says Pipeline and reads pipeline || preset || agent.
+  await act(async () => [...document.querySelectorAll(".range button")].find(btn => btn.textContent === "List").click());
+  assert.equal(document.querySelector("table.jobs thead th.job-preset")?.textContent, "Pipeline");
+  assert.deepEqual([...document.querySelectorAll("table.jobs tbody td.job-preset")].map(td => td.textContent), ["deploy", "feature"]);
 });
 
 test("Jobs empty state renders structured panel with role-aware New job CTA, Automations link, and API pointer", { timeout: 30000 }, async context => {
