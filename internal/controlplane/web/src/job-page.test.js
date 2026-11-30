@@ -1234,3 +1234,98 @@ test("JobPage handles SignedOutError in useRunsEvents, RunAgain, and CancelJob a
   }
   assert.equal(signedOutCalls, 3, "RunAgain must invoke onSignedOut on 401");
 });
+
+test("JobView displays copyable job ID with Copied feedback, execCommand fallback, and unavailable clipboard handling", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/jobs/t_copy123" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "HTMLElement", "MouseEvent", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ events: [], cursor: 0 }) });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+  const copied = [];
+  Object.defineProperty(dom.window.navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async text => { copied.push(text); } },
+  });
+
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const detail = {
+    ticket: { ...ticket, id: "t_copy123", title: "Ship copy button", state: "done" },
+    entries: [],
+    runs: [],
+  };
+
+  // Render as viewer too to verify read-only users still get the copy control.
+  await act(async () => root.render(React.createElement(JobView, { detail, role: "viewer" })));
+
+  const idValue = document.querySelector(".job-head .job-id-value");
+  assert.equal(idValue?.textContent, "t_copy123");
+  const copyBtn = document.querySelector('.job-head button[aria-label="Copy job ID t_copy123"]');
+  assert.ok(copyBtn, "expected accessible copy job ID button in job header");
+  assert.match(copyBtn.textContent, /Copy/);
+
+  const origSetTimeout = dom.window.setTimeout;
+  const scheduled = [];
+  dom.window.setTimeout = (fn, delay) => {
+    if (delay === 2000) { scheduled.push(fn); return 999; }
+    return origSetTimeout(fn, delay);
+  };
+  try {
+    // 1. Primary Clipboard API path copies raw ID, shows Copied feedback, and resets after timeout.
+    await act(async () => copyBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+    assert.deepEqual(copied, ["t_copy123"]);
+    assert.equal(copyBtn.getAttribute("aria-label"), "Copied job ID t_copy123");
+    assert.match(copyBtn.textContent, /Copied/);
+    assert.equal(scheduled.length, 1, "copied state must schedule a reset timer");
+    await act(async () => scheduled[0]());
+    assert.equal(copyBtn.getAttribute("aria-label"), "Copy job ID t_copy123");
+    assert.match(copyBtn.textContent, /^Copy$/);
+
+    // 2. Fallback to document.execCommand("copy") when navigator.clipboard is unavailable.
+    Object.defineProperty(dom.window.navigator, "clipboard", { configurable: true, value: undefined });
+    let execCount = 0;
+    let execCopiedText = "";
+    dom.window.document.execCommand = cmd => {
+      if (cmd === "copy") {
+        execCount += 1;
+        execCopiedText = dom.window.document.querySelector("textarea[readonly]")?.value || "";
+        return true;
+      }
+      return false;
+    };
+    await act(async () => root.render(React.createElement(JobView, { detail: { ...detail, ticket: { ...detail.ticket, id: "t_fallback9" } }, role: "admin" })));
+    const fallbackBtn = document.querySelector('.job-head button[aria-label="Copy job ID t_fallback9"]');
+    assert.ok(fallbackBtn, "switching job ID resets copy button state");
+    await act(async () => fallbackBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+    assert.equal(execCount, 1, "should fall back to document.execCommand('copy')");
+    assert.equal(execCopiedText, "t_fallback9");
+    assert.match(fallbackBtn.textContent, /Copied/);
+
+    // 3. When clipboard is completely unavailable, fails gracefully with an alert and no crash.
+    dom.window.document.execCommand = () => false;
+    await act(async () => root.render(React.createElement(JobView, { detail: { ...detail, ticket: { ...detail.ticket, id: "t_nocopy" } }, role: "admin" })));
+    const failBtn = document.querySelector('.job-head button[aria-label="Copy job ID t_nocopy"]');
+    assert.ok(failBtn);
+    await act(async () => failBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
+    assert.doesNotMatch(failBtn.textContent, /Copied/);
+    assert.match(document.querySelector('.job-head [role="alert"]')?.textContent || "", /Could not copy job ID/);
+  } finally {
+    dom.window.setTimeout = origSetTimeout;
+  }
+});
