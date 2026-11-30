@@ -12,11 +12,12 @@ early-access, open-source software.
 - **Runs anywhere.** A runner is a small daemon that asks the control plane for runs. Start
   one on a Mac, a VM, Docker (with optional gVisor), or Kubernetes. The control plane treats
   them all the same.
-- **Steps you define.** A pipeline is a list of steps: clone, implement, review, revise, open a
-  pull request, check risk with a merge gate, and merge — or pause at an explicit approval gate
-  (`gate:`) and chain downstream jobs with `trigger:` and `on_merge:`. Each step runs an agent
-  (`claude`, `codex`, `pi`, or `agy`, with its own model and prompt) or a shell command. A test
-  step is a check an agent cannot skip. See [Pipeline recipes](docs/pipelines.md).
+- **Steps you define.** A pipeline is a list of steps: clone, implement, open a
+  pull request, check risk with a merge gate, and merge — or add a second-model review step,
+  pause at an explicit approval gate (`gate:`), and chain downstream jobs with `trigger:` and
+  `on_merge:`. Each step runs an agent (`claude`, `codex`, `pi`, or `agy`, with its own model
+  and prompt) or a shell command. A test step is a check an agent cannot skip. See
+  [Pipeline recipes](docs/pipelines.md).
 - **Any trigger.** The web app (**New job** and **Automations**),
   [GitHub Issues](docs/github-issues.md), [Linear](docs/linear.md), a schedule, an
   [MCP](docs/mcp.md) bot, or `curl` against the [run API](docs/run-api.md).
@@ -162,10 +163,11 @@ and `server.public_url` in `config.yaml` to send a Slack-compatible webhook when
 person or fails.
 
 Every job uses the `default` pipeline unless it names another: `checkout`, `implement`,
-`review`, `revise`, `publish`, `merge-gate`, and `merge`. When `github.auto_merge` is `true`
-(the default), a pull request merges once its checks pass, `review` accepts it, and
-`merge-gate` marks it `low` risk. Medium- or high-risk pull requests stay open in **Review**
-for a person. Auto-merging pull requests waiting on checks show `Waiting for CI`. If CI fails
+`publish`, `merge-gate`, and `merge`. When `github.auto_merge` is `true`
+(the default), a pull request merges once its checks pass and `merge-gate` marks it `low` risk
+(opt-in pipelines such as [`cross-model-review.yaml`](examples/pipelines/cross-model-review.yaml)
+add separate `review` and `revise` steps on a second model family). Medium- or high-risk pull
+requests stay open in **Review** for a person. Auto-merging pull requests waiting on checks show `Waiting for CI`. If CI fails
 or a parallel merge causes a conflict, **PR Steward** starts a fix run on the same branch up to
 `github.steward_retries` times (default `2`), without overwriting human commits. Commit
 `.machinist/merge-policy.md` to a repository's default branch to override
@@ -201,13 +203,14 @@ cd internal/controlplane/web && npm ci && npm test
 The Go tests run whole jobs end to end with fake `claude` and `gh` commands and a local
 Git remote. See [Development](docs/development.md).
 
-The default pipeline runs `review` with a second agent, runs `revise` to fix what `review` found
-and reviews again, opens one pull request in `publish`, and runs `merge-gate` without GitHub
-credentials to judge risk against `.machinist/merge-policy.md` on the default branch (or
-`factory/prompts/merge-policy.md`). Then `machinist merge` posts the merge-gate comment and
-hands the pull request to the control plane, so the runner does not wait on CI. The control
-plane merges it only when `github.auto_merge` is `true`, `review` accepted it, `merge-gate`
-approved it as `low` risk, and all checks pass. That merge rule is Go code, not an agent. How
+The default pipeline implements the change (planning briefly, writing tests, running repo checks,
+and self-reviewing its diff in `implement`), opens one pull request in `publish`, and runs
+`merge-gate` without GitHub credentials to judge risk against `.machinist/merge-policy.md` on the
+default branch (or `factory/prompts/merge-policy.md`). Then `machinist merge --without-review --require-gate`
+posts the merge-gate comment and hands the pull request to the control plane, so the runner does
+not wait on CI. The control plane merges it only when `github.auto_merge` is `true`, `merge-gate`
+approved it as `low` risk, and all checks pass (opt-in pipelines such as `cross-model-review.yaml`
+also run `review` and `revise` and enforce `review.json`). That merge rule is Go code, not an agent. How
 the pull request is written is in `factory/agents/publish.md`. Branch protection still decides
 what can merge. See [Security](SECURITY.md).
 
