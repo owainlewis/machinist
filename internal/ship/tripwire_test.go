@@ -88,6 +88,149 @@ func TestCheckTripwireCatchesProtectedPathsAndSkippedTests(t *testing.T) {
 	}
 }
 
+func TestCheckTripwireCatchesNodeTestSkipOptionsAndFixmeMarkers(t *testing.T) {
+	git := func(_ context.Context, stdout io.Writer, args ...string) (string, error) {
+		switch {
+		case len(args) >= 4 && args[0] == "diff" && args[1] == "--no-renames" && args[2] == "--name-only" && args[3] == "-z":
+			_, _ = io.WriteString(stdout, strings.Join([]string{
+				"web/bool.test.js",
+				"web/double-quote.test.ts",
+				"web/single-quote.test.jsx",
+				"web/fixme.test.tsx",
+				"web/fixme.spec.ts",
+				"src/__tests__/multiline.js",
+				"web/url.test.cjs",
+				"web/template.test.mjs",
+				"web/empty-reason.test.js",
+				"web/escaped-and-inline-comment.test.js",
+			}, "\x00")+"\x00")
+		case len(args) >= 3 && args[0] == "diff" && args[1] == "--no-renames" && args[2] == "--unified=0":
+			_, _ = io.WriteString(stdout, strings.Join([]string{
+				"--- a/web/bool.test.js",
+				"+++ b/web/bool.test.js",
+				"@@ -1,0 +2 @@",
+				`+test("flaky", { skip: true }, () => {});`,
+				"--- a/web/double-quote.test.ts",
+				"+++ b/web/double-quote.test.ts",
+				"@@ -1,0 +2 @@",
+				`+test("flaky", { timeout: 5000, skip: "flaky" }, () => {});`,
+				"--- a/web/single-quote.test.jsx",
+				"+++ b/web/single-quote.test.jsx",
+				"@@ -1,0 +2 @@",
+				`+test('flaky', { skip: 'flaky on ci' }, () => {});`,
+				"--- a/web/fixme.test.tsx",
+				"+++ b/web/fixme.test.tsx",
+				"@@ -1,0 +2 @@",
+				`+test.fixme("broken component", () => {});`,
+				"--- a/web/fixme.spec.ts",
+				"+++ b/web/fixme.spec.ts",
+				"@@ -1,0 +2 @@",
+				`+  it.fixme('broken spec', () => {});`,
+				"--- a/src/__tests__/multiline.js",
+				"+++ b/src/__tests__/multiline.js",
+				"@@ -1,0 +2,3 @@",
+				`+test("multiline", {`,
+				`+  skip: true,`,
+				`+}, () => {});`,
+				"--- a/web/url.test.cjs",
+				"+++ b/web/url.test.cjs",
+				"@@ -1,0 +2 @@",
+				`+test("visits https://example.com", { skip: "see https://example.com/1" }, () => {});`,
+				"--- a/web/template.test.mjs",
+				"+++ b/web/template.test.mjs",
+				"@@ -1,0 +2 @@",
+				"+test(\"template\", { skip: `flaky` }, () => {});",
+				"--- a/web/empty-reason.test.js",
+				"+++ b/web/empty-reason.test.js",
+				"@@ -1,0 +2 @@",
+				`+test("empty string still skips in node:test", { skip: "" }, () => {});`,
+				"--- a/web/escaped-and-inline-comment.test.js",
+				"+++ b/web/escaped-and-inline-comment.test.js",
+				"@@ -1,0 +2,2 @@",
+				`+test("escaped", { skip: /* why */ "can't \"run\"" }, () => {});`,
+				`+/* note */ test("after comment", {skip:true}, () => {});`,
+			}, "\n")+"\n")
+		default:
+			t.Fatalf("unexpected git call: %v", args)
+		}
+		return "", nil
+	}
+	findings, err := CheckTripwire(t.Context(), git, "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"skips tests in web/bool.test.js ({ skip: ... })",
+		"skips tests in web/double-quote.test.ts ({ skip: ... })",
+		"skips tests in web/single-quote.test.jsx ({ skip: ... })",
+		"skips tests in web/fixme.test.tsx (test.fixme)",
+		"skips tests in web/fixme.spec.ts (it.fixme)",
+		"skips tests in src/__tests__/multiline.js ({ skip: ... })",
+		"skips tests in web/url.test.cjs ({ skip: ... })",
+		"skips tests in web/template.test.mjs ({ skip: ... })",
+		"skips tests in web/empty-reason.test.js ({ skip: ... })",
+		"skips tests in web/escaped-and-inline-comment.test.js ({ skip: ... })",
+	}
+	if strings.Join(findings, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("findings =\n%s\nwant:\n%s", strings.Join(findings, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestCheckTripwireIgnoresBenignSkipOptionsCommentsAndNonTestFiles(t *testing.T) {
+	git := func(_ context.Context, stdout io.Writer, args ...string) (string, error) {
+		switch {
+		case len(args) >= 4 && args[0] == "diff" && args[1] == "--no-renames" && args[2] == "--name-only" && args[3] == "-z":
+			_, _ = io.WriteString(stdout, strings.Join([]string{
+				"web/app.js",
+				"web/config.ts",
+				"web/app.test.js",
+				"pkg/calc/calc_test.go",
+			}, "\x00")+"\x00")
+		case len(args) >= 3 && args[0] == "diff" && args[1] == "--no-renames" && args[2] == "--unified=0":
+			// Non-test files must not even be requested in the test diff.
+			for _, arg := range args {
+				if arg == "web/app.js" || arg == "web/config.ts" {
+					t.Fatalf("non-test file passed to test diff: %v", args)
+				}
+			}
+			_, _ = io.WriteString(stdout, strings.Join([]string{
+				"--- a/web/app.test.js",
+				"+++ b/web/app.test.js",
+				"@@ -1,1 +2,14 @@",
+				`-test("removed skip", { skip: true }, () => {});`,
+				`+test("explicit false", { skip: false }, () => {});`,
+				`+test("pagination", { skip: 10, limit: 20 }, () => {});`,
+				`+const opts = { noskip: true, auto_skip: true, $skip: true, skip: trueValue };`,
+				`+test("handles { skip: true } and { skip: 'flaky' } text", () => {});`,
+				`+// test("commented", { skip: true }, () => {});`,
+				`+// test.fixme("commented", () => {});`,
+				`+/* { skip: "commented" } */ test("ok", () => {});`,
+				`+/*`,
+				`+ * Avoid { skip: true } and it.fixme("...") in tests.`,
+				`+ */`,
+				`+test("ok", () => {}); // { skip: true }`,
+				`+mytest.fixme("not a test runner", () => {});`,
+				`+helper.it.fixme("not a test runner", () => {});`,
+				`+const state = { state: "skipped" };`,
+				"--- a/pkg/calc/calc_test.go",
+				"+++ b/pkg/calc/calc_test.go",
+				"@@ -1,0 +2 @@",
+				`+opts := queryOpts{skip: true}`,
+			}, "\n")+"\n")
+		default:
+			t.Fatalf("unexpected git call: %v", args)
+		}
+		return "", nil
+	}
+	findings, err := CheckTripwire(t.Context(), git, "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 0 {
+		t.Fatalf("expected no tripwire findings, got %v", findings)
+	}
+}
+
 func TestApplyTripwireOverridesApprovedGateAndPersists(t *testing.T) {
 	dir := t.TempDir()
 	original := Gate{Decision: GateApprove, Risk: RiskLow, Reason: "Looks tiny."}
