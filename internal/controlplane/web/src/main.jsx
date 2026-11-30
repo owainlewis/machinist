@@ -17,6 +17,7 @@ import { defaultSettingsPage } from "./settings.js";
 import { settingsNeedAttention, shouldOpenSetup } from "./setup.js";
 import { SettingsPage } from "./settings-page.jsx";
 import { clearSettingsCache } from "./settings-pages.jsx";
+import { isNewJobShortcut } from "./shortcuts.js";
 import { SignIn } from "./sign-in.jsx";
 import "./styles.css";
 
@@ -160,6 +161,18 @@ function App() {
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, [role]);
+
+  useEffect(() => {
+    if (!session.signedIn || role === "viewer") return undefined;
+    const onKeyDown = event => {
+      if (!isNewJobShortcut(event, document)) return;
+      if (window.location.hash === "#/new") return;
+      event.preventDefault();
+      window.location.hash = "#/new";
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [session.signedIn, role]);
 
   useEffect(() => {
     if (!session.signedIn) return undefined;
