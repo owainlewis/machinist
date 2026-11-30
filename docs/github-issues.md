@@ -52,7 +52,7 @@ github_issues:
 | `label` | Trigger label on open issues that starts a job. Matched case-insensitively. Defaults to `machinist` |
 | `allowed_users` | Required non-empty list of GitHub logins (matched case-insensitively) allowed to trigger jobs by applying `label` and to restart jobs with follow-up comments |
 | `repositories` | Optional subset of `github.repositories` to watch. Defaults to every repository in `github.repositories` |
-| `pipeline` | Pipeline for GitHub Issues jobs (legacy alias: `preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`) |
+| `pipeline` | Default pipeline for GitHub Issues jobs (legacy alias: `preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`). Can be overridden per issue with a `pipeline:<name>` label |
 | `in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns without a pull request, fails, or finishes. Must differ from `label` |
 | `poll_seconds` | Seconds between polls. Minimum `10`, defaults to `60` |
 | `max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start in any rolling hour. Defaults to `10` |
@@ -96,6 +96,24 @@ Verification **fails closed**: Machinist ignores the issue and logs why if the a
 if the label was subsequently removed, if the actor is not in `allowed_users`, or if the issue's
 timeline exceeds 20 pages (2,000 events) so the newest labeling event cannot be read with
 certainty.
+
+## Choose a pipeline per issue
+
+By default, GitHub Issues jobs run the `github_issues.pipeline` configured in `config.yaml` (or
+`server.default_pipeline` if unset). To run a different pipeline for a specific issue, add a
+`pipeline:<name>` label alongside the trigger label (legacy alias: `preset:<name>`, matched
+case-insensitively on the prefix with whitespace trimmed), such as `pipeline:spec-and-build` or
+`pipeline:cross-model-review`.
+
+- The named pipeline is validated against the currently loaded factory pipelines (including changes
+  applied live with `machinist reload`).
+- If an issue has multiple `pipeline:` / `preset:` labels naming different pipelines, names a
+  pipeline that does not exist, or names a pipeline declaring required
+  [pipeline inputs](factory.md#pipeline-inputs) with no `default:`, Machinist does not start a job
+  and does not fall back to the default pipeline. Instead, it comments on the issue explaining why
+  (once per trigger labeling, not on every poll or edit).
+- Once you update or remove the label so it resolves to a valid pipeline, Machinist picks the issue
+  up on the next poll.
 
 ## What Machinist does in GitHub Issues
 

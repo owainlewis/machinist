@@ -69,6 +69,11 @@ type linearIssue struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"project"`
+	Labels struct {
+		Nodes []struct {
+			Name string `json:"name"`
+		} `json:"nodes"`
+	} `json:"labels"`
 	History struct {
 		Nodes []linearChange `json:"nodes"`
 		// PageInfo says whether Linear left out older history: the
@@ -99,7 +104,7 @@ func (l *Linear) givenToApp() string {
 func (l *Linear) Assignments(ctx context.Context, since time.Time) ([]Assignment, error) {
 	query := fmt.Sprintf(`query Assigned($after: String) {
   issues(first: %d, after: $after, orderBy: updatedAt, filter: {%s, updatedAt: {gt: %s}}) {
-    nodes { id identifier title description url createdAt updatedAt creator { id } team { key } project { id name }
+    nodes { id identifier title description url createdAt updatedAt creator { id } team { key } project { id name } labels { nodes { name } }
       history(first: %d) { nodes { createdAt actorId toAssigneeId toDelegate { id } } pageInfo { hasNextPage } } }
     pageInfo { hasNextPage endCursor }
   }
@@ -165,6 +170,14 @@ func (l *Linear) assignment(issue linearIssue) Assignment {
 	}
 	if issue.Project != nil {
 		assignment.ProjectID, assignment.Project = issue.Project.ID, issue.Project.Name
+	}
+	if len(issue.Labels.Nodes) > 0 {
+		assignment.Labels = make([]string, 0, len(issue.Labels.Nodes))
+		for _, label := range issue.Labels.Nodes {
+			if label.Name != "" {
+				assignment.Labels = append(assignment.Labels, label.Name)
+			}
+		}
 	}
 	return assignment
 }

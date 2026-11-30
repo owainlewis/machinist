@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -44,6 +45,9 @@ type Assignment struct {
 	// Repo names the repository directly (owner/name) for trackers that live
 	// inside a repository, such as GitHub Issues.
 	Repo string
+	// Labels are the issue's label names. A pipeline:<name> (or legacy
+	// preset:<name>) label overrides the source's configured default pipeline.
+	Labels []string
 	// Actor is the user who made the assignment. Empty means it could not be
 	// found, and the assignment is ignored.
 	Actor string
@@ -168,19 +172,87 @@ func (rules TrackerRules) Route(assignment Assignment) (string, string) {
 	return "", fmt.Sprintf("project %q and team %q are not connected", assignment.Project, assignment.Team)
 }
 
+func (rules TrackerRules) checkActor(actor string) string {
+	if actor == "" {
+		return "who assigned it is not known"
+	}
+	if !rules.isAllowed(actor) {
+		return fmt.Sprintf("user %q may not start jobs", actor)
+	}
+	return ""
+}
+
+// Pipeline returns the pipeline an assignment should run, whether it came from
+// an issue label (pipeline:<name> or legacy preset:<name>), or the reason the
+// labels could not be resolved.
+func (rules TrackerRules) Pipeline(assignment Assignment) (string, bool, string) {
+	selected, err := pipelineFromLabels(assignment.Labels)
+	if err != nil {
+		return "", true, err.Error()
+	}
+	if selected != "" {
+		return selected, true, ""
+	}
+	return rules.Preset, false, ""
+}
+
+// pipelineFromLabels extracts an explicit pipeline name from issue labels
+// matching pipeline:<name> or legacy preset:<name> (case-insensitive prefix,
+// whitespace trimmed). It returns ("", nil) when no pipeline label is present,
+// and an error when a label is empty or multiple labels name different pipelines.
+func pipelineFromLabels(labels []string) (string, error) {
+	var selected string
+	var distinct []string
+	for _, raw := range labels {
+		trimmed := strings.TrimSpace(raw)
+		name, ok := cutPipelineLabel(trimmed)
+		if !ok {
+			continue
+		}
+		if name == "" {
+			return "", fmt.Errorf("label %q does not name a pipeline", trimmed)
+		}
+		if !slices.Contains(distinct, name) {
+			distinct = append(distinct, name)
+		}
+		if selected == "" {
+			selected = name
+		}
+	}
+	if len(distinct) > 1 {
+		slices.Sort(distinct)
+		quoted := make([]string, len(distinct))
+		for i, name := range distinct {
+			quoted[i] = fmt.Sprintf("%q", name)
+		}
+		return "", fmt.Errorf("multiple conflicting pipeline labels (%s)", strings.Join(quoted, ", "))
+	}
+	return selected, nil
+}
+
+func cutPipelineLabel(label string) (string, bool) {
+	for _, prefix := range []string{"pipeline:", "preset:"} {
+		if len(label) >= len(prefix) && strings.EqualFold(label[:len(prefix)], prefix) {
+			return strings.TrimSpace(label[len(prefix):]), true
+		}
+	}
+	return "", false
+}
+
 // Decide returns the job an assignment starts, or the reason it starts none.
 func (rules TrackerRules) Decide(assignment Assignment) (start, string) {
 	repository, reason := rules.Route(assignment)
 	if reason != "" {
 		return start{}, reason
 	}
-	if assignment.Actor == "" {
-		return start{}, "who assigned it is not known"
+	if reason := rules.checkActor(assignment.Actor); reason != "" {
+		return start{}, reason
 	}
-	if !rules.isAllowed(assignment.Actor) {
-		return start{}, fmt.Sprintf("user %q may not start jobs", assignment.Actor)
+	preset, _, reason := rules.Pipeline(assignment)
+	if reason != "" {
+		return start{}, reason
 	}
-	return start{key: assignment.Key, link: assignment.URL, preset: rules.Preset, repo: repository, prompt: trackerPrompt(assignment)}, ""
+	return start{key: assignment.Key, link: assignment.URL, preset: preset, repo: repository, prompt: trackerPrompt(assignment)}, ""
 }
 
 func trackerPrompt(assignment Assignment) string {
@@ -442,21 +514,34 @@ const (
 // reached and the assignment waits for a later poll.
 func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, error) {
 	name := p.Tracker.Name()
-	// Only an allowed person hears that an issue maps to no repository, so
-	// anyone else who can hand Machinist an issue learns nothing of its config.
-	if _, reason := p.Rules.Route(assignment); reason != "" && p.Rules.isAllowed(assignment.Actor) {
-		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, reason)
-		return handledSkipped, p.unrouted(ctx, assignment, reason)
-	}
-	job, reason := p.Rules.Decide(assignment)
-	if reason != "" {
-		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, reason)
+	repository, routeReason := p.Rules.Route(assignment)
+	if routeReason != "" {
+		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, routeReason)
+		// Only an allowed person hears that an issue maps to no repository, so
+		// anyone else who can hand Machinist an issue learns nothing of its config.
+		if p.Rules.isAllowed(assignment.Actor) {
+			return handledSkipped, p.unrouted(ctx, assignment, routeReason)
+		}
 		return handledSkipped, nil
 	}
-	if _, err := p.Store.TicketBySourceKey(ctx, job.key); err == nil {
+	if actorReason := p.Rules.checkActor(assignment.Actor); actorReason != "" {
+		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, actorReason)
+		return handledSkipped, nil
+	}
+	if _, err := p.Store.TicketBySourceKey(ctx, assignment.Key); err == nil {
 		return handledSkipped, nil
 	} else if !errors.Is(err, tickets.ErrNotFound) {
 		return handledLater, err
+	}
+	preset, fromLabel, pipelineReason := p.Rules.Pipeline(assignment)
+	if pipelineReason != "" {
+		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, pipelineReason)
+		return handledSkipped, p.invalidPipeline(ctx, assignment, pipelineReason, fromLabel)
+	}
+	resolvedPreset, resolvedVars, validationReason := p.validatePipeline(preset)
+	if validationReason != "" {
+		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, validationReason)
+		return handledSkipped, p.invalidPipeline(ctx, assignment, validationReason, fromLabel)
 	}
 	if !p.allow(p.clock()) {
 		fmt.Fprintf(p.log(), "machinist: %s issue %s waits: %d jobs started in the last hour\n", name, assignment.Identifier, p.MaxJobsPerHour)
@@ -464,7 +549,18 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 	}
 	// A tracker's jobs take its name as their source, so a new tracker shows
 	// in the jobs list, its filter and the dashboard with no other change.
-	job.source, job.origin, job.by = name, name, name
+	job := start{
+		source:       name,
+		origin:       name,
+		by:           name,
+		key:          assignment.Key,
+		link:         assignment.URL,
+		preset:       resolvedPreset,
+		repo:         repository,
+		prompt:       trackerPrompt(assignment),
+		preResolved:  true,
+		resolvedVars: resolvedVars,
+	}
 	ticket, created, err := p.Intake.start(ctx, job)
 	if errors.Is(err, ErrInvalidRequest) {
 		p.unallow()
@@ -481,6 +577,63 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 	}
 	fmt.Fprintf(p.log(), "machinist: %s issue %s started job %s\n", name, assignment.Identifier, ticket.ID)
 	return handledStarted, nil
+}
+
+// validatePipeline checks that selected exists in the currently loaded factory
+// (respecting live machinist reload) and can run without interactive inputs.
+func (p *Poller) validatePipeline(selected string) (string, map[string]string, string) {
+	var defaultPreset string
+	var presets func(string) (factory.Preset, bool)
+	if p.Intake != nil {
+		defaultPreset, presets = p.Intake.presetConfig()
+	}
+	if selected == "" {
+		selected = defaultPreset
+	}
+	if presets == nil {
+		return "", nil, fmt.Sprintf("pipeline %q does not exist", selected)
+	}
+	preset, ok := presets(selected)
+	if !ok {
+		return "", nil, fmt.Sprintf("pipeline %q does not exist", selected)
+	}
+	if required := preset.RequiredInputs(); len(required) > 0 {
+		return "", nil, fmt.Sprintf("pipeline %q declares required inputs (%s) with no default", selected, strings.Join(required, ", "))
+	}
+	resolvedVars, err := preset.ResolveVars(nil)
+	if err != nil {
+		return "", nil, fmt.Sprintf("pipeline %q cannot run without inputs: %v", selected, err)
+	}
+	return selected, resolvedVars, ""
+}
+
+// invalidPipelineCursor prefixes the cursor that records when Machinist last
+// told an issue its pipeline could not be used.
+const invalidPipelineCursor = "#invalid-pipeline:"
+
+// invalidPipeline comments on an issue whose selected pipeline is ambiguous,
+// unknown, or declares required inputs, once each time it is handed to
+// Machinist so later edits or repeated polls do not duplicate the comment.
+func (p *Poller) invalidPipeline(ctx context.Context, assignment Assignment, reason string, fromLabel bool) error {
+	name := p.Tracker.Name()
+	told, found, err := p.Store.Cursor(ctx, name, invalidPipelineCursor+assignment.Issue)
+	if err != nil {
+		return err
+	}
+	if found && !assignment.GivenAt.After(told) {
+		return nil
+	}
+	comment := "Machinist cannot start a job for this issue: " + reason + ".\n\n" +
+		"Update the pipeline configuration in Machinist, then hand the issue to Machinist again."
+	if fromLabel {
+		comment = "Machinist cannot start a job for this issue: " + reason + ".\n\n" +
+			"Update or remove the `pipeline:<name>` label so it names a valid pipeline with no required inputs, and Machinist will pick the issue up again."
+	}
+	if err := p.Tracker.Comment(ctx, assignment.Issue, comment); err != nil {
+		fmt.Fprintf(p.log(), "machinist: %s issue %s: comment failed: %v\n", name, assignment.Identifier, err)
+		return nil
+	}
+	return p.Store.SetCursor(ctx, name, invalidPipelineCursor+assignment.Issue, assignment.GivenAt)
 }
 
 // unroutedCursor prefixes the cursor that records when Machinist last told an

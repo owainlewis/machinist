@@ -16,6 +16,7 @@ import (
 	"github.com/owainlewis/machinist/internal/fakegh"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/sources"
+	"github.com/owainlewis/machinist/internal/tickets"
 )
 
 type stubGitHubTracker struct {
@@ -555,5 +556,162 @@ steps:
 	}
 	if st := rf.server.state(); st.githubIssues != fallbackPoller || st.factory != fallbackFactory {
 		t.Fatalf("failed fallback reload altered active state")
+	}
+}
+
+type recordingTracker struct {
+	name        string
+	assignments []sources.Assignment
+	comments    map[string][]string
+}
+
+func (r *recordingTracker) Name() string { return r.name }
+func (r *recordingTracker) Assignments(_ context.Context, since time.Time) ([]sources.Assignment, error) {
+	var out []sources.Assignment
+	for _, a := range r.assignments {
+		if a.UpdatedAt.After(since) {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+func (r *recordingTracker) Start(context.Context, string) error { return nil }
+func (r *recordingTracker) Replies(context.Context, time.Time, time.Time) ([]sources.Reply, error) {
+	return nil, nil
+}
+func (r *recordingTracker) Return(context.Context, string, string) error { return nil }
+func (r *recordingTracker) Comment(_ context.Context, issue, body string) error {
+	if r.comments == nil {
+		r.comments = map[string][]string{}
+	}
+	r.comments[issue] = append(r.comments[issue], body)
+	return nil
+}
+func (r *recordingTracker) Fail(context.Context, string, string) error { return nil }
+func (r *recordingTracker) Finish(context.Context, string) error       { return nil }
+func (r *recordingTracker) States(context.Context, []string) (map[string]sources.IssueState, error) {
+	return map[string]sources.IssueState{}, nil
+}
+
+func TestReloadFactoryPipelinesUpdatesTrackerLabelRoutingLive(t *testing.T) {
+	t.Setenv(config.GitHubTokenEnv, "ghp_reload_token")
+	rf := newReloadFixture(t)
+
+	// Enable github_issues in config.yaml (with only default pipeline in factory).
+	writeFile(t, rf.configPath, `server:
+  listen: 127.0.0.1:0
+  database: .machinist/tickets.db
+  factory: factory
+  default_preset: default
+  run_timeout: 30m
+
+github:
+  handle: machinist-bot
+  repositories:
+    - owner/alpha
+
+github_issues:
+  allowed_users: [alice]
+`)
+	if status, _, errMsg := rf.postReload(t, rf.token); status != http.StatusOK {
+		t.Fatalf("enable reload failed: %d %q", status, errMsg)
+	}
+	poller := rf.server.state().githubIssues
+	if poller == nil {
+		t.Fatal("expected active githubIssues poller")
+	}
+
+	// Swap only the tracker implementation so we can drive Poll directly against the live poller.
+	tracker := &recordingTracker{name: "github"}
+	poller.Tracker = tracker
+	if err := poller.Poll(t.Context()); err != nil {
+		t.Fatalf("initial poll: %v", err)
+	}
+
+	// 1. Before adding spec-and-build to factory, an issue carrying pipeline:spec-and-build is rejected.
+	t1 := time.Now().UTC().Add(time.Minute)
+	tracker.assignments = []sources.Assignment{{
+		Key:        "github:owner/alpha#1",
+		Issue:      "owner/alpha#1",
+		Identifier: "owner/alpha#1",
+		Title:      "Build feature",
+		URL:        "https://github.com/owner/alpha/issues/1",
+		Repo:       "owner/alpha",
+		Labels:     []string{"machinist", "pipeline:spec-and-build"},
+		Actor:      "alice",
+		GivenAt:    t1,
+		UpdatedAt:  t1,
+	}}
+	if err := poller.Poll(t.Context()); err != nil {
+		t.Fatalf("poll before reload: %v", err)
+	}
+	listed, err := rf.server.store.ListTickets(t.Context(), tickets.TicketFilter{})
+	if err != nil || len(listed) != 0 {
+		t.Fatalf("tickets before reload = (%+v, %v), want 0", listed, err)
+	}
+	if comments := tracker.comments["owner/alpha#1"]; len(comments) != 1 || !strings.Contains(comments[0], `pipeline "spec-and-build" does not exist`) {
+		t.Fatalf("comments before reload = %q", comments)
+	}
+
+	// 2. Add spec-and-build.yaml to the factory and run live reload (without changing config.yaml).
+	writeFile(t, filepath.Join(rf.factoryDir, "presets", "spec-and-build.yaml"), `description: Spec and build pipeline.
+steps:
+  - name: work
+    run: echo spec-and-build
+`)
+	if status, _, errMsg := rf.postReload(t, rf.token); status != http.StatusOK {
+		t.Fatalf("factory reload failed: %d %q", status, errMsg)
+	}
+	// Poller pointer stays the same because github_issues config did not change,
+	// yet its live Intake lookup must immediately see spec-and-build.
+	if got := rf.server.state().githubIssues; got != poller {
+		t.Fatal("expected same poller instance when only factory pipelines changed")
+	}
+
+	t2 := t1.Add(time.Minute)
+	tracker.assignments[0].UpdatedAt = t2
+	if err := poller.Poll(t.Context()); err != nil {
+		t.Fatalf("poll after adding pipeline: %v", err)
+	}
+	listed, err = rf.server.store.ListTickets(t.Context(), tickets.TicketFilter{})
+	if err != nil || len(listed) != 1 || listed[0].Agent != "spec-and-build" {
+		t.Fatalf("tickets after adding pipeline = (%+v, %v), want 1 with spec-and-build", listed, err)
+	}
+
+	// 3. Reload spec-and-build to declare a required input -> new issue carrying pipeline:spec-and-build is rejected.
+	writeFile(t, filepath.Join(rf.factoryDir, "presets", "spec-and-build.yaml"), `description: Spec and build requiring input.
+inputs:
+  environment:
+    description: Target environment
+steps:
+  - name: work
+    run: echo spec-and-build
+`)
+	if status, _, errMsg := rf.postReload(t, rf.token); status != http.StatusOK {
+		t.Fatalf("required-input reload failed: %d %q", status, errMsg)
+	}
+
+	t3 := t2.Add(time.Minute)
+	tracker.assignments = append(tracker.assignments, sources.Assignment{
+		Key:        "github:owner/alpha#2",
+		Issue:      "owner/alpha#2",
+		Identifier: "owner/alpha#2",
+		Title:      "Second feature",
+		URL:        "https://github.com/owner/alpha/issues/2",
+		Repo:       "owner/alpha",
+		Labels:     []string{"machinist", "pipeline:spec-and-build"},
+		Actor:      "alice",
+		GivenAt:    t3,
+		UpdatedAt:  t3,
+	})
+	if err := poller.Poll(t.Context()); err != nil {
+		t.Fatalf("poll after requiring input: %v", err)
+	}
+	listed, err = rf.server.store.ListTickets(t.Context(), tickets.TicketFilter{})
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("tickets after requiring input = (%+v, %v), want still 1", listed, err)
+	}
+	if comments := tracker.comments["owner/alpha#2"]; len(comments) != 1 || !strings.Contains(comments[0], `required inputs (environment)`) {
+		t.Fatalf("comments after requiring input = %q", comments)
 	}
 }

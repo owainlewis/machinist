@@ -174,6 +174,15 @@ func (g *GitHubIssues) Assignments(ctx context.Context, since time.Time) ([]Assi
 				if issueURL == "" {
 					issueURL = fmt.Sprintf("https://github.com/%s/issues/%d", repo, item.Number)
 				}
+				var labels []string
+				if len(item.Labels) > 0 {
+					labels = make([]string, 0, len(item.Labels))
+					for _, l := range item.Labels {
+						if l.Name != "" {
+							labels = append(labels, l.Name)
+						}
+					}
+				}
 				assignments = append(assignments, Assignment{
 					Key:        "github:" + issueRef,
 					Issue:      issueRef,
@@ -182,6 +191,7 @@ func (g *GitHubIssues) Assignments(ctx context.Context, since time.Time) ([]Assi
 					Body:       item.Body,
 					URL:        issueURL,
 					Repo:       repo,
+					Labels:     labels,
 					Actor:      actor,
 					GivenAt:    givenAt,
 					UpdatedAt:  item.UpdatedAt,
