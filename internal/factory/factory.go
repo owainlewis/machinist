@@ -138,6 +138,14 @@ type Preset struct {
 	// request merges.
 	OnMerge []TriggerSpec
 	Steps   []runner.Step
+
+	// inheritedNonEmpty records optional inputs on this preset that are
+	// inherited (directly or across a chained trigger/on_merge graph) to
+	// satisfy a downstream preset's required input, mapped to the downstream
+	// preset name that requires it. Such inputs may be omitted (using their
+	// non-empty default) but cannot be given an empty string value.
+	inheritedNonEmpty map[string]string
+	nonEmptyComputed  bool
 }
 
 // RequiredInputs returns the sorted names of inputs that have no default.
@@ -152,9 +160,16 @@ func (p Preset) RequiredInputs() []string {
 	return required
 }
 
+type emptyInheritedVar struct {
+	name   string
+	target string
+}
+
 // ResolveVars validates provided preset input vars (excluding built-in repo)
 // against p.Inputs, checks value limits, rejects unknown or missing required
-// inputs, and applies defaults. It returns nil when the preset declares no inputs.
+// inputs (as well as empty values for optional inputs inherited to satisfy a
+// downstream trigger or on_merge required input), and applies defaults. It
+// returns nil when the preset declares no inputs.
 func (p Preset) ResolveVars(provided map[string]string) (map[string]string, error) {
 	var unknown []string
 	for name := range provided {
@@ -175,6 +190,7 @@ func (p Preset) ResolveVars(provided map[string]string) (map[string]string, erro
 		return nil, nil
 	}
 	var missing []string
+	var emptyInherited []emptyInheritedVar
 	resolved := make(map[string]string, len(p.Inputs))
 	for _, name := range slices.Sorted(maps.Keys(p.Inputs)) {
 		spec := p.Inputs[name]
@@ -184,6 +200,12 @@ func (p Preset) ResolveVars(provided map[string]string) (map[string]string, erro
 				missing = append(missing, name)
 				continue
 			}
+			if value == "" {
+				if target, nonEmpty := p.inheritedNonEmpty[name]; nonEmpty {
+					emptyInherited = append(emptyInherited, emptyInheritedVar{name: name, target: target})
+					continue
+				}
+			}
 			resolved[name] = value
 			continue
 		}
@@ -191,10 +213,35 @@ func (p Preset) ResolveVars(provided map[string]string) (map[string]string, erro
 			missing = append(missing, name)
 			continue
 		}
-		resolved[name] = *spec.Default
+		def := *spec.Default
+		if def == "" {
+			if target, nonEmpty := p.inheritedNonEmpty[name]; nonEmpty {
+				emptyInherited = append(emptyInherited, emptyInheritedVar{name: name, target: target})
+				continue
+			}
+		}
+		resolved[name] = def
 	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("missing required vars: %s", strings.Join(missing, ", "))
+	}
+	if len(emptyInherited) > 0 {
+		if len(emptyInherited) == 1 {
+			e := emptyInherited[0]
+			if e.target != "" {
+				return nil, fmt.Errorf("var %q must not be empty (required by downstream preset %q)", e.name, e.target)
+			}
+			return nil, fmt.Errorf("var %q must not be empty", e.name)
+		}
+		parts := make([]string, len(emptyInherited))
+		for i, e := range emptyInherited {
+			if e.target != "" {
+				parts[i] = fmt.Sprintf("%q (required by downstream preset %q)", e.name, e.target)
+			} else {
+				parts[i] = fmt.Sprintf("%q", e.name)
+			}
+		}
+		return nil, fmt.Errorf("vars must not be empty: %s", strings.Join(parts, ", "))
 	}
 	return resolved, nil
 }
@@ -242,6 +289,9 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 	// preset model onto a step whose model was cleared by a harness switch.
 	overridden.Harness, overridden.Model = "", ""
 	overridden.OnMerge = cloneTriggerSpecs(p.OnMerge)
+	if len(p.inheritedNonEmpty) > 0 {
+		overridden.inheritedNonEmpty = maps.Clone(p.inheritedNonEmpty)
+	}
 	overridden.Steps = make([]runner.Step, len(p.Steps))
 	for index, step := range p.Steps {
 		effective := p.EffectiveStep(step)
@@ -369,8 +419,90 @@ func loadFiles(directory string) (map[string]string, error) {
 
 // Preset finds a preset by name.
 func (f *Factory) Preset(name string) (Preset, bool) {
+	if f == nil {
+		return Preset{}, false
+	}
 	preset, ok := f.Presets[name]
-	return preset, ok
+	if !ok {
+		return Preset{}, false
+	}
+	if !preset.nonEmptyComputed && len(preset.Inputs) > 0 && hasTriggers(preset) {
+		preset.inheritedNonEmpty = f.computeInheritedNonEmpty(name)
+		preset.nonEmptyComputed = true
+	}
+	return preset, true
+}
+
+func hasTriggers(p Preset) bool {
+	if len(p.OnMerge) > 0 {
+		return true
+	}
+	for _, step := range p.Steps {
+		if step.Trigger != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// computeInheritedNonEmpty computes inheritedNonEmpty for a preset on a Factory
+// constructed directly in Go rather than via Load. It reads f.Presets without
+// mutating it so concurrent Preset calls remain race-free.
+func (f *Factory) computeInheritedNonEmpty(name string) map[string]string {
+	memo := make(map[string]map[string]string)
+	visiting := make(map[string]bool)
+	var nonEmptyFor func(presetName string) map[string]string
+	nonEmptyFor = func(presetName string) map[string]string {
+		if cached, ok := memo[presetName]; ok {
+			return cached
+		}
+		if visiting[presetName] {
+			return nil
+		}
+		preset, ok := f.Presets[presetName]
+		if !ok {
+			return nil
+		}
+		visiting[presetName] = true
+		required := make(map[string]string)
+		targetLabel := preset.Name
+		if targetLabel == "" {
+			targetLabel = presetName
+		}
+		for _, req := range preset.RequiredInputs() {
+			required[req] = targetLabel
+		}
+		for _, edge := range presetTriggerEdges(preset) {
+			targetNonEmpty := nonEmptyFor(edge.target)
+			for _, req := range slices.Sorted(maps.Keys(targetNonEmpty)) {
+				if _, provided := edge.vars[req]; provided {
+					continue
+				}
+				if _, inherited := preset.Inputs[req]; !inherited {
+					continue
+				}
+				if _, exists := required[req]; !exists {
+					required[req] = targetNonEmpty[req]
+				}
+			}
+		}
+		visiting[presetName] = false
+		memo[presetName] = required
+		return required
+	}
+
+	preset := f.Presets[name]
+	required := nonEmptyFor(name)
+	var inherited map[string]string
+	for _, req := range slices.Sorted(maps.Keys(required)) {
+		if in, ok := preset.Inputs[req]; ok && !in.Required() {
+			if inherited == nil {
+				inherited = make(map[string]string)
+			}
+			inherited[req] = required[req]
+		}
+	}
+	return inherited
 }
 
 func parseDuration(field, value string) (time.Duration, error) {
@@ -1192,59 +1324,82 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 	return presets, nil
 }
 
+type triggerEdge struct {
+	label     string
+	varSource string
+	target    string
+	vars      map[string]string
+}
+
+func presetTriggerEdges(p Preset) []triggerEdge {
+	var edges []triggerEdge
+	for _, step := range p.Steps {
+		if step.Trigger == nil {
+			continue
+		}
+		edges = append(edges, triggerEdge{
+			label:     "step " + step.Name + ": trigger",
+			varSource: "trigger",
+			target:    step.Trigger.Preset,
+			vars:      step.Trigger.Vars,
+		})
+	}
+	for idx, spec := range p.OnMerge {
+		label := "on_merge"
+		if len(p.OnMerge) > 1 {
+			label = fmt.Sprintf("on_merge[%d]", idx)
+		}
+		edges = append(edges, triggerEdge{
+			label:     label,
+			varSource: "on_merge",
+			target:    spec.Preset,
+			vars:      spec.Vars,
+		})
+	}
+	return edges
+}
+
 // validateTriggers checks every trigger step and on_merge entry after extends
 // resolution: target presets exist, trigger vars match declared child inputs
 // (without repo) and satisfy value limits, every required child input is
-// provided via trigger vars or a same-named input on the parent preset, and the
-// combined trigger + on_merge graph is acyclic.
+// provided via non-empty trigger vars or a same-named non-empty input on the
+// parent preset (including across chained trigger/on_merge graphs), and the
+// combined trigger + on_merge graph is acyclic. It also records inherited
+// non-empty input constraints on each preset so ResolveVars rejects empty
+// overrides up front.
 func validateTriggers(presets map[string]Preset, names []string) error {
-	validateTarget := func(parent Preset, label, varSource, targetName string, vars map[string]string) error {
-		target, ok := presets[targetName]
-		if !ok {
-			return fmt.Errorf("%s: %s references unknown preset %q", parent.Name, label, targetName)
-		}
-		for _, varName := range slices.Sorted(maps.Keys(vars)) {
-			if varName == ReservedInputRepo {
-				return fmt.Errorf("%s: %s var %q is reserved", parent.Name, label, varName)
-			}
-			if _, declared := target.Inputs[varName]; !declared {
-				return fmt.Errorf("%s: %s var %q is not an input of preset %q", parent.Name, label, varName, target.Name)
-			}
-			if err := ValidateInputValue(varName, vars[varName]); err != nil {
-				return fmt.Errorf("%s: %s %w", parent.Name, label, err)
-			}
-		}
-		for _, req := range target.RequiredInputs() {
-			if val, provided := vars[req]; provided {
-				if val == "" {
-					return fmt.Errorf("%s: %s preset %q requires non-empty input %q", parent.Name, label, target.Name, req)
-				}
-				continue
-			}
-			if _, inherited := parent.Inputs[req]; !inherited {
-				return fmt.Errorf("%s: %s preset %q requires input %q, which is not provided in %s.vars or declared on preset %q", parent.Name, label, target.Name, req, varSource, parent.Name)
-			}
-		}
-		return nil
-	}
-
 	for _, name := range names {
 		preset := presets[name]
-		for _, step := range preset.Steps {
-			if step.Trigger == nil {
-				continue
+		for _, edge := range presetTriggerEdges(preset) {
+			target, ok := presets[edge.target]
+			if !ok {
+				return fmt.Errorf("%s: %s references unknown preset %q", preset.Name, edge.label, edge.target)
 			}
-			if err := validateTarget(preset, "step "+step.Name+": trigger", "trigger", step.Trigger.Preset, step.Trigger.Vars); err != nil {
-				return err
+			for _, varName := range slices.Sorted(maps.Keys(edge.vars)) {
+				if varName == ReservedInputRepo {
+					return fmt.Errorf("%s: %s var %q is reserved", preset.Name, edge.label, varName)
+				}
+				if _, declared := target.Inputs[varName]; !declared {
+					return fmt.Errorf("%s: %s var %q is not an input of preset %q", preset.Name, edge.label, varName, target.Name)
+				}
+				if err := ValidateInputValue(varName, edge.vars[varName]); err != nil {
+					return fmt.Errorf("%s: %s %w", preset.Name, edge.label, err)
+				}
 			}
-		}
-		for idx, spec := range preset.OnMerge {
-			label := "on_merge"
-			if len(preset.OnMerge) > 1 {
-				label = fmt.Sprintf("on_merge[%d]", idx)
-			}
-			if err := validateTarget(preset, label, "on_merge", spec.Preset, spec.Vars); err != nil {
-				return err
+			for _, req := range target.RequiredInputs() {
+				if val, provided := edge.vars[req]; provided {
+					if val == "" {
+						return fmt.Errorf("%s: %s preset %q requires non-empty input %q", preset.Name, edge.label, target.Name, req)
+					}
+					continue
+				}
+				parentIn, inherited := preset.Inputs[req]
+				if !inherited {
+					return fmt.Errorf("%s: %s preset %q requires input %q, which is not provided in %s.vars or declared on preset %q", preset.Name, edge.label, target.Name, req, edge.varSource, preset.Name)
+				}
+				if parentIn.Default != nil && *parentIn.Default == "" {
+					return fmt.Errorf("%s: %s preset %q requires non-empty input %q, but preset %q declares input %q with an empty default", preset.Name, edge.label, target.Name, req, preset.Name, req)
+				}
 			}
 		}
 	}
@@ -1255,37 +1410,25 @@ func validateTriggers(presets map[string]Preset, names []string) error {
 		visited   = 2
 	)
 	state := make(map[string]int, len(presets))
+	postOrder := make([]string, 0, len(names))
 	var visit func(name string, path []string) error
 	visit = func(name string, path []string) error {
 		state[name] = visiting
 		nextPath := append(path, name)
-		checkTarget := func(target string) error {
-			switch state[target] {
+		for _, edge := range presetTriggerEdges(presets[name]) {
+			switch state[edge.target] {
 			case visiting:
-				idx := slices.Index(nextPath, target)
-				cycle := strings.Join(append(append([]string(nil), nextPath[idx:]...), target), " -> ")
+				idx := slices.Index(nextPath, edge.target)
+				cycle := strings.Join(append(append([]string(nil), nextPath[idx:]...), edge.target), " -> ")
 				return fmt.Errorf("trigger cycle: %s", cycle)
 			case unvisited:
-				if err := visit(target, nextPath); err != nil {
+				if err := visit(edge.target, nextPath); err != nil {
 					return err
 				}
 			}
-			return nil
-		}
-		for _, step := range presets[name].Steps {
-			if step.Trigger == nil {
-				continue
-			}
-			if err := checkTarget(step.Trigger.Preset); err != nil {
-				return err
-			}
-		}
-		for _, spec := range presets[name].OnMerge {
-			if err := checkTarget(spec.Preset); err != nil {
-				return err
-			}
 		}
 		state[name] = visited
+		postOrder = append(postOrder, name)
 		return nil
 	}
 	for _, name := range names {
@@ -1295,20 +1438,77 @@ func validateTriggers(presets map[string]Preset, names []string) error {
 			}
 		}
 	}
+
+	// Propagate non-empty input constraints bottom-up along the acyclic trigger
+	// graph so chained inheritance (A -> B -> C) rejects empty defaults or empty
+	// vars overrides and marks optional parent inputs that cannot accept "".
+	nonEmpty := make(map[string]map[string]string, len(presets))
+	for _, name := range postOrder {
+		preset := presets[name]
+		required := make(map[string]string)
+		for _, req := range preset.RequiredInputs() {
+			required[req] = preset.Name
+		}
+		var inheritedNonEmpty map[string]string
+		for _, edge := range presetTriggerEdges(preset) {
+			target := presets[edge.target]
+			targetNonEmpty := nonEmpty[edge.target]
+			for _, req := range slices.Sorted(maps.Keys(targetNonEmpty)) {
+				downstream := targetNonEmpty[req]
+				if val, provided := edge.vars[req]; provided {
+					if val == "" {
+						if downstream == target.Name {
+							return fmt.Errorf("%s: %s preset %q requires non-empty input %q", preset.Name, edge.label, target.Name, req)
+						}
+						return fmt.Errorf("%s: %s preset %q requires non-empty input %q (inherited by downstream preset %q)", preset.Name, edge.label, target.Name, req, downstream)
+					}
+					continue
+				}
+				parentIn, inherited := preset.Inputs[req]
+				if !inherited {
+					continue
+				}
+				if parentIn.Default != nil && *parentIn.Default == "" {
+					if downstream == target.Name {
+						return fmt.Errorf("%s: %s preset %q requires non-empty input %q, but preset %q declares input %q with an empty default", preset.Name, edge.label, target.Name, req, preset.Name, req)
+					}
+					return fmt.Errorf("%s: %s preset %q requires non-empty input %q (inherited by downstream preset %q), but preset %q declares input %q with an empty default", preset.Name, edge.label, target.Name, req, downstream, preset.Name, req)
+				}
+				if _, exists := required[req]; !exists {
+					required[req] = downstream
+				}
+				if !parentIn.Required() {
+					if inheritedNonEmpty == nil {
+						inheritedNonEmpty = make(map[string]string)
+					}
+					if _, exists := inheritedNonEmpty[req]; !exists {
+						inheritedNonEmpty[req] = downstream
+					}
+				}
+			}
+		}
+		nonEmpty[name] = required
+		preset.inheritedNonEmpty = inheritedNonEmpty
+		preset.nonEmptyComputed = true
+		presets[name] = preset
+	}
 	return nil
 }
 
 // Validate checks what depends on the control plane's own configuration.
 func (f *Factory) Validate(defaultPreset string, repositories []string) error {
-	def, ok := f.Presets[defaultPreset]
+	def, ok := f.Preset(defaultPreset)
 	if !ok {
 		return fmt.Errorf("default_preset %q is not in the factory", defaultPreset)
 	}
 	if required := def.RequiredInputs(); len(required) > 0 {
 		return fmt.Errorf("default_preset %q declares required inputs (%s) and cannot be used as default_preset", defaultPreset, strings.Join(required, ", "))
 	}
+	if _, err := def.ResolveVars(nil); err != nil {
+		return fmt.Errorf("default_preset %q: %w", defaultPreset, err)
+	}
 	for _, automation := range f.Automations {
-		preset, ok := f.Presets[automation.Preset]
+		preset, ok := f.Preset(automation.Preset)
 		if !ok {
 			return fmt.Errorf("automation %s: preset %q is not in the factory", automation.Name, automation.Preset)
 		}
