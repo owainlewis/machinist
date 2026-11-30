@@ -176,7 +176,7 @@ steps:
 				files: baseFiles(map[string]string{
 					"presets/default.yaml": "description: Bad.\nsteps:\n  - name: a\n    trigger: does-not-exist\n",
 				}),
-				want: `trigger references unknown preset "does-not-exist"`,
+				want: `trigger references unknown pipeline "does-not-exist"`,
 			},
 			{
 				name: "missing required child input",
@@ -197,7 +197,7 @@ steps:
 				files: baseFiles(map[string]string{
 					"presets/default.yaml": "description: Bad.\nsteps:\n  - name: a\n    trigger:\n      preset: target\n      vars:\n        environment: prod\n        bogus: val\n",
 				}),
-				want: `trigger var "bogus" is not an input of preset "target"`,
+				want: `trigger var "bogus" is not an input of pipeline "target"`,
 			},
 			{
 				name: "reserved repo in trigger vars",
@@ -457,7 +457,7 @@ steps:
 				files: baseFiles(map[string]string{
 					"presets/default.yaml": "description: Bad.\non_merge:\n  vars:\n    environment: prod\nsteps:\n  - name: a\n    run: true\n",
 				}),
-				want: "on_merge preset is required",
+				want: "on_merge pipeline is required",
 			},
 			{
 				name: "unknown key inside on_merge mapping",
@@ -471,7 +471,7 @@ steps:
 				files: baseFiles(map[string]string{
 					"presets/default.yaml": "description: Bad.\non_merge:\n  preset: does-not-exist\nsteps:\n  - name: a\n    run: true\n",
 				}),
-				want: `on_merge references unknown preset "does-not-exist"`,
+				want: `on_merge references unknown pipeline "does-not-exist"`,
 			},
 			{
 				name: "missing required input",
@@ -492,7 +492,7 @@ steps:
 				files: baseFiles(map[string]string{
 					"presets/default.yaml": "description: Bad.\non_merge:\n  preset: target\n  vars:\n    environment: prod\n    bogus: val\nsteps:\n  - name: a\n    run: true\n",
 				}),
-				want: `on_merge var "bogus" is not an input of preset "target"`,
+				want: `on_merge var "bogus" is not an input of pipeline "target"`,
 			},
 			{
 				name: "reserved repo in on_merge vars",
@@ -545,7 +545,7 @@ steps:
 				files: baseFiles(map[string]string{
 					"presets/default.yaml": "description: Bad.\ninputs:\n  environment:\n    default: \"\"\non_merge:\n  - preset: target\n    vars:\n      environment: staging\n  - preset: target\nsteps:\n  - name: work\n    run: true\n",
 				}),
-				want: `on_merge[1] preset "target" requires non-empty input "environment"`,
+				want: `on_merge[1] pipeline "target" requires non-empty input "environment"`,
 			},
 			{
 				name: "empty parent default inherited by on_merge via extends",

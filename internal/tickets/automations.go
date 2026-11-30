@@ -16,6 +16,7 @@ import (
 type Automation struct {
 	Name      string            `json:"name"`
 	Repo      string            `json:"repo"`
+	Pipeline  string            `json:"pipeline"`
 	Preset    string            `json:"preset"`
 	Prompt    string            `json:"prompt"`
 	Schedule  string            `json:"schedule,omitempty"`
@@ -40,6 +41,7 @@ func scanAutomation(row scanner) (Automation, error) {
 		}
 		return Automation{}, err
 	}
+	a.Pipeline = a.Preset
 	a.RunsOn = splitLabels(runsOn)
 	var err error
 	if a.Vars, err = decodeVars(rawVars); err != nil {
@@ -80,6 +82,10 @@ func (s *Store) Automation(ctx context.Context, name string) (Automation, error)
 // CreateAutomation saves a new UI-managed automation. It returns
 // ErrAutomationExists when an automation with the same name already exists.
 func (s *Store) CreateAutomation(ctx context.Context, a Automation) (Automation, error) {
+	pipeline := a.Pipeline
+	if pipeline == "" {
+		pipeline = a.Preset
+	}
 	runsOn, err := config.NormalizeLabels(a.RunsOn)
 	if err != nil {
 		return Automation{}, fmt.Errorf("runs_on: %w", err)
@@ -91,7 +97,7 @@ func (s *Store) CreateAutomation(ctx context.Context, a Automation) (Automation,
 	now := stamp(s.now())
 	_, err = s.q().ExecContext(ctx,
 		`INSERT INTO automations(name,repo,preset,prompt,schedule,timezone,harness,model,runs_on,vars,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		a.Name, a.Repo, a.Preset, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, a.CreatedBy, now, now)
+		a.Name, a.Repo, pipeline, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, a.CreatedBy, now, now)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return Automation{}, ErrAutomationExists
@@ -103,6 +109,10 @@ func (s *Store) CreateAutomation(ctx context.Context, a Automation) (Automation,
 
 // UpdateAutomation updates an existing UI-managed automation by name.
 func (s *Store) UpdateAutomation(ctx context.Context, a Automation) (Automation, error) {
+	pipeline := a.Pipeline
+	if pipeline == "" {
+		pipeline = a.Preset
+	}
 	runsOn, err := config.NormalizeLabels(a.RunsOn)
 	if err != nil {
 		return Automation{}, fmt.Errorf("runs_on: %w", err)
@@ -114,7 +124,7 @@ func (s *Store) UpdateAutomation(ctx context.Context, a Automation) (Automation,
 	now := stamp(s.now())
 	result, err := s.q().ExecContext(ctx,
 		`UPDATE automations SET repo=?,preset=?,prompt=?,schedule=?,timezone=?,harness=?,model=?,runs_on=?,vars=?,updated_at=? WHERE name=?`,
-		a.Repo, a.Preset, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, now, a.Name)
+		a.Repo, pipeline, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, now, a.Name)
 	if err != nil {
 		return Automation{}, err
 	}

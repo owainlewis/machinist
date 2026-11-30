@@ -346,13 +346,13 @@ func TestGitHubIssuesRejectsPresetWithRequiredInputs(t *testing.T) {
 	explicitCfg := base
 	explicitCfg.GitHubIssues.Preset = "deploy"
 	if _, err := githubIssuesPoller(explicitCfg, loaded, nil, intake, intake.Store, io.Discard); err == nil ||
-		!strings.Contains(err.Error(), "github_issues.preset") ||
+		!strings.Contains(err.Error(), "github_issues.pipeline") ||
 		!strings.Contains(err.Error(), `"deploy"`) ||
 		!strings.Contains(err.Error(), "required inputs (environment)") {
 		t.Fatalf("githubIssuesPoller explicit required input err = %v", err)
 	}
 	if srv, err := New(explicitCfg, intake.Store, loaded, "v1", io.Discard); err == nil ||
-		!strings.Contains(err.Error(), "github_issues.preset") ||
+		!strings.Contains(err.Error(), "github_issues.pipeline") ||
 		!strings.Contains(err.Error(), `"deploy"`) ||
 		!strings.Contains(err.Error(), "required inputs (environment)") {
 		t.Fatalf("New explicit required input: srv=%v err=%v", srv != nil, err)
@@ -362,7 +362,7 @@ func TestGitHubIssuesRejectsPresetWithRequiredInputs(t *testing.T) {
 	multiCfg := base
 	multiCfg.GitHubIssues.Preset = "multi"
 	if _, err := New(multiCfg, intake.Store, loaded, "v1", io.Discard); err == nil ||
-		!strings.Contains(err.Error(), "github_issues.preset") ||
+		!strings.Contains(err.Error(), "github_issues.pipeline") ||
 		!strings.Contains(err.Error(), `"multi"`) ||
 		!strings.Contains(err.Error(), "required inputs (environment, target)") {
 		t.Fatalf("New multiple required inputs err = %v", err)
@@ -372,7 +372,7 @@ func TestGitHubIssuesRejectsPresetWithRequiredInputs(t *testing.T) {
 	fallbackCfg := base
 	fallbackCfg.Server.DefaultPreset = "deploy"
 	if _, err := githubIssuesPoller(fallbackCfg, loaded, nil, intake, intake.Store, io.Discard); err == nil ||
-		!strings.Contains(err.Error(), "github_issues.preset") ||
+		!strings.Contains(err.Error(), "github_issues.pipeline") ||
 		!strings.Contains(err.Error(), `"deploy"`) ||
 		!strings.Contains(err.Error(), "required inputs (environment)") {
 		t.Fatalf("githubIssuesPoller fallback required input err = %v", err)
@@ -454,7 +454,7 @@ github_issues:
 `)
 	status, _, errMsg = rf.postReload(t, rf.token)
 	if status != http.StatusBadRequest ||
-		!strings.Contains(errMsg, "github_issues.preset") ||
+		!strings.Contains(errMsg, "github_issues.pipeline") ||
 		!strings.Contains(errMsg, `"deploy"`) ||
 		!strings.Contains(errMsg, "required inputs (environment)") {
 		t.Fatalf("reload pointing to required-input preset = %d %q", status, errMsg)
@@ -494,7 +494,7 @@ steps:
 `)
 	status, _, errMsg = rf.postReload(t, rf.token)
 	if status != http.StatusBadRequest ||
-		!strings.Contains(errMsg, "github_issues.preset") ||
+		!strings.Contains(errMsg, "github_issues.pipeline") ||
 		!strings.Contains(errMsg, `"optional"`) ||
 		!strings.Contains(errMsg, "required inputs (target)") {
 		t.Fatalf("reload adding required input to active preset = %d %q", status, errMsg)

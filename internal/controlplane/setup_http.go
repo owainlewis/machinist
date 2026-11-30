@@ -290,7 +290,7 @@ func (s *Server) harnessCheck(loaded *factory.Factory, runners []tickets.Runner)
 	if len(online) == 0 || loaded == nil {
 		return SetupCheck{}, false
 	}
-	check := SetupCheck{Name: "Agents", OK: true, Detail: "Every preset can run on an online runner."}
+	check := SetupCheck{Name: "Agents", OK: true, Detail: "Every pipeline can run on an online runner."}
 	names := make([]string, 0, len(loaded.Presets))
 	for name := range loaded.Presets {
 		names = append(names, name)
@@ -321,14 +321,14 @@ func (s *Server) harnessCheck(loaded *factory.Factory, runners []tickets.Runner)
 	}
 	if len(stuck) > 0 {
 		check.OK = false
-		check.Detail = "No online runner can run these presets, so their jobs wait: " + strings.Join(stuck, "; ") + "."
+		check.Detail = "No online runner can run these pipelines, so their jobs wait: " + strings.Join(stuck, "; ") + "."
 		switch {
 		case missingHarness && missingLabel:
-			check.Fix = "Install the missing harness or add the missing labels in runner.yaml and restart the runner, or update the presets' agents and runs_on."
+			check.Fix = "Install the missing harness or add the missing labels in runner.yaml and restart the runner, or update the pipelines' agents and runs_on."
 		case missingLabel:
-			check.Fix = "Add the missing labels in runner.yaml and restart the runner, or update the presets' runs_on."
+			check.Fix = "Add the missing labels in runner.yaml and restart the runner, or update the pipelines' runs_on."
 		default:
-			check.Fix = "Install the missing harness on a runner and restart it, or change the presets' agents."
+			check.Fix = "Install the missing harness on a runner and restart it, or change the pipelines' agents."
 		}
 		check.Link = docs + "runners.md"
 	}

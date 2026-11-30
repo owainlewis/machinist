@@ -258,7 +258,7 @@ func (s *Schedule) create(ctx context.Context, automation factory.Automation, by
 		if presets != nil {
 			loadedPreset, ok := presets(preset)
 			if !ok {
-				return tickets.Ticket{}, false, invalid("preset %q does not exist", preset)
+				return tickets.Ticket{}, false, invalid("pipeline %q does not exist", preset)
 			}
 			resolvedVars, err := loadedPreset.ResolveVars(vars)
 			if err != nil {
@@ -310,6 +310,8 @@ type AutomationStatus struct {
 	Name       string            `json:"name"`
 	Repo       string            `json:"repo"`
 	Agent      string            `json:"agent"`
+	Pipeline   string            `json:"pipeline"`
+	Preset     string            `json:"preset"`
 	Harness    string            `json:"harness,omitempty"`
 	Model      string            `json:"model,omitempty"`
 	RunsOn     []string          `json:"runs_on,omitempty"`
@@ -335,6 +337,8 @@ func (s *Schedule) Status(ctx context.Context) ([]AutomationStatus, error) {
 			Name:     automation.Name,
 			Repo:     automation.Repo,
 			Agent:    automation.Preset,
+			Pipeline: automation.Preset,
+			Preset:   automation.Preset,
 			Harness:  automation.Harness,
 			Model:    automation.Model,
 			RunsOn:   slices.Clone(automation.RunsOn),
