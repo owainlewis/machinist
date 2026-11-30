@@ -41,7 +41,7 @@ github_issues:
   allowed_users:
     - your-github-login
   # repositories: [owner/app]     # optional subset of github.repositories
-  # preset: default               # optional; defaults to server.default_preset
+  # pipeline: default             # optional; defaults to server.default_pipeline
   # in_progress_label: in-progress
   # poll_seconds: 60
   # max_jobs_per_hour: 10
@@ -52,7 +52,7 @@ github_issues:
 | `label` | Trigger label on open issues that starts a job. Matched case-insensitively. Defaults to `machinist` |
 | `allowed_users` | Required non-empty list of GitHub logins (matched case-insensitively) allowed to trigger jobs by applying `label` and to restart jobs with follow-up comments |
 | `repositories` | Optional subset of `github.repositories` to watch. Defaults to every repository in `github.repositories` |
-| `preset` | Preset for GitHub Issues jobs. Defaults to `server.default_preset`. Cannot declare required [preset inputs](factory.md#preset-inputs) (inputs with no `default:`) |
+| `pipeline` | Pipeline for GitHub Issues jobs (legacy alias: `preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`) |
 | `in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns without a pull request, fails, or finishes. Must differ from `label` |
 | `poll_seconds` | Seconds between polls. Minimum `10`, defaults to `60` |
 | `max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start in any rolling hour. Defaults to `10` |
@@ -61,7 +61,7 @@ Startup (and `machinist reload`) rejects the configuration if `github_issues` is
 an empty `allowed_users`, if no `github.app` or `GH_TOKEN` is available, if `in_progress_label`
 matches `label`, if `poll_seconds` is under `10`, if `max_jobs_per_hour` is not positive, if
 `github.repositories` is empty, if `github_issues.repositories` names a repository outside
-`github.repositories`, if `preset` does not exist in the factory, or if `preset` declares
+`github.repositories`, if `pipeline` does not exist in the factory, or if `pipeline` declares
 required inputs with no `default:`.
 
 ### 3. Apply and check that it works
@@ -134,7 +134,7 @@ Each status update happens once per job. If a write to GitHub fails, the next po
 ## Live reload
 
 Enabling, disabling, or updating `github_issues` in `config.yaml` (`label`,
-`in_progress_label`, `allowed_users`, `repositories`, `preset`, `poll_seconds`,
+`in_progress_label`, `allowed_users`, `repositories`, `pipeline`, `poll_seconds`,
 `max_jobs_per_hour`) takes effect immediately with `machinist reload` without restarting the
 control plane or interrupting running jobs. If the reloaded configuration is invalid, Machinist
 rejects the reload and keeps the previous poller running. Changing environment variables such

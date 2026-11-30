@@ -2,7 +2,7 @@
 
 The factory is a directory of plain files on the control plane, normally `factory/` beside
 `config.yaml`, in the same git repository. It is read at startup and reloaded on demand with
-`machinist reload` — a restart is no longer needed after changing presets, agents, prompts,
+`machinist reload` — a restart is no longer needed after changing pipelines, agents, prompts,
 scripts, automations, or reloadable `config.yaml` settings. An invalid factory stops startup,
 or during `machinist reload` leaves the running control plane unchanged and reports the
 problem. Runs already queued or running keep the job they started with.
@@ -15,7 +15,7 @@ them.
 
 ```text
 factory/
-  presets/<name>.yaml       a list of steps
+  pipelines/<name>.yaml     a list of steps
   agents/<name>.md          an agent: its harness, its model and its prompt
   prompts/<name>.md         text every agent shares, such as rules.md
   scripts/<name>            shell scripts that steps run
@@ -23,8 +23,13 @@ factory/
   manifest.yaml             hashes of the shipped files as last installed
 ```
 
-Keep what an agent is told in `agents/`, shell in `scripts/`, and presets to a short list
+Keep what an agent is told in `agents/`, shell in `scripts/`, and pipelines to a short list
 of steps that call them.
+
+> [!NOTE]
+> For backwards compatibility, Machinist still accepts legacy `factory/presets/<name>.yaml`
+> alongside `factory/pipelines/<name>.yaml` (duplicate names across both directories are rejected)
+> as well as `preset:` aliases in `trigger:`, `on_merge:`, and automation front matter.
 
 ## Upgrading shipped factory files
 
@@ -41,14 +46,14 @@ Run `machinist factory upgrade` from the configuration directory to apply them:
 
 Commit the updated files and `factory/manifest.yaml`, then run `machinist reload` (no restart needed).
 
-## Presets
+## Pipelines
 
-A preset is a list of shell steps. A job names one preset, and every job of that preset runs
-the same steps in the same order. `default_preset` in `config.yaml` picks the preset for
-jobs that do not name one.
+A pipeline is a list of shell steps. A job names one pipeline, and every job of that pipeline runs
+the same steps in the same order. `default_pipeline` in `config.yaml` (or its legacy alias
+`default_preset`) picks the pipeline for jobs that do not name one.
 
 ```yaml
-# presets/default.yaml
+# pipelines/default.yaml
 description: Clone the repository, run Claude Code on the prompt and open one pull request.
 timeout: 60m          # all steps together; optional
 runs_on: [macos]      # optional; require runner labels (omit to match any runner)
@@ -66,12 +71,12 @@ steps:
     run: go test ./...
 ```
 
-`description` is required: one sentence on what a job on this preset does. The New job form
-shows it, with the steps, under the preset picker.
+`description` is required: one sentence on what a job on this pipeline does. The New job form
+shows it, with the steps, under the pipeline picker.
 
 A step has one of `run`, `agent`, `gate`, or `trigger`. `run` is shell; use `run: |` for more
 than one line. `agent` names a file in `agents/`, and the step runs `machinist agent <name>`.
-`gate` pauses the job for human approval, and `trigger` starts a downstream preset as a linked
+`gate` pauses the job for human approval, and `trigger` starts a downstream pipeline as a linked
 child job.
 
 Each command step runs with `sh -e` in one workspace on one runner. The workspace starts empty,
@@ -90,29 +95,29 @@ A step that hits either timeout gets SIGTERM and five seconds to exit cleanly be
 killed. Usage a harness reported before then is kept; one that reports cost only when it
 finishes, such as Claude Code, shows none.
 
-### Extending presets and overriding harness or model
+### Extending pipelines and overriding harness or model
 
 To run the same steps on another harness or model without copying agent prompts or
-scripts, set `extends`, `harness` and `model` in a preset:
+scripts, set `extends`, `harness` and `model` in a pipeline:
 
 ```yaml
-# presets/neon.yaml
+# pipelines/neon.yaml
 description: Default steps on Antigravity (Gemini 4 Neon).
 extends: default
 harness: agy
 model: gemini-4-neon-high
 ```
 
-`extends` inherits the base preset's steps, `timeout`, `harness`, `model`, `runs_on`, `inputs`,
-`on_merge` and (when omitted) `description`. Set `runs_on:` on the child preset to replace the
+`extends` inherits the base pipeline's steps, `timeout`, `harness`, `model`, `runs_on`, `inputs`,
+`on_merge` and (when omitted) `description`. Set `runs_on:` on the child pipeline to replace the
 inherited host labels (or `runs_on: []` to clear them and match any runner). Set `on_merge:` on
-the child preset to replace the inherited merge triggers (or `on_merge: []` to clear them).
-Child `inputs:` merge with inherited inputs (see [Preset inputs](#preset-inputs)). You can chain
-`extends` across presets, override individual steps by name, and insert new steps with `before:`
+the child pipeline to replace the inherited merge triggers (or `on_merge: []` to clear them).
+Child `inputs:` merge with inherited inputs (see [Pipeline inputs](#pipeline-inputs)). You can chain
+`extends` across pipelines, override individual steps by name, and insert new steps with `before:`
 or `after:` — for example, to run a cross-model review without duplicating `review.sh`:
 
 ```yaml
-# presets/neon-opus-review.yaml
+# pipelines/neon-opus-review.yaml
 description: Default steps on Antigravity with Claude Opus review.
 extends: neon
 
@@ -122,11 +127,11 @@ steps:
     model: opus
 ```
 
-To insert new steps at a specific point in an inherited preset, add `before: <step>` or
+To insert new steps at a specific point in an inherited pipeline, add `before: <step>` or
 `after: <step>` to each new step:
 
 ```yaml
-# presets/feature.yaml
+# pipelines/feature.yaml
 description: Write a spec, wait for approval, then run the default steps.
 extends: default
 
@@ -144,40 +149,40 @@ steps:
 
 Step placement rules in `extends`:
 
-- `before:` and `after:` are mutually exclusive and only allowed on presets that use `extends`.
+- `before:` and `after:` are mutually exclusive and only allowed on pipelines that use `extends`.
 - They can only be used on **new** steps (not when overriding an existing step by name) and must
-  name a step that exists in the base preset.
+  name a step that exists in the base pipeline.
 - Multiple new steps targeting the same anchor are inserted in declaration order, so `spec` and
   `approve-spec` above land in order directly before `implement` (and consecutive `after: checkout`
   steps land in order directly after `checkout`).
 
-Override precedence is **step > preset > `agents/<name>.md` front matter**:
+Override precedence is **step > pipeline > `agents/<name>.md` front matter**:
 
-- Preset-level `harness` and `model` apply to every agent invoked inside the preset, whether
+- Pipeline-level `harness` and `model` apply to every agent invoked inside the pipeline, whether
   the step uses `agent: <name>` or a shell script such as `review.sh`, `revise.sh` or
   `publish.sh`.
-- Step-level `harness` and `model` override the preset for that step alone. The runner passes
+- Step-level `harness` and `model` override the pipeline for that step alone. The runner passes
   the effective values to the step as `MACHINIST_HARNESS` and `MACHINIST_MODEL`, which
   `machinist agent` reads.
 - Switching `harness` without setting `model` drops any model inherited from the previous
   harness (and any custom `command:` in the agent file), so a model name from one harness is
   never passed to another.
-- When extending a preset, a step in `steps:` whose `name` matches a base step updates that
+- When extending a pipeline, a step in `steps:` whose `name` matches a base step updates that
   step in place: command steps keep their `run`/`agent` and timeouts unless replaced; gate
   overrides merge `message`, `timeout` and `details` onto an inherited gate; trigger overrides
-  merge `vars` when keeping the same target preset or replace them when changing `preset`. A
+  merge `vars` when keeping the same target pipeline or replace them when changing `pipeline`. A
   new step name must include `run`, `agent`, `gate`, or `trigger`, and is inserted at its
   `before:`/`after:` anchor or appended at the end.
 
 The web app, runner routing and Dashboard model metrics all resolve and report the effective
 `harness` and `model` for every step.
 
-### Preset inputs
+### Pipeline inputs
 
-A preset can declare named string parameters beyond `repo` under `inputs:`:
+A pipeline can declare named string parameters beyond `repo` under `inputs:`:
 
 ```yaml
-# presets/deploy.yaml
+# pipelines/deploy.yaml
 description: Deploy the merged main branch to staging, then to production after approval.
 runs_on: [deploy]
 inputs:
@@ -188,7 +193,7 @@ inputs:
     description: Release tag to stamp
 ```
 
-Rules for preset inputs:
+Rules for pipeline inputs:
 
 - **Naming:** Input names must match `^[a-z][a-z0-9_]*$` (lowercase letters, digits and
   underscores, starting with a letter). `repo` is reserved and cannot be declared in `inputs:`.
@@ -201,24 +206,24 @@ Rules for preset inputs:
 - **Environment variables:** Each declared input is injected into every step as
   `MACHINIST_INPUT_<UPPER(NAME)>` (for example `environment` becomes `MACHINIST_INPUT_ENVIRONMENT`),
   keeping a separate prefix from built-in `MACHINIST_*` variables.
-- **Inheritance:** A preset using `extends:` inherits its base preset's `inputs:` and can add new
+- **Inheritance:** A pipeline using `extends:` inherits its base pipeline's `inputs:` and can add new
   inputs or override the `description` or `default` of an inherited input.
-- **Non-interactive entrypoints:** Presets configured as `server.default_preset`,
-  `linear.preset`, or `github_issues.preset` cannot declare required inputs (inputs without a
-  `default:`), because issue trackers ([GitHub Issues](github-issues.md) and
-  [Linear](linear.md)) cannot supply custom `vars`.
+- **Non-interactive entrypoints:** Pipelines configured as `server.default_pipeline`,
+  `linear.pipeline`, or `github_issues.pipeline` (or their legacy `preset` aliases) cannot declare
+  required inputs (inputs without a `default:`), because issue trackers
+  ([GitHub Issues](github-issues.md) and [Linear](linear.md)) cannot supply custom `vars`.
 - **Where inputs are supplied:**
-  - **Web app:** The **New job** form renders one field per declared input on the selected preset
+  - **Web app:** The **New job** form renders one field per declared input on the selected pipeline
     (pre-filled with defaults and marking required fields). Non-empty inputs are displayed on the
     job page.
-  - **Run API & MCP:** Pass preset inputs in `vars` on `POST /machinist/run` (alongside `repo`) or
+  - **Run API & MCP:** Pass pipeline inputs in `vars` on `POST /machinist/run` (alongside `repo`) or
     on the MCP `run_job` tool (where `repo` stays a top-level argument).
   - **Automations:** File automations (`factory/automations/*.md`) accept an optional `vars:` YAML
     map in front matter (validated at load/reload time). UI/database automations store `vars` on the
     automation and accept per-run `vars` overrides when triggered via the UI or
     `POST /api/v1/automations/<name>/run`.
   - **Triggers:** `trigger:` steps and `on_merge:` pass matching parent inputs and explicit `vars:`
-    to child presets.
+    to child pipelines.
 
 ### Approval gates
 
@@ -257,9 +262,9 @@ Gate fields and syntax rules:
 
 Load-time placement rules (checked after `extends` expansion):
 
-- A gate cannot be the **first** step of a preset.
-- A gate cannot be the **last** step of a preset.
-- If the preset has a `checkout` step, every gate must appear **after** `checkout`.
+- A gate cannot be the **first** step of a pipeline.
+- A gate cannot be the **last** step of a pipeline.
+- If the pipeline has a `checkout` step, every gate must appear **after** `checkout`.
 
 How pause and resume work:
 
@@ -279,7 +284,7 @@ How pause and resume work:
 3. **Approve:** Approving (via the web UI, `POST /machinist/jobs/{id}/approve`, or MCP
    `approve_job`) requires `run` scope (`admin`/`member` users or `full`/`run` tokens). The control
    plane moves the job back to `working` and queues a resumed run starting at the step after the
-   gate. Any online runner matching the preset's `runs_on` and harnesses runs `checkout`, restores
+   gate. Any online runner matching the pipeline's `runs_on` and harnesses runs `checkout`, restores
    the checkpoint against the exact pinned commit SHA so upstream pushes to `main` never swap the
    approved code, and continues from the next step. A job's overall timeout counts **running time
    only** — time spent waiting does not consume the timeout budget.
@@ -292,7 +297,7 @@ How pause and resume work:
 
 ### Triggers and `on_merge`
 
-A preset can start downstream presets as independent, linked child jobs — either mid-preset with a
+A pipeline can start downstream pipelines as independent, linked child jobs — either mid-pipeline with a
 `trigger:` step, or automatically when its pull request merges with top-level `on_merge:`.
 
 Step trigger (short and mapping forms):
@@ -303,26 +308,26 @@ Step trigger (short and mapping forms):
 
 - name: start-deploy
   trigger:
-    preset: deploy
+    pipeline: deploy
     vars:
       environment: staging
 ```
 
-Top-level `on_merge` (accepts a single mapping or a list of mappings):
+Top-level `on_merge` (accepts a single mapping or a list of mappings; legacy `preset:` is also accepted as an alias for `pipeline:`):
 
 ```yaml
 on_merge:
-  preset: deploy
+  pipeline: deploy
   vars:
     environment: staging
 ```
 
 ```yaml
 on_merge:
-  - preset: deploy
+  - pipeline: deploy
     vars:
       environment: staging
-  - preset: notify-release
+  - pipeline: notify-release
 ```
 
 How triggers work:
@@ -332,7 +337,7 @@ How triggers work:
 - **What the child job receives:** Each triggered child job inherits the parent's `repo` and
   initial `prompt`, records `source: trigger` and `parent_id` (plus `source_url` linking to the
   parent job when `server.public_url` is set), and receives any parent `vars` whose names are
-  declared in the child preset's `inputs:`, overlaid with the trigger's explicit `vars:`. Steps in
+  declared in the child pipeline's `inputs:`, overlaid with the trigger's explicit `vars:`. Steps in
   the child job receive:
   - `MACHINIST_PARENT_JOB_ID`: the parent job's ID.
   - `MACHINIST_MERGE_SHA` (for `on_merge` triggers): the merge commit SHA landed on the base
@@ -343,36 +348,36 @@ How triggers work:
   a parent does not cancel already-started children.
 - **Sandbox-safe execution:** `trigger` steps do not call back to the control plane mid-run, so
   they work identically on local, Docker, and Kubernetes runners with no network access inside
-  sandboxes. The runner records triggered presets and reports them to the control plane when the
+  sandboxes. The runner records triggered pipelines and reports them to the control plane when the
   run finishes or pauses at a gate, and the control plane creates each child idempotently.
 - **When `on_merge` fires:** Fires once idempotently when the parent job's pull request transitions
   to merged (whether auto-merged by Machinist, merged by a person, or already merged when a run
   completes). It does not fire if the pull request stays open, closes without merging, was never
   opened, or if the parent job was `cancelled`.
 - **Load-time checks and cycle detection:** Checked at factory load and reload after `extends`
-  expansion: every target preset must exist, `vars` cannot set reserved `repo` or undeclared child
-  inputs, every required child input must be supplied via `vars:` or declared on the parent preset,
+  expansion: every target pipeline must exist, `vars` cannot set reserved `repo` or undeclared child
+  inputs, every required child input must be supplied via `vars:` or declared on the parent pipeline,
   and the combined graph of `trigger` steps and `on_merge` edges must contain no cycles (a cycle
   such as `A -> B -> A` fails factory load/reload).
-- **Parent/child links and reruns:** The parent's job page lists its direct children (ID, preset,
+- **Parent/child links and reruns:** The parent's job page lists its direct children (ID, pipeline,
   state, link), the child's job page links back to its parent, and Board cards display each job's
-  preset badge. Rerunning a parent from scratch can fire its `trigger` steps again; resuming after
+  pipeline badge. Rerunning a parent from scratch can fire its `trigger` steps again; resuming after
   a gate skips earlier steps and does not re-fire pre-gate triggers.
 
 ### Worked example: Issue to production
 
-`machinist init` continues to install only the `default` preset. To build an end-to-end
+`machinist init` continues to install only the `default` pipeline. To build an end-to-end
 issue-to-production workflow with spec approval, PR auto-merge, and staged deploys on dedicated
-deploy runners, add two presets to `factory/presets/` (plus `factory/agents/spec.md` and deploy
+deploy runners, add two pipelines to `factory/pipelines/` (plus `factory/agents/spec.md` and deploy
 scripts in `factory/scripts/`):
 
-#### `factory/presets/feature.yaml`
+#### `factory/pipelines/feature.yaml`
 
 ```yaml
 description: Write a spec and wait for approval, then build it with the default steps and deploy once it merges.
 extends: default
 on_merge:
-  preset: deploy
+  pipeline: deploy
 
 steps:
   - name: spec
@@ -386,7 +391,7 @@ steps:
       timeout: 72h
 ```
 
-#### `factory/presets/deploy.yaml`
+#### `factory/pipelines/deploy.yaml`
 
 ```yaml
 description: Deploy a merged commit to staging, test it, and promote it to production after approval.
@@ -416,7 +421,7 @@ steps:
     run: smoke-test.sh production
 ```
 
-How a job flows through these two presets:
+How a job flows through these two pipelines:
 
 1. Start a `feature` job from [GitHub Issues](github-issues.md), [Linear](linear.md), the web
    app, Run API, or MCP. It checks out the repo, runs
@@ -489,9 +494,9 @@ open for a person:
 
 - `github.auto_merge` is on. The control plane checks its own setting, whatever a step says.
 - `review.json` is valid and its verdict is `accepted`. A missing review leaves the pull
-  request open, unless the step is `machinist merge --without-review` in a preset with no
+  request open, unless the step is `machinist merge --without-review` in a pipeline with no
   review step.
-- `merge-gate.json` (required by `--require-gate` in the default preset, and enforced whenever present) is valid with `decision: "approve"` and `risk: "low"`. Medium- or high-risk changes stay open for human review with the judgment commented on the pull request.
+- `merge-gate.json` (required by `--require-gate` in the default pipeline, and enforced whenever present) is valid with `decision: "approve"` and `risk: "low"`. Medium- or high-risk changes stay open for human review with the judgment commented on the pull request.
 - Every check on the pull request passed. The control plane waits for them, and for checks
   to start, up to two and a half minutes, before it treats the repository as having none. A
   failed check fails the job, even when the pull request would have stayed open anyway.
@@ -538,14 +543,14 @@ runs.
 
 ### Merge gate and policy
 
-The default preset runs a read-only `merge-gate` step (`scripts/merge-gate.sh`) after `publish` and before `merge`:
+The default pipeline runs a read-only `merge-gate` step (`scripts/merge-gate.sh`) after `publish` and before `merge`:
 
 - **Blast-radius judgment:** Code quality is already checked by `review` and CI runs before merge. `agents/merge-gate.md` (pinned to `haiku` by default for low cost and latency) inspects `git diff origin/HEAD...HEAD` and decides whether the change is reversible, low-risk work (`decision: "approve"`, `risk: "low"`) or needs a person (`decision: "human_review"`, `risk: "medium"` or `"high"`).
 - **Default policy:** `prompts/merge-policy.md` approves normal, reversible engineering work (features, UI updates, bug fixes, refactors, tests, documentation) and requires human review for high-blast-radius or hard-to-revert changes (database migrations/schema changes, auth/session/token/secrets logic, billing or breaking public APIs, CI/deployment/dependency upgrades, or weakening tests/safety checks).
 - **Per-repository override:** Commit `.machinist/merge-policy.md` to a repository's default branch to override `prompts/merge-policy.md` for that repository. The agent reads it via `git show origin/HEAD:.machinist/merge-policy.md`, never from the PR branch, so a pull request cannot weaken its own policy. See [Merge policies](merge-policies.md) for copy-paste starter policies (`conservative`, `balanced`, `fast-startup`, `strict-fintech`).
 - **Credential isolation & deterministic tripwire:** `scripts/merge-gate.sh` unsets `GH_TOKEN` and `GITHUB_TOKEN` before running the judge agent, skips branches with no commits or unaccepted reviews, and runs `machinist gate --tripwire` so plain Go code forces `human_review` (`high` risk) for workflow files (`.github/workflows/`), merge-policy edits, SQL migrations, or newly skipped tests — regardless of what the model returned.
 - **PR comments, outcome labels & observe mode:** `machinist merge` posts the Merge Gate judgment as a comment on the pull request via `gh pr comment` and applies an outcome label (`merge-gate:auto-merge`, `merge-gate:human-review`, `merge-gate:tripwire`, or `merge-gate:observe`). Setting `github.auto_merge: false` acts as **observe mode**: the gate still evaluates every pull request and comments its judgment without merging anything.
-- **Opting out:** In a custom preset without a `merge-gate` step, use `machinist merge` (without `--require-gate`).
+- **Opting out:** In a custom pipeline without a `merge-gate` step, use `machinist merge` (without `--require-gate`).
 
 `machinist push` pushes the job's branch. When GitHub rejects the push, for example because
 the token cannot change workflow files, the step fails with GitHub's answer. The job fails,
@@ -594,7 +599,7 @@ with no `model:` shows the model its harness said it started with. To run some o
 a `run` step with the same live lines, wrap it: `machinist agent-log -- <command>`. Output
 that is not Claude Code's stream passes through unchanged.
 
-Step names are letters, digits, hyphens and underscores, and are unique in a preset.
+Step names are letters, digits, hyphens and underscores, and are unique in a pipeline.
 
 ### What a step gets
 
@@ -603,13 +608,13 @@ Step names are letters, digits, hyphens and underscores, and are unique in a pre
 | `MACHINIST_REPO` | The job's repository, as `owner/name` |
 | `MACHINIST_BRANCH` | `machinist/<job id>`, the branch for the job's work |
 | `MACHINIST_JOB_ID` | The job's ID |
-| `MACHINIST_PRESET` | The preset's name |
+| `MACHINIST_PRESET` | The pipeline's name |
 | `MACHINIST_DIR` | The control directory, outside the workspace |
-| `MACHINIST_INPUT_<NAME>` | Value of each declared preset input (`<NAME>` upper-cased), such as `MACHINIST_INPUT_ENVIRONMENT` |
+| `MACHINIST_INPUT_<NAME>` | Value of each declared pipeline input (`<NAME>` upper-cased), such as `MACHINIST_INPUT_ENVIRONMENT` |
 | `MACHINIST_PARENT_JOB_ID` | The parent job's ID, when the job was started by a `trigger` step or `on_merge` |
 | `MACHINIST_MERGE_SHA` | The merge commit SHA landed on the base branch, when the job was started by `on_merge` |
-| `MACHINIST_HARNESS` | Effective harness override for the step, when set by the preset or step; read by `machinist agent` |
-| `MACHINIST_MODEL` | Effective model override for the step, when set by the preset or step; read by `machinist agent` |
+| `MACHINIST_HARNESS` | Effective harness override for the step, when set by the pipeline or step; read by `machinist agent` |
+| `MACHINIST_MODEL` | Effective model override for the step, when set by the pipeline or step; read by `machinist agent` |
 | `MACHINIST_AUTO_MERGE` | `"true"` or `"false"`, from `github.auto_merge` in `config.yaml` |
 | `GH_TOKEN` | The runner's GitHub token, for `gh` and `git` |
 | `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | The bot's name and email |
@@ -637,10 +642,10 @@ The publish step adds that list to the pull request under **Assumptions**.
 After a job ends, Machinist looks for an open pull request on `MACHINIST_BRANCH` and records
 its number on the job.
 
-`init` installs one preset, `default`: `checkout`, `implement`, `review`, `revise`, `publish`,
-`merge-gate`, and `merge`. A job that names no preset uses it. Add a preset only when a job
+`init` installs one pipeline, `default`: `checkout`, `implement`, `review`, `revise`, `publish`,
+`merge-gate`, and `merge`. A job that names no pipeline uses it. Add a pipeline only when a job
 needs different steps, such as a separate test, approval gate, or deploy step. See
-[Preset recipes](presets.md) for copy-paste starter presets.
+[Pipeline recipes](pipelines.md) for copy-paste starter pipelines.
 
 ## Automations
 
@@ -651,11 +656,11 @@ Automations can be created directly on the **Automations** page in the web app (
 schedule: "0 9 * * 1-5"   # optional; omit for manual-only
 timezone: UTC
 repo: owner/name
-preset: default
+pipeline: default         # legacy alias: preset
 harness: codex            # optional; agy, claude, codex or pi
 model: gpt-5-codex        # optional
-runs_on: [linux, gpu]     # optional; overrides the preset's runs_on
-vars:                     # optional; preset input values (validated against preset.inputs)
+runs_on: [linux, gpu]     # optional; overrides the pipeline's runs_on
+vars:                     # optional; pipeline input values (validated against pipeline inputs)
   environment: staging
 ---
 The prompt goes here.
@@ -663,4 +668,4 @@ The prompt goes here.
 
 Quote `schedule`, because a cron line can start with `*`. Omit `schedule` (and `timezone`) for a manual automation that runs only when triggered by hand or via API.
 
-`repo` must be in `github.repositories` (or added in Settings → Projects for UI-managed automations), `preset` must name a preset, and `vars` (when present) must satisfy that preset's declared `inputs:`. Missed scheduled runs collapse into one, and no job starts while the automation's last one is active (including while `waiting` at a gate). An automated job can pause at a `gate:` step only if that gate sets a `timeout:` so it cannot stall its schedule indefinitely; reaching a gate with no `timeout:` fails the automated job immediately. To run one now, open **Automations** in the web app, or call `POST /api/v1/automations/<name>/run` with a token and an optional JSON body (`prompt`, `repo`, `preset`, `harness`, `model`, `runs_on`, `vars`) to override fields for that run only. Every run appears as a normal job on the **Jobs** page.
+`repo` must be in `github.repositories` (or added in Settings → Projects for UI-managed automations), `pipeline` (or its legacy alias `preset`) must name a pipeline, and `vars` (when present) must satisfy that pipeline's declared `inputs:`. Missed scheduled runs collapse into one, and no job starts while the automation's last one is active (including while `waiting` at a gate). An automated job can pause at a `gate:` step only if that gate sets a `timeout:` so it cannot stall its schedule indefinitely; reaching a gate with no `timeout:` fails the automated job immediately. To run one now, open **Automations** in the web app, or call `POST /api/v1/automations/<name>/run` with a token and an optional JSON body (`prompt`, `repo`, `pipeline`, `harness`, `model`, `runs_on`, `vars`) to override fields for that run only. Every run appears as a normal job on the **Jobs** page.

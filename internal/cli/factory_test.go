@@ -262,7 +262,7 @@ func TestInitAndUpgradePreserveLegacyPresetsLayout(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(factoryDir, "pipelines", "default.yaml")); err == nil {
 		t.Fatal("upgrade created duplicate factory/pipelines/default.yaml")
 	}
-	wantDefault, _ := machinistexamples.Files.ReadFile("factory/presets/default.yaml")
+	wantDefault, _ := machinistexamples.Files.ReadFile("factory/pipelines/default.yaml")
 	if got, err := os.ReadFile(filepath.Join(factoryDir, "presets", "default.yaml")); err != nil || !bytes.Equal(got, wantDefault) {
 		t.Fatalf("presets/default.yaml not upgraded: err=%v", err)
 	}

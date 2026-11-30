@@ -140,7 +140,7 @@ An install from before this layout keeps TOML config in `~/.machinist`. To move 
 
 1.  Run `machinist init` in `/home/machinist` for the new files.
 2.  Copy your settings from `~/.machinist/config.toml` and `runner.toml` into
-    `config.yaml` and `runner.yaml`, and your presets into `factory/presets/*.yaml`.
+    `config.yaml` and `runner.yaml`, and your pipelines into `factory/pipelines/*.yaml`.
 3.  Stop both services. Move `~/.machinist/server/tickets.db` to `.machinist/tickets.db`
     and `~/.machinist/runner.token` to `.machinist/runner.token`, replacing the new ones,
     so job history and tokens carry over.

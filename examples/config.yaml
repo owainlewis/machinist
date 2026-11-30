@@ -5,7 +5,7 @@ server:
   # state under .machinist/, which init adds to .gitignore.
   database: .machinist/tickets.db
   factory: factory
-  default_preset: default
+  default_pipeline: default
   run_timeout: 60m
   # tls_cert: /etc/machinist/tls.crt
   # tls_key: /etc/machinist/tls.key
@@ -34,7 +34,7 @@ github:
 #   label: machinist
 #   allowed_users: [<your GitHub login>]
 #   # repositories: [owner/name]   # optional subset of github.repositories
-#   # preset: default              # optional; defaults to server.default_preset
+#   # pipeline: default            # optional; defaults to server.default_pipeline
 #   # in_progress_label: in-progress
 #   poll_seconds: 60
 #   max_jobs_per_hour: 10
@@ -49,6 +49,7 @@ github:
 #     Machinist: owner/name
 #   teams:               # team key to repository, for other projects
 #     ENG: owner/name
+#   # pipeline: default  # optional; defaults to server.default_pipeline
 #   poll_interval: 60s
 #   max_jobs_per_hour: 20
 
