@@ -1,6 +1,6 @@
-# PR-only / observe workflow: runs the full default coding, review, revise,
-# publish, and merge-gate steps, posts the merge-gate comment and outcome label
-# on GitHub, and ALWAYS leaves the pull request open for a person — even when
+# PR-only / observe workflow: runs the full default coding, publish, and
+# merge-gate steps, posts the merge-gate comment and outcome label on GitHub,
+# and ALWAYS leaves the pull request open for a person — even when
 # `github.auto_merge: true` is enabled in config.yaml.
 #
 # Copy to factory/pipelines/pr-only-observe.yaml and run `machinist reload`.
@@ -9,4 +9,4 @@ extends: default
 
 steps:
   - name: merge
-    run: MACHINIST_AUTO_MERGE=false machinist merge --require-gate
+    run: MACHINIST_AUTO_MERGE=false machinist merge --without-review --require-gate

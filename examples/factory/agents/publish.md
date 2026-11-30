@@ -17,10 +17,10 @@ there is nothing to push, so never push here.
      against the diff. Name the files that matter.
    - **Testing:** the commands you ran and what they showed.
    - **Not checked:** anything you did not run or verify (or "None" if everything was checked), so nobody assumes it was tested.
-   - **Review:** the verdict and summary from review.json. If there is a
-     first-review.json, the review asked for changes first: list each of its
-     findings and whether it was addressed. Leave this out if there is no
-     review.json.
+   - **Review:** include this section only if `review.json` exists in the
+     control directory; omit it completely otherwise. When present, state the
+     verdict and summary from `review.json`, and if `first-review.json` also
+     exists, list each of its findings and whether it was addressed.
    - **Assumptions:** each line of assumptions.md, if there is one.
    - The issue or link from the prompt, if there is one.
    End the body there. Do not add a "Generated with" line, a Co-Authored-By

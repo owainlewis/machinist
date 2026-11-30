@@ -19,7 +19,7 @@ curl -sS -X POST "$MACHINIST_URL/machinist/run" \
 | Field | Meaning |
 | --- | --- |
 | `key` | Your ID for the request, at most 200 bytes. The same key returns the same job, so retries are safe |
-| `pipeline` | Optional (legacy alias: `preset`). A pipeline in the factory. Without one, the job uses `default_pipeline`, which clones the repository, implements the change, reviews and revises it, opens one pull request, runs `merge-gate`, and merges when `github.auto_merge` is `true` |
+| `pipeline` | Optional (legacy alias: `preset`). A pipeline in the factory. Without one, the job uses `default_pipeline`, which clones the repository, implements the change, opens one pull request, runs `merge-gate`, and merges when `github.auto_merge` is `true` |
 | `vars` | String key-value map. `vars.repo` is always required and must be a connected repository (in `github.repositories` or added on Settings → Projects). Pass any [pipeline inputs](factory.md#pipeline-inputs) declared by `pipeline` alongside `repo` (missing required inputs, undeclared names, or values over 1024 bytes return `400`) |
 | `runs_on` | Optional. List of runner labels (e.g. `["macos", "arm64"]`) a runner must advertise to claim the job. Overrides the pipeline's `runs_on` when set |
 | `prompt` | The work. Its first line is the job's title |

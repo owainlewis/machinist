@@ -108,14 +108,14 @@ open pull request puts the job in `pr_ready`, and a merged one puts it in `done`
 `on_merge` triggers).
 
 `github.auto_merge` reaches every step as `MACHINIST_AUTO_MERGE`. The default pipeline ends with
-`merge-gate` and `machinist merge --require-gate` (`internal/ship`). That step posts the merge
+`merge-gate` and `machinist merge --without-review --require-gate` (`internal/ship`). That step posts the merge
 gate's verdict on the pull request, saves its `decision`, `risk`, and `reason` on the job,
 hands the pull request to the control plane, and ends right away so the runner does not wait on
 CI.
 
 Every minute, `engine.CheckPRs` checks each watched pull request. It merges only when
-`github.auto_merge` is `true`, `review.json` is `accepted`, `merge-gate.json` approved it as
-`low` risk, and all checks pass. If a check fails or a parallel merge causes a conflict
+`github.auto_merge` is `true`, `merge-gate.json` approved it as `low` risk (plus `review.json`
+`accepted` in pipelines that run a review step without `--without-review`), and all checks pass. If a check fails or a parallel merge causes a conflict
 (`DIRTY` or a conflicting branch update), **PR Steward** queues a fix run on the same branch up
 to `github.steward_retries` times (default `2`), without overwriting human commits or inflating
 human rerun counts. Once steward retries run out (or when set to `0`), a failed check fails the

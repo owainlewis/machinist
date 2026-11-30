@@ -14,7 +14,7 @@ Pick the closest match and copy it into `factory/pipelines/`:
 
 | Recipe | Best for | Features used | Extra files needed |
 | --- | --- | --- | --- |
-| [`cross-model-review.yaml`](../examples/pipelines/cross-model-review.yaml) | Catching blind spots with a second model family | `extends: default`, step `harness` / `model` override | None (requires `codex` or `agy` on runners) |
+| [`cross-model-review.yaml`](../examples/pipelines/cross-model-review.yaml) | Catching blind spots with a second model family | `extends: default`, `after:`, step `harness` / `model` and `run:` override | None (requires `codex` or `agy` on runners) |
 | [`spec-and-build.yaml`](../examples/pipelines/spec-and-build.yaml) | Larger features where a person signs off on the plan first | `extends: default`, `before:`, `gate:` with `details` and `timeout` | Copy [`agents/spec.md`](../examples/pipelines/agents/spec.md) to `factory/agents/spec.md` |
 | [`ship-and-deploy.yaml`](../examples/pipelines/ship-and-deploy.yaml) | Automatically deploying once a PR merges | `extends: default`, `on_merge:` with `vars` | Copy [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) too |
 | [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) | Staged rollouts with isolated deploy credentials | `runs_on: [deploy]`, `inputs:`, `MACHINIST_MERGE_SHA`, `gate:` | Your `deploy.sh` and `smoke-test.sh` in `factory/scripts/` |
@@ -28,11 +28,12 @@ See [Factory files](factory.md) for the full pipeline syntax and rules, and
 
 **File:** [`examples/pipelines/cross-model-review.yaml`](../examples/pipelines/cross-model-review.yaml)
 
-Inherits every step from `default` with `extends: default` and overrides only the `review` step
-to run on a second model family (`harness: codex`, `model: gpt-5-codex`), without duplicating
-`review.sh` or any agent prompts.
+Extends the single-agent `default` pipeline with `extends: default`, inserts `review` (running
+the shipped `review.sh` on a second model family: `harness: codex`, `model: gpt-5-codex`) and
+`revise` (`revise.sh`) after `implement`, and overrides `merge` to `machinist merge --require-gate`
+so `review.json` is enforced — without duplicating any scripts or agent prompts.
 
-To review with Google Antigravity instead of Codex, change the `review` override to
+To review with Google Antigravity instead of Codex, change the `review` step to
 `harness: agy` and `model: gemini-4-neon-high`. See
 [Extending pipelines and overriding harness or model](factory.md#extending-pipelines-and-overriding-harness-or-model).
 
@@ -92,10 +93,10 @@ See [Pipeline inputs](factory.md#pipeline-inputs).
 **File:** [`examples/pipelines/pr-only-observe.yaml`](../examples/pipelines/pr-only-observe.yaml)
 
 Extends `default` and overrides the `merge` step with
-`MACHINIST_AUTO_MERGE=false machinist merge --require-gate`. Even when `github.auto_merge: true`
+`MACHINIST_AUTO_MERGE=false machinist merge --without-review --require-gate`. Even when `github.auto_merge: true`
 is enabled globally in `config.yaml`, jobs on this pipeline:
 
-1. Run `implement`, `review`, `revise`, `publish`, and `merge-gate` as usual.
+1. Run `implement`, `publish`, and `merge-gate` as usual.
 2. Post the merge-gate judgment comment and outcome label (`merge-gate:observe`,
    `merge-gate:human-review`, or `merge-gate:tripwire`) on the pull request.
 3. Always leave the pull request open in **Review** (`Needs you`) for a person to merge.

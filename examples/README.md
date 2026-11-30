@@ -10,11 +10,12 @@
 - `factory/prompts/` holds shared prompts (`rules.md` for every agent, and `merge-policy.md`
   for `merge-gate`).
 - `factory/scripts/` holds shell scripts on `PATH`.
-- `factory/pipelines/default.yaml` is the default pipeline: `checkout`, `implement`, `review`,
-  `revise`, `publish`, `merge-gate`, and `merge`. When `github.auto_merge` is `true`, low-risk
-  approved pull requests merge once their checks pass. To run the same steps on another harness
-  or model without copying agents or scripts, add a pipeline with `extends: default` and
-  pipeline-level or per-step `harness:` and `model:` overrides:
+- `factory/pipelines/default.yaml` is the default pipeline: `checkout`, `implement`, `publish`,
+  `merge-gate`, and `merge`. When `github.auto_merge` is `true`, low-risk approved pull requests
+  merge once their checks pass. (`review`, `revise`, and their scripts also ship in `factory/` for
+  opt-in review pipelines such as `pipelines/cross-model-review.yaml`.) To run the same steps on
+  another harness or model without copying agents or scripts, add a pipeline with `extends: default`
+  and pipeline-level or per-step `harness:` and `model:` overrides:
 
   ```yaml
   description: Default steps on Antigravity (Gemini 4 Neon).

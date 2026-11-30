@@ -96,7 +96,7 @@ func TestExampleConfigsAndFactoryLoad(t *testing.T) {
 		if !ok {
 			t.Fatalf("default pipeline missing from examples/factory")
 		}
-		wantSteps := []string{"checkout", "implement", "review", "revise", "publish", "merge-gate", "merge"}
+		wantSteps := []string{"checkout", "implement", "publish", "merge-gate", "merge"}
 		gotSteps := make([]string, 0, len(pipeline.Steps))
 		for _, step := range pipeline.Steps {
 			gotSteps = append(gotSteps, step.Name)
@@ -104,9 +104,18 @@ func TestExampleConfigsAndFactoryLoad(t *testing.T) {
 		if !slices.Equal(gotSteps, wantSteps) {
 			t.Fatalf("default pipeline steps = %v, want %v", gotSteps, wantSteps)
 		}
+		mergeStep := pipeline.Steps[len(pipeline.Steps)-1]
+		if mergeStep.Run != "machinist merge --without-review --require-gate" {
+			t.Fatalf("default merge step run = %q, want machinist merge --without-review --require-gate", mergeStep.Run)
+		}
 		for _, agent := range []string{"implement", "review", "revise", "publish", "merge-gate"} {
 			if _, ok := loaded.Agents[agent]; !ok {
 				t.Fatalf("agent %q missing from examples/factory/agents", agent)
+			}
+		}
+		for _, script := range []string{"checkout.sh", "review.sh", "revise.sh", "publish.sh", "merge-gate.sh"} {
+			if _, err := os.Stat(filepath.Join(root, "examples", "factory", "scripts", script)); err != nil {
+				t.Fatalf("script %q missing from examples/factory/scripts: %v", script, err)
 			}
 		}
 	})
@@ -177,7 +186,7 @@ func TestWorkedExamplePipelinesLoad(t *testing.T) {
 	if !ok {
 		t.Fatal("feature pipeline missing")
 	}
-	wantFeatureSteps := []string{"checkout", "spec", "approve-spec", "implement", "review", "revise", "publish", "merge-gate", "merge"}
+	wantFeatureSteps := []string{"checkout", "spec", "approve-spec", "implement", "publish", "merge-gate", "merge"}
 	gotFeatureSteps := make([]string, 0, len(feature.Steps))
 	for _, s := range feature.Steps {
 		gotFeatureSteps = append(gotFeatureSteps, s.Name)
@@ -278,14 +287,29 @@ func TestPipelineGalleryLoads(t *testing.T) {
 	if crossModel.Extends != "default" {
 		t.Fatalf("cross-model-review.Extends = %q, want default", crossModel.Extends)
 	}
-	var foundCodexReview bool
+	wantCrossModelSteps := []string{"checkout", "implement", "review", "revise", "publish", "merge-gate", "merge"}
+	gotCrossModelSteps := make([]string, 0, len(crossModel.Steps))
 	for _, s := range crossModel.Steps {
-		if s.Name == "review" && s.Harness == "codex" && s.Model == "gpt-5-codex" {
+		gotCrossModelSteps = append(gotCrossModelSteps, s.Name)
+	}
+	if !slices.Equal(gotCrossModelSteps, wantCrossModelSteps) {
+		t.Fatalf("cross-model-review steps = %v, want %v", gotCrossModelSteps, wantCrossModelSteps)
+	}
+	var foundCodexReview, foundRevise bool
+	for _, s := range crossModel.Steps {
+		if s.Name == "review" && s.Harness == "codex" && s.Model == "gpt-5-codex" && s.Run == "review.sh" {
 			foundCodexReview = true
 		}
+		if s.Name == "revise" && s.Run == "revise.sh" {
+			foundRevise = true
+		}
 	}
-	if !foundCodexReview {
-		t.Fatalf("cross-model-review review step did not override harness/model: %+v", crossModel.Steps)
+	if !foundCodexReview || !foundRevise {
+		t.Fatalf("cross-model-review review/revise steps unexpected: %+v", crossModel.Steps)
+	}
+	crossMerge := crossModel.Steps[len(crossModel.Steps)-1]
+	if crossMerge.Name != "merge" || crossMerge.Run != "machinist merge --require-gate" {
+		t.Fatalf("cross-model-review merge step = %+v, want machinist merge --require-gate", crossMerge)
 	}
 
 	// Spec with approval gate recipe.
@@ -293,7 +317,7 @@ func TestPipelineGalleryLoads(t *testing.T) {
 	if !ok {
 		t.Fatal("spec-and-build pipeline missing")
 	}
-	wantSpecSteps := []string{"checkout", "spec", "approve-spec", "implement", "review", "revise", "publish", "merge-gate", "merge"}
+	wantSpecSteps := []string{"checkout", "spec", "approve-spec", "implement", "publish", "merge-gate", "merge"}
 	gotSpecSteps := make([]string, 0, len(specBuild.Steps))
 	for _, s := range specBuild.Steps {
 		gotSpecSteps = append(gotSpecSteps, s.Name)
@@ -346,8 +370,8 @@ func TestPipelineGalleryLoads(t *testing.T) {
 		t.Fatalf("pr-only-observe.Extends = %q, want default", prOnly.Extends)
 	}
 	mergeStep := prOnly.Steps[len(prOnly.Steps)-1]
-	if mergeStep.Name != "merge" || !strings.Contains(mergeStep.Run, "MACHINIST_AUTO_MERGE=false") {
-		t.Fatalf("pr-only-observe merge step = %+v, want MACHINIST_AUTO_MERGE=false", mergeStep)
+	if mergeStep.Name != "merge" || !strings.Contains(mergeStep.Run, "MACHINIST_AUTO_MERGE=false") || !strings.Contains(mergeStep.Run, "--without-review") || !strings.Contains(mergeStep.Run, "--require-gate") {
+		t.Fatalf("pr-only-observe merge step = %+v, want MACHINIST_AUTO_MERGE=false with --without-review --require-gate", mergeStep)
 	}
 
 	// Verify standalone recipes also load cleanly on their own without needing
