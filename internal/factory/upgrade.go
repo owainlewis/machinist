@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -81,174 +80,12 @@ type UpgradeResult struct {
 }
 
 // Shipped returns the starter factory files embedded in this Machinist binary.
-// Starter pipeline files are exposed under pipelines/ even while the embedded
-// source directory still lives at examples/factory/presets/.
 func Shipped() fs.FS {
 	sub, err := fs.Sub(machinistexamples.Files, "factory")
 	if err != nil {
 		panic(err)
 	}
-	if _, err := fs.Stat(sub, "pipelines"); errors.Is(err, fs.ErrNotExist) {
-		if _, presetErr := fs.Stat(sub, "presets"); presetErr == nil {
-			return canonicalShippedFS{base: sub}
-		}
-	}
 	return sub
-}
-
-type canonicalShippedFS struct {
-	base fs.FS
-}
-
-func (c canonicalShippedFS) toUnderlying(name string) (string, error) {
-	if name == "presets" || strings.HasPrefix(name, "presets/") {
-		return "", fs.ErrNotExist
-	}
-	if name == "pipelines" {
-		return "presets", nil
-	}
-	if rest, ok := strings.CutPrefix(name, "pipelines/"); ok {
-		return "presets/" + rest, nil
-	}
-	return name, nil
-}
-
-func (c canonicalShippedFS) Open(name string) (fs.File, error) {
-	mapped, err := c.toUnderlying(name)
-	if err != nil {
-		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
-	}
-	file, err := c.base.Open(mapped)
-	if err != nil {
-		return nil, err
-	}
-	if name == "." {
-		if dir, ok := file.(fs.ReadDirFile); ok {
-			return &renamedRootDir{ReadDirFile: dir}, nil
-		}
-	}
-	if name == "pipelines" {
-		if dir, ok := file.(fs.ReadDirFile); ok {
-			return &renamedDirFile{ReadDirFile: dir, name: "pipelines"}, nil
-		}
-	}
-	return file, nil
-}
-
-func (c canonicalShippedFS) ReadDir(name string) ([]fs.DirEntry, error) {
-	mapped, err := c.toUnderlying(name)
-	if err != nil {
-		return nil, &fs.PathError{Op: "readdir", Path: name, Err: err}
-	}
-	entries, err := fs.ReadDir(c.base, mapped)
-	if err != nil {
-		return nil, err
-	}
-	if name == "." {
-		return remapRootEntries(entries), nil
-	}
-	return entries, nil
-}
-
-func (c canonicalShippedFS) ReadFile(name string) ([]byte, error) {
-	mapped, err := c.toUnderlying(name)
-	if err != nil {
-		return nil, &fs.PathError{Op: "read", Path: name, Err: err}
-	}
-	return fs.ReadFile(c.base, mapped)
-}
-
-func (c canonicalShippedFS) Stat(name string) (fs.FileInfo, error) {
-	mapped, err := c.toUnderlying(name)
-	if err != nil {
-		return nil, &fs.PathError{Op: "stat", Path: name, Err: err}
-	}
-	info, err := fs.Stat(c.base, mapped)
-	if err != nil {
-		return nil, err
-	}
-	if name == "pipelines" {
-		return renamedFileInfo{FileInfo: info, name: "pipelines"}, nil
-	}
-	return info, nil
-}
-
-type renamedRootDir struct {
-	fs.ReadDirFile
-	entries []fs.DirEntry
-	offset  int
-}
-
-func (d *renamedRootDir) ReadDir(n int) ([]fs.DirEntry, error) {
-	if d.entries == nil {
-		all, err := d.ReadDirFile.ReadDir(-1)
-		if err != nil {
-			return nil, err
-		}
-		d.entries = remapRootEntries(all)
-	}
-	if n <= 0 {
-		rem := d.entries[d.offset:]
-		d.offset = len(d.entries)
-		return rem, nil
-	}
-	if d.offset >= len(d.entries) {
-		return nil, io.EOF
-	}
-	end := min(d.offset+n, len(d.entries))
-	out := d.entries[d.offset:end]
-	d.offset = end
-	return out, nil
-}
-
-type renamedDirFile struct {
-	fs.ReadDirFile
-	name string
-}
-
-func (d *renamedDirFile) Stat() (fs.FileInfo, error) {
-	info, err := d.ReadDirFile.Stat()
-	if err != nil {
-		return nil, err
-	}
-	return renamedFileInfo{FileInfo: info, name: d.name}, nil
-}
-
-type renamedDirEntry struct {
-	fs.DirEntry
-	name string
-}
-
-func (e renamedDirEntry) Name() string { return e.name }
-
-func (e renamedDirEntry) Info() (fs.FileInfo, error) {
-	info, err := e.DirEntry.Info()
-	if err != nil {
-		return nil, err
-	}
-	return renamedFileInfo{FileInfo: info, name: e.name}, nil
-}
-
-type renamedFileInfo struct {
-	fs.FileInfo
-	name string
-}
-
-func (i renamedFileInfo) Name() string { return i.name }
-
-func remapRootEntries(entries []fs.DirEntry) []fs.DirEntry {
-	out := make([]fs.DirEntry, len(entries))
-	for i, entry := range entries {
-		if entry.Name() == "presets" {
-			out[i] = renamedDirEntry{DirEntry: entry, name: "pipelines"}
-		} else {
-			out[i] = entry
-		}
-	}
-	slices.SortFunc(out, func(a, b fs.DirEntry) int {
-		return strings.Compare(a.Name(), b.Name())
-	})
-	return out
 }
 
 func pipelinePathAlias(rel string) (string, bool) {

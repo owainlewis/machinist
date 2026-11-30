@@ -20,16 +20,17 @@ file.
 my-machinist/          a git repository
   config.yaml          the control plane
   runner.yaml          a runner
-  factory/presets/     presets (supports extends, inputs, gates, triggers, and harness/model overrides)
+  factory/pipelines/   pipelines (supports extends, inputs, gates, triggers, and harness/model overrides)
   factory/agents/      agents
   factory/prompts/     prompts
   factory/scripts/     scripts
   .machinist/          state, ignored by git
 ```
 
-Presets in `factory/presets/` can inherit from another preset with `extends: <preset>` and
-override `harness` and `model` at the preset or step level without duplicating agents or
-scripts. See [Extending presets and overriding harness or model](factory.md#extending-presets-and-overriding-harness-or-model).
+Pipelines in `factory/pipelines/` (legacy `factory/presets/` also remains supported) can inherit
+from another pipeline with `extends: <pipeline>` and override `harness` and `model` at the pipeline
+or step level without duplicating agents or scripts. See
+[Extending pipelines and overriding harness or model](factory.md#extending-pipelines-and-overriding-harness-or-model).
 
 ## Control plane: config.yaml
 
@@ -43,7 +44,7 @@ server:
   # public_url: https://machinist.example.com
   database: .machinist/tickets.db
   factory: factory
-  default_preset: default
+  default_pipeline: default
   run_timeout: 60m
   # retention_days: 30
   # checkpoint_retention_days: 7
@@ -60,7 +61,7 @@ github:
 #   label: machinist
 #   allowed_users: [your-github-login]
 #   # repositories: [owner/name]
-#   # preset: default
+#   # pipeline: default
 #   # in_progress_label: in-progress
 #   # poll_seconds: 60
 #   # max_jobs_per_hour: 10
@@ -76,8 +77,8 @@ github:
 | `trusted_proxy_hops` | Number of reverse proxies in front of the control plane (`0` to `10`, default `0`). Set `1` on Cloud Run, or `2` behind an HTTPS Load Balancer |
 | `database` | SQLite file path (default `.machinist/tickets.db`) or a PostgreSQL URL (`postgres://` or `postgresql://`). Overridden by the `DATABASE_URL` environment variable. Back this up |
 | `factory` | The factory directory |
-| `default_preset` | The preset a job uses when it names none. Cannot declare required [preset inputs](factory.md#preset-inputs) (inputs with no `default:`) |
-| `run_timeout` | The deadline for one run, when its preset sets none |
+| `default_pipeline` | The pipeline a job uses when it names none (legacy alias: `default_preset`). Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`) |
+| `run_timeout` | The deadline for one run, when its pipeline sets none |
 | `retention_days` | Days to keep finished run activity events, saved patches, and progress rows for inactive tickets (`1` to `3650`, default `30`). Pruned hourly on the control plane leader while preserving tickets, runs, stages, and active jobs (`working`, `waiting`, `pr_ready`) |
 | `checkpoint_retention_days` | Days to keep workspace checkpoints for terminal/non-waiting tickets (`1` to `3650`, default `7`). Superseded checkpoints are also cleaned up immediately when a ticket finishes, cancels, or a newer run succeeds; active `waiting` gates and resumable active jobs are never pruned |
 | `tls_cert`, `tls_key` | Serve HTTPS, and mark the sign-in cookie Secure |
@@ -94,12 +95,12 @@ github:
 | `github_issues.label` | Optional trigger label on open GitHub issues that queues a job. Defaults to `machinist`. See [GitHub Issues](github-issues.md) |
 | `github_issues.allowed_users` | Required non-empty list of GitHub logins when `github_issues` is configured. Machinist inspects each issue's timeline (`labeled` events) and only starts jobs for issues labeled by an allowed user (failing closed when the actor is unknown). Comments by allowed users after job start trigger follow-up runs |
 | `github_issues.repositories` | Optional subset of `github.repositories` to poll for labeled issues. Defaults to all repositories in `github.repositories` |
-| `github_issues.preset` | Optional preset for GitHub Issues jobs. Defaults to `server.default_preset`. Cannot declare required [preset inputs](factory.md#preset-inputs) (inputs with no `default:`) |
+| `github_issues.pipeline` | Optional pipeline for GitHub Issues jobs (legacy alias: `github_issues.preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`) |
 | `github_issues.in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns, fails, or finishes |
 | `github_issues.poll_seconds` | How often Machinist polls GitHub Issues, in seconds. Minimum `10`, defaults to `60` |
 | `github_issues.max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start per hour. Defaults to `10` |
 | `linear.*` | Start jobs from Linear issues. Off unless `linear.projects` or `linear.teams` is set. See [Linear](linear.md) |
-| `notify.webhook` | Optional HTTP or HTTPS URL (overridden by `NOTIFY_WEBHOOK_URL`) that gets one JSON `POST` when a job pauses at an approval gate (`waiting`), needs a person on a pull request, or fails. Sends a Slack-compatible `text` field plus `ticket_id`, `title`, `repo`, `state`, `created_by`, and `url` (when `server.public_url` is set). Gate alerts include the preset's static `gate.message` and job URL; `gate.details`, prompts, and agent output are never sent |
+| `notify.webhook` | Optional HTTP or HTTPS URL (overridden by `NOTIFY_WEBHOOK_URL`) that gets one JSON `POST` when a job pauses at an approval gate (`waiting`), needs a person on a pull request, or fails. Sends a Slack-compatible `text` field plus `ticket_id`, `title`, `repo`, `state`, `created_by`, and `url` (when `server.public_url` is set). Gate alerts include the pipeline's static `gate.message` and job URL; `gate.details`, prompts, and agent output are never sent |
 
 ### Reloading without a restart
 
@@ -139,7 +140,7 @@ need a restart when changed.
 
 ### Merge gate, observe mode and per-repository policy
 
-The `default` preset runs a read-only `merge-gate` step after `publish` and before `merge` to
+The `default` pipeline runs a read-only `merge-gate` step after `publish` and before `merge` to
 triage each pull request's blast radius before handing it to the control plane:
 
 - **`github.auto_merge: true` (default):** Enables auto-merge for low-risk approved pull

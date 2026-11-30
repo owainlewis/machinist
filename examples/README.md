@@ -10,11 +10,11 @@
 - `factory/prompts/` holds shared prompts (`rules.md` for every agent, and `merge-policy.md`
   for `merge-gate`).
 - `factory/scripts/` holds shell scripts on `PATH`.
-- `factory/presets/default.yaml` is the default preset: `checkout`, `implement`, `review`,
+- `factory/pipelines/default.yaml` is the default pipeline: `checkout`, `implement`, `review`,
   `revise`, `publish`, `merge-gate`, and `merge`. When `github.auto_merge` is `true`, low-risk
   approved pull requests merge once their checks pass. To run the same steps on another harness
-  or model without copying agents or scripts, add a preset with `extends: default` and
-  preset-level or per-step `harness:` and `model:` overrides:
+  or model without copying agents or scripts, add a pipeline with `extends: default` and
+  pipeline-level or per-step `harness:` and `model:` overrides:
 
   ```yaml
   description: Default steps on Antigravity (Gemini 4 Neon).
@@ -26,7 +26,7 @@
 `merge-policies/` holds starter `.machinist/merge-policy.md` templates (`conservative`,
 `balanced`, `fast-startup`, and `strict-fintech`). See [Merge policies](../docs/merge-policies.md).
 
-`presets/` holds copy-paste preset recipes (cross-model review, spec with approval gate,
+`pipelines/` holds copy-paste pipeline recipes (cross-model review, spec with approval gate,
 `on_merge` staged deploy, parameterized `inputs` with `trigger`, and PR-only observe mode).
-They are not installed by `machinist init`; copy the ones you want into `factory/presets/` and
-run `machinist reload`. See [Preset recipes](../docs/presets.md).
+They are not installed by `machinist init`; copy the ones you want into `factory/pipelines/` and
+run `machinist reload`. See [Pipeline recipes](../docs/pipelines.md).

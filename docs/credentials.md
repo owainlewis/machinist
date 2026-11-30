@@ -11,7 +11,7 @@ one Secret. See [Runners](runners.md#what-steps-can-use).
 env: [ANTHROPIC_API_KEY, LINEAR_API_KEY]
 ```
 
-Every step of every preset on that runner gets these variables. Run presets that need
+Every step of every pipeline on that runner gets these variables. Run pipelines that need
 different credentials on different runners.
 
 ## GitHub token scopes

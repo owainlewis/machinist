@@ -39,7 +39,7 @@ curl -sS -X POST "$MACHINIST_URL/mcp" \
 | --- | --- | --- |
 | `list_jobs` | `read` | List jobs newest first, optionally filtered by `repo`, `state` (`queued`, `running`, `waiting`, `waiting_for_ci`, `needs_you`, `done`, `failed`, `cancelled`), `source` (including `trigger`) and `limit`; includes optional `gate`, `parent_id`, and `merge_gate` |
 | `list_automations` | `read` | List automations with their schedule, `next_due` and `last_job` |
-| `run_job` | `run` | Start a job by `automation` name, or a custom job with `repo` and `prompt` (optional `preset`, `vars` string map of preset inputs, `harness`, `model`, `key`; `repo` stays a top-level argument and is not passed inside `vars`) |
+| `run_job` | `run` | Start a job by `automation` name, or a custom job with `repo` and `prompt` (optional `pipeline` — legacy alias `preset` — `vars` string map of pipeline inputs, `harness`, `model`, `key`; `repo` stays a top-level argument and is not passed inside `vars`) |
 | `get_job` | `read` | Get a job's `state` (including `waiting`, `waiting_for_ci` and `needs_you`), `vars`, `steps`, `current_step`, `latest_action`, `gate` (`step`, `message`, `details`, `waiting_since`, `timeout_at`, plus decision fields once decided), `parent_id`, `children`, `pr_url`, optional `merge_gate` (`decision`, `risk`, `reason`) and summary |
 | `get_job_output` | `read` | Read decoded run output, optionally filtered by `step` or tailed incrementally with `after` |
 | `approve_job` | `run` | Approve a job paused at an approval gate (`id`, optional `reason`) so it resumes from the next step |

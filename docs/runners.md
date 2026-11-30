@@ -54,7 +54,7 @@ a login made on that machine. See [Credentials](credentials.md).
 ### Which jobs a runner takes
 
 When a local runner starts, it looks for `agy`, `claude`, `codex` and `pi` on its `PATH`.
-It takes only jobs whose preset's agents all use a harness it found, so a job that needs
+It takes only jobs whose pipeline's agents all use a harness it found, so a job that needs
 Antigravity waits for a runner that has it instead of failing on one that doesn't. An agent
 with its own `command` is not checked. Install a harness and restart the runner for it to
 count.
@@ -74,9 +74,9 @@ control_plane: http://10.0.0.5:7331
 labels: [macos, arm64, xcode-16]
 ```
 
-A preset (via `runs_on:` in `factory/presets/*.yaml`) or a job/automation request (via `runs_on` in the API or automation front matter) can require one or more labels. A runner claims a job only when it advertises **every** label in the job's `runs_on` list. Jobs with no `runs_on` match any runner.
+A pipeline (via `runs_on:` in `factory/pipelines/*.yaml`, or legacy `factory/presets/*.yaml`) or a job/automation request (via `runs_on` in the API or automation front matter) can require one or more labels. A runner claims a job only when it advertises **every** label in the job's `runs_on` list. Jobs with no `runs_on` match any runner.
 
-The Runners page shows each runner's harnesses and label pills. When no online runner can run a preset,
+The Runners page shows each runner's harnesses and label pills. When no online runner can run a pipeline,
 the Settings overview says which harness or label is missing. Queued jobs that wait for one are
 named on the Runners page and on the job's page, with the harnesses or labels they wait for. A
 `machinist agent <name>` call in a shell comment does not count.

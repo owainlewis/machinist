@@ -4,7 +4,7 @@
 # on_merge), deploys and smoke-tests staging, pauses at a human approval gate,
 # then promotes that pinned commit to production.
 #
-# Copy to factory/presets/staged-deploy.yaml, add your own deploy.sh and
+# Copy to factory/pipelines/staged-deploy.yaml, add your own deploy.sh and
 # smoke-test.sh scripts to factory/scripts/, and run `machinist reload`.
 description: Deploy a merged commit to staging, smoke-test it, and promote to production after human approval.
 runs_on: [deploy]
