@@ -114,7 +114,8 @@ inherited host labels (or `runs_on: []` to clear them and match any runner). Set
 the child pipeline to replace the inherited merge triggers (or `on_merge: []` to clear them).
 Child `inputs:` merge with inherited inputs (see [Pipeline inputs](#pipeline-inputs)). You can chain
 `extends` across pipelines, override individual steps by name, and insert new steps with `before:`
-or `after:` — for example, to run a cross-model review without duplicating `review.sh`:
+or `after:` — for example, to add a cross-model review and revise loop using the shipped `review.sh`
+and `revise.sh`:
 
 ```yaml
 # pipelines/neon-opus-review.yaml
@@ -123,8 +124,16 @@ extends: neon
 
 steps:
   - name: review
+    after: implement
+    timeout: 15m
     harness: claude
     model: opus
+    run: review.sh
+  - name: revise
+    after: implement
+    run: revise.sh
+  - name: merge
+    run: machinist merge --require-gate
 ```
 
 To insert new steps at a specific point in an inherited pipeline, add `before: <step>` or
@@ -428,8 +437,8 @@ How a job flows through these two pipelines:
    `spec` to write `$MACHINIST_DIR/spec.md`, saves a checkpoint, frees its runner slot, and pauses
    at `approve-spec`.
 2. A reviewer reads `spec.md` in the job's Gate panel and clicks **Approve**. Machinist resumes on
-   any matching runner at `implement`, runs `review`, `revise`, `publish`, `merge-gate`, and
-   `merge`, and opens (or auto-merges) the pull request.
+   any matching runner at `implement`, runs `publish`, `merge-gate`, and `merge`, and opens (or
+   auto-merges) the pull request.
 3. Once the pull request merges, `on_merge` starts a linked `deploy` child job with
    `MACHINIST_PARENT_JOB_ID` and `MACHINIST_MERGE_SHA` set. Only a runner advertising the `deploy`
    label claims it.
@@ -476,16 +485,19 @@ The shipped agents:
 
 | Agent | Step |
 | --- | --- |
-| `implement` | Make the change with tests: a failing test first for a bug, the repository's own checks, and no claim that a check passed unless it ran. Commit it. Never push, open a pull request or merge |
-| `review` | Review the branch without changing it, run the checks, and write `review.json`: a verdict of `accepted`, `revision_needed` or `human_decision_needed`, and findings marked unambiguous or not |
-| `revise` | Fix the unambiguous findings and mark them addressed. `scripts/revise.sh` runs it only when the verdict is `revision_needed`, then runs `review` again |
-| `publish` | Open one ready pull request with a summary, testing, the review and assumptions. It never pushes or merges. `scripts/publish.sh` pushes the branch first with `machinist push`, and runs it only when the branch has commits |
+| `implement` | Inspect relevant code and outline a brief plan, make the change with tests (a failing test first for a bug), run the repository's own checks without claiming a check passed unless it ran, self-review the diff before finishing, and commit. Never push, open a pull request or merge |
+| `review` | Shipped for opt-in review pipelines (such as `cross-model-review.yaml`): review the branch without changing it, run the checks, and write `review.json`: a verdict of `accepted`, `revision_needed` or `human_decision_needed`, and findings marked unambiguous or not |
+| `revise` | Shipped for opt-in review pipelines: fix the unambiguous findings and mark them addressed. `scripts/revise.sh` runs it only when the verdict is `revision_needed`, then runs `review` again |
+| `publish` | Open one ready pull request with a summary, testing, optional review (only when `review.json` exists), and assumptions. It never pushes or merges. `scripts/publish.sh` pushes the branch first with `machinist push`, and runs it only when the branch has commits |
 | `merge-gate` | Judge the final diff against `.machinist/merge-policy.md` from `origin/HEAD` (or `prompts/merge-policy.md`), without changing files or GitHub credentials, and write `merge-gate.json` (`approve` + `low` risk, or `human_review`). `scripts/merge-gate.sh` skips branches with no commits or unaccepted reviews |
 
-The review is worth most from a different model family than the one that wrote the
-change. If Codex or agy is on your runners, set `harness: codex` or `harness: agy` in `agents/review.md`.
+When you opt into a separate review step (see [`cross-model-review.yaml`](../examples/pipelines/cross-model-review.yaml)),
+it is worth most from a different model family than the one that wrote the change. If Codex or agy
+is on your runners, set `harness: codex` or `harness: agy` on the `review` step or in `agents/review.md`.
 
-The last step, `machinist merge`, is code, not an agent. It reads `review.json` and `merge-gate.json` (when present), posts the merge gate judgment as a comment on the pull request, hands the
+The last step, `machinist merge`, is code, not an agent. The default pipeline runs
+`machinist merge --without-review --require-gate`. It reads `review.json` (when present) and
+`merge-gate.json`, posts the merge gate judgment as a comment on the pull request, hands the
 pull request to the control plane and ends at once, so the run is over and its runner slot is
 free while CI runs. The result says whether the pull request will merge or stays open, and
 why. The job is `pr_ready` while the control plane watches the checks, about once a minute.
@@ -493,16 +505,17 @@ It merges the pull request with `gh pr merge` when all of these hold, and otherw
 open for a person:
 
 - `github.auto_merge` is on. The control plane checks its own setting, whatever a step says.
-- `review.json` is valid and its verdict is `accepted`. A missing review leaves the pull
-  request open, unless the step is `machinist merge --without-review` in a pipeline with no
-  review step.
+- When a pipeline requires a review step (`machinist merge --require-gate`, without
+  `--without-review`), `review.json` must be valid with verdict `accepted` (a missing review
+  leaves the pull request open). The default single-agent pipeline passes `--without-review`,
+  so no `review.json` is required.
 - `merge-gate.json` (required by `--require-gate` in the default pipeline, and enforced whenever present) is valid with `decision: "approve"` and `risk: "low"`. Medium- or high-risk changes stay open for human review with the judgment commented on the pull request.
 - Every check on the pull request passed. The control plane waits for them, and for checks
   to start, up to two and a half minutes, before it treats the repository as having none. A
   failed check fails the job, even when the pull request would have stayed open anyway.
 
-- The pull request's head is still the commit the merge step saw after the review, or the one
-  the control plane's own branch update made from it. A commit pushed after the review
+- The pull request's head is still the commit the merge step saw, or the one
+  the control plane's own branch update made from it. A commit pushed after the run
   leaves the pull request open for a person.
 
 The merge names the head commit whose checks passed, so GitHub refuses any other. A branch
@@ -525,15 +538,16 @@ of immediately failing or abandoning it:
   the **same branch**.
 - The follow-up prompt tells the agent to fetch `origin`, merge `origin/HEAD`, resolve any
   conflicts, inspect and fix the failing check, run local checks, and commit on the branch so
-  the run pushes the update and re-runs `review` and `merge-gate`.
+  the run pushes the update and re-runs `merge-gate` (and `review`, when configured).
 - **Safety guardrails:** PR Steward never runs if a person pushed commits to the branch after
-  the reviewed head commit, or if the pull request was already merged or closed.
+  the last run's head commit, or if the pull request was already merged or closed.
 - **Metrics:** Automatic steward retries are not counted as human `reruns` touches in Dashboard
   metrics. Once `github.steward_retries` is exhausted, Machinist falls back to marking the job
   `failed` (on CI failure) or leaving the pull request open (on merge conflict) and notifies
   a person.
 
-The reviser does not judge its own fixes. `scripts/review.sh` removes any `review.json`
+In opt-in review pipelines (such as [`cross-model-review.yaml`](../examples/pipelines/cross-model-review.yaml)),
+the reviser does not judge its own fixes. `scripts/review.sh` removes any `review.json`
 before the review runs, and fails the step if the review writes none. `scripts/revise.sh`
 keeps the first review as `first-review.json` and runs the review again on the fixed branch,
 and only that verdict counts. When the first review accepted the change, no revise agent
@@ -545,12 +559,12 @@ runs.
 
 The default pipeline runs a read-only `merge-gate` step (`scripts/merge-gate.sh`) after `publish` and before `merge`:
 
-- **Blast-radius judgment:** Code quality is already checked by `review` and CI runs before merge. `agents/merge-gate.md` (pinned to `haiku` by default for low cost and latency) inspects `git diff origin/HEAD...HEAD` and decides whether the change is reversible, low-risk work (`decision: "approve"`, `risk: "low"`) or needs a person (`decision: "human_review"`, `risk: "medium"` or `"high"`).
+- **Blast-radius judgment:** Code quality and tests are verified in `implement` (and any opt-in `review` step), and CI runs before merge. `agents/merge-gate.md` (pinned to `haiku` by default for low cost and latency) inspects `git diff origin/HEAD...HEAD` and decides whether the change is reversible, low-risk work (`decision: "approve"`, `risk: "low"`) or needs a person (`decision: "human_review"`, `risk: "medium"` or `"high"`).
 - **Default policy:** `prompts/merge-policy.md` approves normal, reversible engineering work (features, UI updates, bug fixes, refactors, tests, documentation) and requires human review for high-blast-radius or hard-to-revert changes (database migrations/schema changes, auth/session/token/secrets logic, billing or breaking public APIs, CI/deployment/dependency upgrades, or weakening tests/safety checks).
 - **Per-repository override:** Commit `.machinist/merge-policy.md` to a repository's default branch to override `prompts/merge-policy.md` for that repository. The agent reads it via `git show origin/HEAD:.machinist/merge-policy.md`, never from the PR branch, so a pull request cannot weaken its own policy. See [Merge policies](merge-policies.md) for copy-paste starter policies (`conservative`, `balanced`, `fast-startup`, `strict-fintech`).
 - **Credential isolation & deterministic tripwire:** `scripts/merge-gate.sh` unsets `GH_TOKEN` and `GITHUB_TOKEN` before running the judge agent, skips branches with no commits or unaccepted reviews, and runs `machinist gate --tripwire` so plain Go code forces `human_review` (`high` risk) for workflow files (`.github/workflows/`), merge-policy edits, SQL migrations, or newly skipped tests — regardless of what the model returned.
 - **PR comments, outcome labels & observe mode:** `machinist merge` posts the Merge Gate judgment as a comment on the pull request via `gh pr comment` and applies an outcome label (`merge-gate:auto-merge`, `merge-gate:human-review`, `merge-gate:tripwire`, or `merge-gate:observe`). Setting `github.auto_merge: false` acts as **observe mode**: the gate still evaluates every pull request and comments its judgment without merging anything.
-- **Opting out:** In a custom pipeline without a `merge-gate` step, use `machinist merge` (without `--require-gate`).
+- **Opting out:** In a custom pipeline without a `merge-gate` step, use `machinist merge --without-review` (or `machinist merge` if you include a `review` step), without `--require-gate`.
 
 `machinist push` pushes the job's branch. When GitHub rejects the push, for example because
 the token cannot change workflow files, the step fails with GitHub's answer. The job fails,
@@ -642,9 +656,9 @@ The publish step adds that list to the pull request under **Assumptions**.
 After a job ends, Machinist looks for an open pull request on `MACHINIST_BRANCH` and records
 its number on the job.
 
-`init` installs one pipeline, `default`: `checkout`, `implement`, `review`, `revise`, `publish`,
-`merge-gate`, and `merge`. A job that names no pipeline uses it. Add a pipeline only when a job
-needs different steps, such as a separate test, approval gate, or deploy step. See
+`init` installs one pipeline, `default`: `checkout`, `implement`, `publish`, `merge-gate`, and
+`merge`. A job that names no pipeline uses it. Add a pipeline only when a job needs different
+steps, such as a cross-model review step, separate test, approval gate, or deploy step. See
 [Pipeline recipes](pipelines.md) for copy-paste starter pipelines.
 
 ## Automations
