@@ -97,6 +97,7 @@ func TestRBACMatrixAcrossAllRolesAndPlanes(t *testing.T) {
 		{"GET /api/v1/tickets", http.MethodGet, "/api/v1/tickets", nil, 401, 200, 200, 200, 403},
 		{"GET /api/v1/runners", http.MethodGet, "/api/v1/runners", nil, 401, 200, 200, 200, 403},
 		{"GET /api/v1/repositories", http.MethodGet, "/api/v1/repositories", nil, 401, 200, 200, 200, 403},
+		{"GET /api/v1/pipelines", http.MethodGet, "/api/v1/pipelines", nil, 401, 200, 200, 200, 403},
 		{"GET /api/v1/presets", http.MethodGet, "/api/v1/presets", nil, 401, 200, 200, 200, 403},
 		{"GET /api/v1/agents", http.MethodGet, "/api/v1/agents", nil, 401, 200, 200, 200, 403},
 		{"GET /api/v1/automations", http.MethodGet, "/api/v1/automations", nil, 401, 200, 200, 200, 403},

@@ -3,6 +3,7 @@ package sources
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -17,15 +18,30 @@ const (
 	repoVar = "repo"
 )
 
+// ResolvePipelineAlias resolves a primary pipeline name against its legacy
+// preset alias, returning an error if both are non-empty and disagree.
+func ResolvePipelineAlias(pipeline, preset string) (string, error) {
+	p := strings.TrimSpace(pipeline)
+	leg := strings.TrimSpace(preset)
+	if p != "" && leg != "" && p != leg {
+		return "", fmt.Errorf("conflicting pipeline %q and preset %q; specify only pipeline", p, leg)
+	}
+	if p != "" {
+		return p, nil
+	}
+	return leg, nil
+}
+
 // RunRequest starts a job. Any system can send one: a tracker, a schedule or curl.
 type RunRequest struct {
-	Key     string            `json:"key"`
-	Preset  string            `json:"preset"`
-	Vars    map[string]string `json:"vars"`
-	Prompt  string            `json:"prompt"`
-	Harness string            `json:"harness,omitempty"`
-	Model   string            `json:"model,omitempty"`
-	RunsOn  []string          `json:"runs_on,omitempty"`
+	Key      string            `json:"key"`
+	Pipeline string            `json:"pipeline,omitempty"`
+	Preset   string            `json:"preset,omitempty"`
+	Vars     map[string]string `json:"vars"`
+	Prompt   string            `json:"prompt"`
+	Harness  string            `json:"harness,omitempty"`
+	Model    string            `json:"model,omitempty"`
+	RunsOn   []string          `json:"runs_on,omitempty"`
 	// Origin is where the request came from: tickets.OriginWeb for the web
 	// app, and tickets.OriginAPI otherwise. The caller sets it, not the body.
 	Origin string `json:"-"`
@@ -36,6 +52,10 @@ type RunRequest struct {
 func (i *Intake) Run(ctx context.Context, request RunRequest, by string) (tickets.Ticket, bool, error) {
 	if request.Key == "" || len(request.Key) > maxRequestIDBytes {
 		return tickets.Ticket{}, false, invalid("key is required and at most %d bytes", maxRequestIDBytes)
+	}
+	pipeline, err := ResolvePipelineAlias(request.Pipeline, request.Preset)
+	if err != nil {
+		return tickets.Ticket{}, false, invalid("%v", err)
 	}
 	harnessName := strings.TrimSpace(request.Harness)
 	if err := factory.ValidateHarnessOverride(harnessName); err != nil {
@@ -54,7 +74,7 @@ func (i *Intake) Run(ctx context.Context, request RunRequest, by string) (ticket
 		source:  "run",
 		origin:  origin,
 		key:     "run:" + request.Key,
-		preset:  request.Preset,
+		preset:  pipeline,
 		repo:    request.Vars[repoVar],
 		vars:    request.Vars,
 		prompt:  request.Prompt,
@@ -86,7 +106,7 @@ func (i *Intake) Trigger(ctx context.Context, request TriggerRequest) (tickets.T
 		return tickets.Ticket{}, false, invalid("key is required")
 	}
 	if request.Preset == "" {
-		return tickets.Ticket{}, false, invalid("preset is required")
+		return tickets.Ticket{}, false, invalid("pipeline is required")
 	}
 	by := strings.TrimSpace(request.By)
 	if by == "" {
@@ -129,11 +149,11 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 		job.preset = defaultPreset
 	}
 	if presets == nil {
-		return tickets.Ticket{}, false, invalid("preset %q does not exist", job.preset)
+		return tickets.Ticket{}, false, invalid("pipeline %q does not exist", job.preset)
 	}
 	preset, ok := presets(job.preset)
 	if !ok {
-		return tickets.Ticket{}, false, invalid("preset %q does not exist", job.preset)
+		return tickets.Ticket{}, false, invalid("pipeline %q does not exist", job.preset)
 	}
 	repository, connected, err := i.repository(ctx, job.repo)
 	if err != nil {

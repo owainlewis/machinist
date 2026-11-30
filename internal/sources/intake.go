@@ -22,6 +22,8 @@ var ErrInvalidRequest = errors.New("invalid request")
 type AssignRequest struct {
 	RequestID   string `json:"request_id"`
 	Repo        string `json:"repo"`
+	Pipeline    string `json:"pipeline,omitempty"`
+	Preset      string `json:"preset,omitempty"`
 	IssueNumber int    `json:"issue_number,omitempty"`
 	Title       string `json:"title,omitempty"`
 	Body        string `json:"body,omitempty"`
@@ -118,17 +120,35 @@ func (i *Intake) Assign(ctx context.Context, request AssignRequest, by string) (
 		return tickets.Ticket{}, false, invalid("send either issue_number, or both title and body")
 	}
 	key := "api:" + request.RequestID
+	pipeline, err := ResolvePipelineAlias(request.Pipeline, request.Preset)
+	if err != nil {
+		return tickets.Ticket{}, false, invalid("%v", err)
+	}
 	defaultPreset, presets := i.presetConfig()
+	selected := pipeline
+	if selected == "" {
+		selected = defaultPreset
+	}
 	var resolvedVars map[string]string
-	if presets != nil {
-		if preset, ok := presets(defaultPreset); ok {
-			var err error
+	if pipeline != "" {
+		if presets == nil {
+			return tickets.Ticket{}, false, invalid("pipeline %q does not exist", selected)
+		}
+		preset, ok := presets(selected)
+		if !ok {
+			return tickets.Ticket{}, false, invalid("pipeline %q does not exist", selected)
+		}
+		if resolvedVars, err = preset.ResolveVars(nil); err != nil {
+			return tickets.Ticket{}, false, invalid("%v", err)
+		}
+	} else if presets != nil {
+		if preset, ok := presets(selected); ok {
 			if resolvedVars, err = preset.ResolveVars(nil); err != nil {
 				return tickets.Ticket{}, false, invalid("%v", err)
 			}
 		}
 	}
-	ticket := tickets.NewTicket{Source: "api", Origin: tickets.OriginAPI, Repo: repository, Title: request.Title, Body: request.Body, Agent: defaultPreset, Vars: resolvedVars, CreatedBy: by, SourceKey: key}
+	ticket := tickets.NewTicket{Source: "api", Origin: tickets.OriginAPI, Repo: repository, Title: request.Title, Body: request.Body, Agent: selected, Vars: resolvedVars, CreatedBy: by, SourceKey: key}
 	if request.IssueNumber > 0 {
 		if existing, found, err := i.existing(ctx, key, repository, request.IssueNumber); err != nil || found {
 			return existing, false, err

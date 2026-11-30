@@ -206,3 +206,71 @@ func TestFactoryUpgradeCLIHandlesUneditedEditedMissingAndForce(t *testing.T) {
 		t.Fatalf("third upgrade output = %q", stdout.String())
 	}
 }
+
+func TestInitAndUpgradePreserveLegacyPresetsLayout(t *testing.T) {
+	directory := inTempDirectory(t)
+	if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, "test"); exitCode != 0 {
+		t.Fatalf("init exit code = %d", exitCode)
+	}
+
+	// Migrate the initialized factory to legacy factory/presets/ layout with an older shipped default.yaml.
+	factoryDir := filepath.Join(directory, "factory")
+	oldDefault := []byte("description: Legacy shipped default.\nsteps:\n  - name: work\n    run: echo old\n")
+	if err := os.RemoveAll(filepath.Join(factoryDir, "pipelines")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(factoryDir, "presets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(factoryDir, "presets", "default.yaml"), oldDefault, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest, _, err := factory.LoadManifest(factoryDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(manifest.Files, "pipelines/default.yaml")
+	manifest.Files["presets/default.yaml"] = factory.HashBytes(oldDefault)
+	if err := factory.WriteManifest(factoryDir, manifest); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-running init keeps factory/presets/default.yaml and does not create factory/pipelines/default.yaml.
+	var stdout, stderr bytes.Buffer
+	if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
+		t.Fatalf("re-init exit = %d, stderr = %q", exitCode, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "kept factory/presets/default.yaml") {
+		t.Fatalf("re-init stdout missing kept factory/presets/default.yaml:\n%s", stdout.String())
+	}
+	if _, err := os.Stat(filepath.Join(factoryDir, "pipelines", "default.yaml")); err == nil {
+		t.Fatal("re-init created duplicate factory/pipelines/default.yaml")
+	}
+	if _, err := factory.Load(factoryDir); err != nil {
+		t.Fatalf("factory.Load after re-init failed: %v", err)
+	}
+
+	// Running factory upgrade updates presets/default.yaml in place without creating pipelines/default.yaml.
+	stdout.Reset()
+	stderr.Reset()
+	if exitCode := Execute(t.Context(), []string{"factory", "upgrade"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
+		t.Fatalf("upgrade exit = %d, stderr = %q", exitCode, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "updated presets/default.yaml") {
+		t.Fatalf("upgrade stdout = %q, want updated presets/default.yaml", stdout.String())
+	}
+	if _, err := os.Stat(filepath.Join(factoryDir, "pipelines", "default.yaml")); err == nil {
+		t.Fatal("upgrade created duplicate factory/pipelines/default.yaml")
+	}
+	wantDefault, _ := machinistexamples.Files.ReadFile("factory/presets/default.yaml")
+	if got, err := os.ReadFile(filepath.Join(factoryDir, "presets", "default.yaml")); err != nil || !bytes.Equal(got, wantDefault) {
+		t.Fatalf("presets/default.yaml not upgraded: err=%v", err)
+	}
+	if _, err := factory.Load(factoryDir); err != nil {
+		t.Fatalf("factory.Load after upgrade failed: %v", err)
+	}
+	updates, err := factory.Check(factoryDir)
+	if err != nil || len(updates) != 0 {
+		t.Fatalf("Check after upgrade = %+v, err = %v", updates, err)
+	}
+}

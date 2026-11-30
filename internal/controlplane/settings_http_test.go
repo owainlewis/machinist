@@ -407,21 +407,24 @@ func TestAgentsListTheirFrontMatterPromptAndUses(t *testing.T) {
 	want := []AgentView{
 		{
 			Name: "implement", Harness: "claude", Model: "opus", Prompt: "Implement the request.",
-			Presets: []string{"default", "quick"},
+			Pipelines: []string{"default", "quick"},
+			Presets:   []string{"default", "quick"},
 			Uses: []AgentUse{
-				{Preset: "default", Step: "implement", Harness: "claude", Model: "opus"},
-				{Preset: "quick", Step: "implement", Harness: "agy", Model: "gemini-4-neon-high"},
+				{Pipeline: "default", Preset: "default", Step: "implement", Harness: "claude", Model: "opus"},
+				{Pipeline: "quick", Preset: "quick", Step: "implement", Harness: "agy", Model: "gemini-4-neon-high"},
 			},
 		},
 		{
 			Name: "review", Harness: "codex", Command: "/opt/codex", Prompt: "Review the diff.",
-			Presets: []string{"default"},
-			Uses:    []AgentUse{{Preset: "default", Step: "review", Harness: "codex"}},
+			Pipelines: []string{"default"},
+			Presets:   []string{"default"},
+			Uses:      []AgentUse{{Pipeline: "default", Preset: "default", Step: "review", Harness: "codex"}},
 		},
 		{
 			Name: "unused", Harness: "pi", Prompt: "Unused instructions.",
-			Presets: []string{},
-			Uses:    []AgentUse{},
+			Pipelines: []string{},
+			Presets:   []string{},
+			Uses:      []AgentUse{},
 		},
 	}
 	if len(found.Agents) != len(want) {
@@ -429,7 +432,7 @@ func TestAgentsListTheirFrontMatterPromptAndUses(t *testing.T) {
 	}
 	for index := range want {
 		got := found.Agents[index]
-		if got.Name != want[index].Name || got.Harness != want[index].Harness || got.Model != want[index].Model || got.Command != want[index].Command || got.Prompt != want[index].Prompt || !slices.Equal(got.Presets, want[index].Presets) || !slices.Equal(got.Uses, want[index].Uses) {
+		if got.Name != want[index].Name || got.Harness != want[index].Harness || got.Model != want[index].Model || got.Command != want[index].Command || got.Prompt != want[index].Prompt || !slices.Equal(got.Pipelines, want[index].Pipelines) || !slices.Equal(got.Presets, want[index].Presets) || !slices.Equal(got.Uses, want[index].Uses) {
 			t.Fatalf("agent %d = %+v, want %+v", index, got, want[index])
 		}
 	}

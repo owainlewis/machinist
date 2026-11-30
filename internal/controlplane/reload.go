@@ -95,7 +95,7 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	if err != nil {
 		return ReloadResult{}, invalidReload(fmt.Errorf("load factory: %w", err))
 	}
-	if err := nextFactory.Validate(effectiveConfig.Server.DefaultPreset, effectiveConfig.GitHub.Repositories); err != nil {
+	if err := nextFactory.Validate(effectiveConfig.Server.EffectiveDefaultPipeline(), effectiveConfig.GitHub.Repositories); err != nil {
 		return ReloadResult{}, invalidReload(err)
 	}
 
@@ -156,7 +156,7 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 		identity,
 	)
 	s.intake.Update(
-		effectiveConfig.Server.DefaultPreset,
+		effectiveConfig.Server.EffectiveDefaultPipeline(),
 		effectiveConfig.GitHub.Repositories,
 		nextFactory.Preset,
 	)
@@ -269,8 +269,8 @@ func diffReload(prevCfg config.Config, prevKeyHash [32]byte, prevFac *factory.Fa
 	if nextCfg.Server.Factory != prevCfg.Server.Factory {
 		changed = append(changed, "server.factory")
 	}
-	if nextCfg.Server.DefaultPreset != prevCfg.Server.DefaultPreset {
-		changed = append(changed, fmt.Sprintf("server.default_preset: %s -> %s", prevCfg.Server.DefaultPreset, nextCfg.Server.DefaultPreset))
+	if nextCfg.Server.EffectiveDefaultPipeline() != prevCfg.Server.EffectiveDefaultPipeline() {
+		changed = append(changed, fmt.Sprintf("server.default_pipeline: %s -> %s", prevCfg.Server.EffectiveDefaultPipeline(), nextCfg.Server.EffectiveDefaultPipeline()))
 	}
 	if nextCfg.Server.RunDeadline() != prevCfg.Server.RunDeadline() {
 		changed = append(changed, fmt.Sprintf("server.run_timeout: %s -> %s", prevCfg.Server.RunDeadline(), nextCfg.Server.RunDeadline()))
@@ -357,10 +357,10 @@ func diffGitHubApp(prev *config.GitHubApp, prevHash [32]byte, next *config.GitHu
 }
 
 func effectiveLinearPreset(cfg config.Config) string {
-	if cfg.Linear.Preset != "" {
-		return cfg.Linear.Preset
+	if p := cfg.Linear.EffectivePipeline(); p != "" {
+		return p
 	}
-	return cfg.Server.DefaultPreset
+	return cfg.Server.EffectiveDefaultPipeline()
 }
 
 func linearPollerChanged(prevCfg config.Config, prevActive bool, nextCfg config.Config, nextActive bool) bool {
@@ -401,8 +401,8 @@ func diffLinear(prevCfg, nextCfg config.Config) string {
 	if !slices.Equal(prev.AllowedUsers, next.AllowedUsers) {
 		fields = append(fields, "allowed_users")
 	}
-	if prev.Preset != next.Preset {
-		fields = append(fields, "preset")
+	if prev.EffectivePipeline() != next.EffectivePipeline() {
+		fields = append(fields, "pipeline")
 	}
 	if !maps.Equal(prev.Projects, next.Projects) {
 		fields = append(fields, "projects")
@@ -423,10 +423,10 @@ func diffLinear(prevCfg, nextCfg config.Config) string {
 }
 
 func effectiveGitHubIssuesPreset(cfg config.Config) string {
-	if cfg.GitHubIssues.Preset != "" {
-		return cfg.GitHubIssues.Preset
+	if p := cfg.GitHubIssues.EffectivePipeline(); p != "" {
+		return p
 	}
-	return cfg.Server.DefaultPreset
+	return cfg.Server.EffectiveDefaultPipeline()
 }
 
 func effectiveGitHubIssuesRepositories(cfg config.Config) []string {
@@ -481,8 +481,8 @@ func diffGitHubIssues(prevCfg, nextCfg config.Config) string {
 	if !slices.Equal(prev.Repositories, next.Repositories) {
 		fields = append(fields, "repositories")
 	}
-	if prev.Preset != next.Preset {
-		fields = append(fields, "preset")
+	if prev.EffectivePipeline() != next.EffectivePipeline() {
+		fields = append(fields, "pipeline")
 	}
 	if prev.PollInterval() != next.PollInterval() {
 		fields = append(fields, "poll_seconds")
@@ -510,11 +510,11 @@ func diffFactory(prev, next *factory.Factory) []string {
 		newPreset, hasNew := next.Presets[name]
 		switch {
 		case !hadOld && hasNew:
-			changed = append(changed, "preset added: "+name)
+			changed = append(changed, "pipeline added: "+name)
 		case hadOld && !hasNew:
-			changed = append(changed, "preset removed: "+name)
+			changed = append(changed, "pipeline removed: "+name)
 		case !presetsEqual(oldPreset, newPreset):
-			changed = append(changed, "preset updated: "+name)
+			changed = append(changed, "pipeline updated: "+name)
 		}
 	}
 

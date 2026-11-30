@@ -123,7 +123,7 @@ func TestNewRejectsMissingHandleAndUnknownDefaultPreset(t *testing.T) {
 	}
 	loaded = testConfig()
 	loaded.Server.DefaultPreset = "ghost"
-	if _, err := New(loaded, nil, testFactory(), "v", io.Discard); err == nil || !strings.Contains(err.Error(), "default_preset") {
+	if _, err := New(loaded, nil, testFactory(), "v", io.Discard); err == nil || !strings.Contains(err.Error(), "default_pipeline") {
 		t.Fatalf("error = %v", err)
 	}
 }

@@ -40,6 +40,7 @@ type GitHubIssuesSettings struct {
 	InProgressLabel string   `json:"in_progress_label,omitempty"`
 	AllowedUsers    []string `json:"allowed_users"`
 	Repositories    []string `json:"repositories"`
+	Pipeline        string   `json:"pipeline,omitempty"`
 	Preset          string   `json:"preset,omitempty"`
 	PollSeconds     int64    `json:"poll_seconds,omitempty"`
 	MaxJobsPerHour  int      `json:"max_jobs_per_hour,omitempty"`
@@ -90,10 +91,12 @@ func (s *Server) githubSettings(w http.ResponseWriter, r *http.Request, _ string
 		issues.InProgressLabel = ghIssues.InProgressLabel
 		issues.AllowedUsers = append(issues.AllowedUsers, ghIssues.AllowedUsers...)
 		issues.Repositories = append(issues.Repositories, watchedGitHubIssueRepos(st.config)...)
-		issues.Preset = ghIssues.Preset
-		if issues.Preset == "" {
-			issues.Preset = st.config.Server.DefaultPreset
+		pipeline := ghIssues.EffectivePipeline()
+		if pipeline == "" {
+			pipeline = st.config.Server.EffectiveDefaultPipeline()
 		}
+		issues.Pipeline = pipeline
+		issues.Preset = pipeline
 		issues.PollSeconds = int64(ghIssues.PollInterval() / time.Second)
 		issues.MaxJobsPerHour = ghIssues.EffectiveMaxJobsPerHour()
 	}
@@ -164,6 +167,7 @@ type LinearSettings struct {
 	Enabled      bool            `json:"enabled"`
 	AppUserID    string          `json:"app_user_id,omitempty"`
 	AllowedUsers []string        `json:"allowed_users"`
+	Pipeline     string          `json:"pipeline,omitempty"`
 	Preset       string          `json:"preset,omitempty"`
 	Projects     []LinearProject `json:"projects"`
 	Teams        []LinearTeam    `json:"teams"`
@@ -210,10 +214,12 @@ func (s *Server) linearSettings(w http.ResponseWriter, _ *http.Request, _ string
 	if settings.Enabled {
 		settings.AppUserID = linear.AppUserID
 		settings.AllowedUsers = append(settings.AllowedUsers, linear.AllowedUsers...)
-		settings.Preset = linear.Preset
-		if settings.Preset == "" {
-			settings.Preset = st.config.Server.DefaultPreset
+		pipeline := linear.EffectivePipeline()
+		if pipeline == "" {
+			pipeline = st.config.Server.EffectiveDefaultPipeline()
 		}
+		settings.Pipeline = pipeline
+		settings.Preset = pipeline
 		for project, repository := range linear.Projects {
 			settings.Projects = append(settings.Projects, LinearProject{Project: project, Repo: repository})
 		}
@@ -438,25 +444,27 @@ func (s *Server) revokeToken(w http.ResponseWriter, r *http.Request, tokenName s
 	s.listTokens(w, r, tokenName)
 }
 
-// AgentUse is one preset step that runs an agent, with the effective harness
-// and model for that step after any preset or step overrides.
+// AgentUse is one pipeline step that runs an agent, with the effective harness
+// and model for that step after any pipeline or step overrides.
 type AgentUse struct {
-	Preset  string `json:"preset"`
-	Step    string `json:"step"`
-	Harness string `json:"harness"`
-	Model   string `json:"model,omitempty"`
+	Pipeline string `json:"pipeline"`
+	Preset   string `json:"preset"`
+	Step     string `json:"step"`
+	Harness  string `json:"harness"`
+	Model    string `json:"model,omitempty"`
 }
 
 // AgentView is one agent file: its front matter (harness, model, optional
-// command), its prompt body, and the presets and steps that run it.
+// command), its prompt body, and the pipelines and steps that run it.
 type AgentView struct {
-	Name    string     `json:"name"`
-	Harness string     `json:"harness"`
-	Model   string     `json:"model,omitempty"`
-	Command string     `json:"command,omitempty"`
-	Prompt  string     `json:"prompt"`
-	Presets []string   `json:"presets"`
-	Uses    []AgentUse `json:"uses"`
+	Name      string     `json:"name"`
+	Harness   string     `json:"harness"`
+	Model     string     `json:"model,omitempty"`
+	Command   string     `json:"command,omitempty"`
+	Prompt    string     `json:"prompt"`
+	Pipelines []string   `json:"pipelines"`
+	Presets   []string   `json:"presets"`
+	Uses      []AgentUse `json:"uses"`
 }
 
 func (s *Server) listAgents(w http.ResponseWriter, _ *http.Request, _ string) {
@@ -471,7 +479,7 @@ func (s *Server) listAgents(w http.ResponseWriter, _ *http.Request, _ string) {
 					if !slices.Contains(usedBy[agent.Name], preset.Name) {
 						usedBy[agent.Name] = append(usedBy[agent.Name], preset.Name)
 					}
-					use := AgentUse{Preset: preset.Name, Step: step.Name, Harness: agent.Harness, Model: agent.Model}
+					use := AgentUse{Pipeline: preset.Name, Preset: preset.Name, Step: step.Name, Harness: agent.Harness, Model: agent.Model}
 					if !slices.Contains(usesBy[agent.Name], use) {
 						usesBy[agent.Name] = append(usesBy[agent.Name], use)
 					}
@@ -480,13 +488,14 @@ func (s *Server) listAgents(w http.ResponseWriter, _ *http.Request, _ string) {
 		}
 		for name, agent := range st.factory.Agents {
 			agents = append(agents, AgentView{
-				Name:    name,
-				Harness: agent.Harness,
-				Model:   agent.Model,
-				Command: agent.Program,
-				Prompt:  agent.Prompt,
-				Presets: append([]string{}, usedBy[name]...),
-				Uses:    append([]AgentUse{}, usesBy[name]...),
+				Name:      name,
+				Harness:   agent.Harness,
+				Model:     agent.Model,
+				Command:   agent.Program,
+				Prompt:    agent.Prompt,
+				Pipelines: append([]string{}, usedBy[name]...),
+				Presets:   append([]string{}, usedBy[name]...),
+				Uses:      append([]AgentUse{}, usesBy[name]...),
 			})
 		}
 		sort.Slice(agents, func(a, b int) bool { return agents[a].Name < agents[b].Name })

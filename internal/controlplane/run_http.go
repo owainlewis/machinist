@@ -30,6 +30,7 @@ type job struct {
 	// such as linear. SourceURL links to the original issue or message.
 	Source    string            `json:"source"`
 	SourceURL string            `json:"source_url,omitempty"`
+	Pipeline  string            `json:"pipeline"`
 	Preset    string            `json:"preset"`
 	Harness   string            `json:"harness,omitempty"`
 	Model     string            `json:"model,omitempty"`
@@ -103,6 +104,7 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 		Key:               key,
 		Source:            ticket.Origin,
 		SourceURL:         ticket.SourceURL,
+		Pipeline:          ticket.Agent,
 		Preset:            ticket.Agent,
 		Harness:           ticket.Harness,
 		Model:             ticket.Model,

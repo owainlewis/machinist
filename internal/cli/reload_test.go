@@ -101,7 +101,7 @@ github:
 		"Reloaded:",
 		"github.repositories: added owner/two",
 		"agent updated: implement",
-		"preset added: quick",
+		"pipeline added: quick",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("reload stdout missing %q:\n%s", want, stdout.String())

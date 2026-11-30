@@ -207,6 +207,7 @@ type childStepView struct {
 // childJobView is one direct child job triggered by a parent job.
 type childJobView struct {
 	ID            string          `json:"id"`
+	Pipeline      string          `json:"pipeline"`
 	Preset        string          `json:"preset"`
 	State         string          `json:"state"`
 	Title         string          `json:"title"`
@@ -441,6 +442,7 @@ func (s *Server) childJobViews(ctx context.Context, parentID string, stateOf fun
 		}
 		views = append(views, childJobView{
 			ID:            child.ID,
+			Pipeline:      child.Agent,
 			Preset:        child.Agent,
 			State:         state,
 			Title:         child.Title,
@@ -543,7 +545,7 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		if preset, ok := loaded.Preset(existing.Agent); ok {
 			resumeIdx := presetStepIndex(preset, fromStep)
 			if resumeIdx < 0 {
-				writeError(w, http.StatusBadRequest, fmt.Errorf("step %q is not in preset %q", fromStep, existing.Agent))
+				writeError(w, http.StatusBadRequest, fmt.Errorf("step %q is not in pipeline %q", fromStep, existing.Agent))
 				return tickets.Ticket{}, false
 			}
 			checkoutIdx := presetStepIndex(preset, "checkout")
@@ -655,21 +657,21 @@ func (s *Server) approveGate(ctx context.Context, id, by, reason string) (ticket
 	}
 	loaded := s.state().factory
 	if loaded == nil {
-		return tickets.Ticket{}, fmt.Errorf("%w: preset %q is no longer in the factory; cancel this job instead", errGateUnresumable, existing.Agent)
+		return tickets.Ticket{}, fmt.Errorf("%w: pipeline %q is no longer in the factory; cancel this job instead", errGateUnresumable, existing.Agent)
 	}
 	preset, ok := loaded.Preset(existing.Agent)
 	if !ok {
-		return tickets.Ticket{}, fmt.Errorf("%w: preset %q is no longer in the factory; cancel this job instead", errGateUnresumable, existing.Agent)
+		return tickets.Ticket{}, fmt.Errorf("%w: pipeline %q is no longer in the factory; cancel this job instead", errGateUnresumable, existing.Agent)
 	}
 	gateIdx := presetStepIndex(preset, gateStep)
 	if gateIdx < 0 {
-		return tickets.Ticket{}, fmt.Errorf("%w: gate step %q is no longer in preset %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+		return tickets.Ticket{}, fmt.Errorf("%w: gate step %q is no longer in pipeline %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
 	}
 	if preset.Steps[gateIdx].Gate == nil {
-		return tickets.Ticket{}, fmt.Errorf("%w: step %q in preset %q is no longer a gate; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+		return tickets.Ticket{}, fmt.Errorf("%w: step %q in pipeline %q is no longer a gate; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
 	}
 	if gateIdx+1 >= len(preset.Steps) {
-		return tickets.Ticket{}, fmt.Errorf("%w: gate step %q has no following step in preset %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+		return tickets.Ticket{}, fmt.Errorf("%w: gate step %q has no following step in pipeline %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
 	}
 	nextStep := preset.Steps[gateIdx+1].Name
 	ticket, err := s.store.ApproveGate(ctx, id, by, reason, nextStep)
@@ -870,6 +872,7 @@ func (s *Server) listAutomations(w http.ResponseWriter, r *http.Request, _ strin
 type automationRequest struct {
 	Name     string            `json:"name"`
 	Repo     string            `json:"repo"`
+	Pipeline string            `json:"pipeline"`
 	Preset   string            `json:"preset"`
 	Prompt   string            `json:"prompt"`
 	Schedule string            `json:"schedule"`
@@ -906,17 +909,20 @@ func (s *Server) validateAutomationInput(r *http.Request, name string, req autom
 	if err != nil {
 		return tickets.Automation{}, http.StatusBadRequest, err
 	}
-	preset := strings.TrimSpace(req.Preset)
+	preset, err := sources.ResolvePipelineAlias(req.Pipeline, req.Preset)
+	if err != nil {
+		return tickets.Automation{}, http.StatusBadRequest, err
+	}
 	if preset == "" {
-		return tickets.Automation{}, http.StatusBadRequest, errors.New("preset is required")
+		return tickets.Automation{}, http.StatusBadRequest, errors.New("pipeline is required")
 	}
 	loaded := s.state().factory
 	if loaded == nil {
-		return tickets.Automation{}, http.StatusBadRequest, fmt.Errorf("preset %q does not exist", preset)
+		return tickets.Automation{}, http.StatusBadRequest, fmt.Errorf("pipeline %q does not exist", preset)
 	}
 	loadedPreset, ok := loaded.Preset(preset)
 	if !ok {
-		return tickets.Automation{}, http.StatusBadRequest, fmt.Errorf("preset %q does not exist", preset)
+		return tickets.Automation{}, http.StatusBadRequest, fmt.Errorf("pipeline %q does not exist", preset)
 	}
 	if _, err := loadedPreset.ResolveVars(req.Vars); err != nil {
 		return tickets.Automation{}, http.StatusBadRequest, err
@@ -953,6 +959,7 @@ func (s *Server) validateAutomationInput(r *http.Request, name string, req autom
 	return tickets.Automation{
 		Name:     name,
 		Repo:     canonicalRepo,
+		Pipeline: preset,
 		Preset:   preset,
 		Prompt:   prompt,
 		Schedule: schedule,
@@ -1040,13 +1047,14 @@ func (s *Server) deleteAutomation(w http.ResponseWriter, r *http.Request, tokenN
 
 func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, tokenName string) {
 	var request struct {
-		Prompt  *string            `json:"prompt"`
-		Repo    *string            `json:"repo"`
-		Preset  *string            `json:"preset"`
-		Harness *string            `json:"harness"`
-		Model   *string            `json:"model"`
-		RunsOn  *[]string          `json:"runs_on"`
-		Vars    *map[string]string `json:"vars"`
+		Prompt   *string            `json:"prompt"`
+		Repo     *string            `json:"repo"`
+		Pipeline *string            `json:"pipeline"`
+		Preset   *string            `json:"preset"`
+		Harness  *string            `json:"harness"`
+		Model    *string            `json:"model"`
+		RunsOn   *[]string          `json:"runs_on"`
+		Vars     *map[string]string `json:"vars"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -1077,19 +1085,33 @@ func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, tokenName
 		}
 		overrides.Repo = canonicalRepo
 	}
-	if request.Preset != nil {
-		preset := strings.TrimSpace(*request.Preset)
+	if request.Pipeline != nil || request.Preset != nil {
+		var p, leg string
+		if request.Pipeline != nil {
+			p = strings.TrimSpace(*request.Pipeline)
+		}
+		if request.Preset != nil {
+			leg = strings.TrimSpace(*request.Preset)
+		}
+		if request.Pipeline != nil && request.Preset != nil && p != leg {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("conflicting pipeline %q and preset %q; specify only pipeline", p, leg))
+			return
+		}
+		preset := p
 		if preset == "" {
-			writeError(w, http.StatusBadRequest, errors.New("preset cannot be empty"))
+			preset = leg
+		}
+		if preset == "" {
+			writeError(w, http.StatusBadRequest, errors.New("pipeline cannot be empty"))
 			return
 		}
 		loaded := s.state().factory
 		if loaded == nil {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("preset %q does not exist", preset))
+			writeError(w, http.StatusBadRequest, fmt.Errorf("pipeline %q does not exist", preset))
 			return
 		}
 		if _, ok := loaded.Preset(preset); !ok {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("preset %q does not exist", preset))
+			writeError(w, http.StatusBadRequest, fmt.Errorf("pipeline %q does not exist", preset))
 			return
 		}
 		overrides.Preset = preset
@@ -1134,7 +1156,14 @@ func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, tokenName
 	s.writeTicket(w, r, status, ticket)
 }
 
-// presetView is what the New job form and Settings show of a preset: its name,
+// triggerView describes a downstream pipeline trigger on /api/v1/pipelines and /api/v1/presets.
+type triggerView struct {
+	Pipeline string            `json:"pipeline"`
+	Preset   string            `json:"preset"`
+	Vars     map[string]string `json:"vars,omitempty"`
+}
+
+// presetView is what the New job form and Settings show of a pipeline: its name,
 // what it does, any inheritance or model overrides, and its steps in order.
 type presetView struct {
 	Name          string                   `json:"name"`
@@ -1145,17 +1174,17 @@ type presetView struct {
 	RunsOn        []string                 `json:"runs_on,omitempty"`
 	TimeoutMillis int64                    `json:"timeout_millis,omitempty"`
 	Inputs        map[string]factory.Input `json:"inputs,omitempty"`
-	OnMerge       []factory.TriggerSpec    `json:"on_merge,omitempty"`
+	OnMerge       []triggerView            `json:"on_merge,omitempty"`
 	Steps         []presetStepView         `json:"steps"`
 }
 
-// presetStepView is one step on /api/v1/presets: its command, any referenced
+// presetStepView is one step on /api/v1/pipelines and /api/v1/presets: its command, any referenced
 // factory scripts, timeouts, and the resolved agents it runs.
 type presetStepView struct {
 	Name              string               `json:"name"`
 	Run               string               `json:"run,omitempty"`
 	Gate              *runner.Gate         `json:"gate,omitempty"`
-	Trigger           *runner.Trigger      `json:"trigger,omitempty"`
+	Trigger           *triggerView         `json:"trigger,omitempty"`
 	Scripts           []factory.StepScript `json:"scripts,omitempty"`
 	TimeoutMillis     int64                `json:"timeout_millis,omitempty"`
 	IdleTimeoutMillis int64                `json:"idle_timeout_millis,omitempty"`
@@ -1180,11 +1209,19 @@ func presetStepViews(loaded *factory.Factory, preset factory.Preset) []presetSte
 	steps := make([]presetStepView, 0, len(preset.Steps))
 	for _, step := range preset.Steps {
 		effective := preset.EffectiveStep(step)
+		var trigger *triggerView
+		if effective.Trigger != nil {
+			trigger = &triggerView{
+				Pipeline: effective.Trigger.Preset,
+				Preset:   effective.Trigger.Preset,
+				Vars:     maps.Clone(effective.Trigger.Vars),
+			}
+		}
 		steps = append(steps, presetStepView{
 			Name:              step.Name,
 			Run:               strings.TrimRight(step.Run, "\n"),
 			Gate:              effective.Gate,
-			Trigger:           effective.Trigger,
+			Trigger:           trigger,
 			Scripts:           loaded.StepScripts(effective),
 			TimeoutMillis:     step.TimeoutMillis,
 			IdleTimeoutMillis: step.IdleTimeoutMillis,
@@ -1209,11 +1246,11 @@ func presetViews(loaded *factory.Factory) []presetView {
 				inputs[inputName] = copied
 			}
 		}
-		var onMerge []factory.TriggerSpec
+		var onMerge []triggerView
 		if len(preset.OnMerge) > 0 {
-			onMerge = make([]factory.TriggerSpec, len(preset.OnMerge))
+			onMerge = make([]triggerView, len(preset.OnMerge))
 			for i, spec := range preset.OnMerge {
-				copied := factory.TriggerSpec{Preset: spec.Preset}
+				copied := triggerView{Pipeline: spec.Preset, Preset: spec.Preset}
 				if len(spec.Vars) > 0 {
 					copied.Vars = maps.Clone(spec.Vars)
 				}
@@ -1239,7 +1276,11 @@ func presetViews(loaded *factory.Factory) []presetView {
 
 func (s *Server) listPresets(w http.ResponseWriter, _ *http.Request, _ string) {
 	st := s.state()
-	body := map[string]any{"presets": st.presets, "default": st.config.Server.DefaultPreset}
+	body := map[string]any{
+		"pipelines": st.presets,
+		"presets":   st.presets,
+		"default":   st.config.Server.EffectiveDefaultPipeline(),
+	}
 	if st.factory != nil && len(st.factory.Updates) > 0 {
 		body["updates"] = st.factory.Updates
 	}

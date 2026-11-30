@@ -36,15 +36,18 @@ func TestInitInstallsDefaultConfiguration(t *testing.T) {
 	installed := regularFiles(t, directory)
 	for _, name := range []string{
 		"config.yaml", "runner.yaml", ".machinist/runner.token", ".gitignore",
-		"factory/presets/default.yaml", "factory/prompts/rules.md", "factory/prompts/merge-policy.md", "factory/agents/implement.md", "factory/agents/publish.md", "factory/agents/merge-gate.md", "factory/scripts/checkout.sh", "factory/scripts/review.sh", "factory/scripts/revise.sh", "factory/scripts/publish.sh", "factory/scripts/merge-gate.sh",
+		"factory/pipelines/default.yaml", "factory/prompts/rules.md", "factory/prompts/merge-policy.md", "factory/agents/implement.md", "factory/agents/publish.md", "factory/agents/merge-gate.md", "factory/scripts/checkout.sh", "factory/scripts/review.sh", "factory/scripts/revise.sh", "factory/scripts/publish.sh", "factory/scripts/merge-gate.sh",
 	} {
 		if !slices.Contains(installed, name) {
 			t.Fatalf("%s is missing from %q", name, installed)
 		}
 	}
 	for _, name := range installed {
-		if strings.HasPrefix(name, "factory/presets/") && name != "factory/presets/default.yaml" {
-			t.Fatalf("init installed a preset besides default: %s", name)
+		if strings.HasPrefix(name, "factory/pipelines/") && name != "factory/pipelines/default.yaml" {
+			t.Fatalf("init installed a pipeline besides default: %s", name)
+		}
+		if strings.HasPrefix(name, "factory/presets/") {
+			t.Fatalf("fresh init should not create legacy factory/presets file: %s", name)
 		}
 	}
 	assertStarterFactoryAndTokenWork(t, directory)

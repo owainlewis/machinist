@@ -83,9 +83,9 @@ func TestNewRejectsAStepThatCouldOutliveAnAppToken(t *testing.T) {
 		loaded     *factory.Factory
 		want       string
 	}{
-		{"a step with no timeout gets the whole run_timeout", "2h", testFactory(), `preset "default" step "work" may run 2h0m0s (run_timeout)`},
-		{"a step with no timeout gets the whole preset timeout", "", preset(90*time.Minute, 0), `preset "default" step "step1" may run 1h30m0s (the preset's timeout)`},
-		{"a step timeout longer than a token", "", preset(3*time.Hour, 30*time.Minute, 2*time.Hour), `preset "default" step "step2" may run 2h0m0s (its own timeout)`},
+		{"a step with no timeout gets the whole run_timeout", "2h", testFactory(), `pipeline "default" step "work" may run 2h0m0s (run_timeout)`},
+		{"a step with no timeout gets the whole preset timeout", "", preset(90*time.Minute, 0), `pipeline "default" step "step1" may run 1h30m0s (the pipeline's timeout)`},
+		{"a step timeout longer than a token", "", preset(3*time.Hour, 30*time.Minute, 2*time.Hour), `pipeline "default" step "step2" may run 2h0m0s (its own timeout)`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := New(appConfig(t, test.runTimeout), nil, test.loaded, "v", io.Discard)

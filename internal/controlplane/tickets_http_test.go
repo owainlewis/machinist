@@ -726,9 +726,10 @@ func TestPresetsRouteListsEachPresetsSteps(t *testing.T) {
 		t.Fatalf("status = %d: %s", response.StatusCode, body)
 	}
 	// Each step names its command, referenced scripts, and the agents it runs.
-	want := `{"default":"default","presets":[` +
+	items := `[` +
 		`{"name":"default","description":"Do the work.","steps":[{"name":"work","run":"review.sh","scripts":[{"path":"scripts/review.sh","content":"#!/bin/sh\nmachinist agent review\nmachinist   agent revise\nmachinist agent ghost\n"}],"agents":[{"name":"review","harness":"agy","model":"gemini-4-neon-high"},{"name":"revise","harness":"codex"}]}]},` +
-		`{"name":"spec","description":"Write a spec.","steps":[{"name":"checkout","run":"checkout.sh","agents":[]},{"name":"write","run":"machinist agent writer","agents":[{"name":"writer","harness":"claude"}]}]}]}`
+		`{"name":"spec","description":"Write a spec.","steps":[{"name":"checkout","run":"checkout.sh","agents":[]},{"name":"write","run":"machinist agent writer","agents":[{"name":"writer","harness":"claude"}]}]}]`
+	want := `{"default":"default","pipelines":` + items + `,"presets":` + items + `}`
 	if strings.TrimSpace(string(body)) != want {
 		t.Fatalf("body = %s\nwant = %s", body, want)
 	}
@@ -780,7 +781,7 @@ func TestPresetsRouteResolvesExtendsAndHarnessModelOverrides(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d: %s", response.StatusCode, body)
 	}
-	want := `{"default":"default","presets":[` +
+	items := `[` +
 		`{"name":"default","description":"Default pipeline.","timeout_millis":3600000,"steps":[` +
 		`{"name":"checkout","run":"checkout.sh","timeout_millis":300000,"agents":[]},` +
 		`{"name":"implement","run":"machinist agent implement","agents":[{"name":"implement","harness":"claude"}]},` +
@@ -788,7 +789,8 @@ func TestPresetsRouteResolvesExtendsAndHarnessModelOverrides(t *testing.T) {
 		`{"name":"neon","description":"Default pipeline on Antigravity (Gemini 4 Neon).","extends":"default","harness":"agy","model":"gemini-4-neon-high","timeout_millis":3600000,"steps":[` +
 		`{"name":"checkout","run":"checkout.sh","timeout_millis":300000,"agents":[]},` +
 		`{"name":"implement","run":"machinist agent implement","agents":[{"name":"implement","harness":"agy","model":"gemini-4-neon-high"}]},` +
-		`{"name":"review","run":"review.sh","scripts":[{"path":"scripts/review.sh","content":"#!/bin/sh\nmachinist agent review\n"}],"agents":[{"name":"review","harness":"claude","model":"opus"}]}]}]}`
+		`{"name":"review","run":"review.sh","scripts":[{"path":"scripts/review.sh","content":"#!/bin/sh\nmachinist agent review\n"}],"agents":[{"name":"review","harness":"claude","model":"opus"}]}]}]`
+	want := `{"default":"default","pipelines":` + items + `,"presets":` + items + `}`
 	if strings.TrimSpace(string(body)) != want {
 		t.Fatalf("body = %s\nwant = %s", body, want)
 	}
