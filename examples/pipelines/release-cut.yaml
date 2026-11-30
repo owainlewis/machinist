@@ -1,13 +1,13 @@
-# Parameterized release workflow: demonstrates required and optional preset
+# Parameterized release workflow: demonstrates required and optional pipeline
 # inputs ($MACHINIST_INPUT_RELEASE_TAG and $MACHINIST_INPUT_ENVIRONMENT), a
-# human approval gate, and a mid-preset `trigger:` step that hands off to
+# human approval gate, and a mid-pipeline `trigger:` step that hands off to
 # `staged-deploy` with matching parent inputs.
 #
 # Because `release_tag` has no default, callers must provide it via New job, the
-# Run API, MCP, or an automation's `vars:`. Presets with required inputs cannot
-# be configured as server.default_preset, linear.preset, or github_issues.preset.
+# Run API, MCP, or an automation's `vars:`. Pipelines with required inputs cannot
+# be configured as server.default_pipeline, linear.pipeline, or github_issues.pipeline.
 #
-# Copy both release-cut.yaml and staged-deploy.yaml to factory/presets/ and run
+# Copy both release-cut.yaml and staged-deploy.yaml to factory/pipelines/ and run
 # `machinist reload`.
 description: Prepare a versioned release from required inputs, wait for approval, and trigger staged-deploy.
 timeout: 30m

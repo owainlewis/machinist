@@ -2,8 +2,8 @@
 # for a person to approve it (freeing the runner slot while waiting), then run
 # the default implement, review, revise, publish, merge-gate, and merge steps.
 #
-# Copy this file to factory/presets/spec-and-build.yaml and copy
-# examples/presets/agents/spec.md to factory/agents/spec.md, then run
+# Copy this file to factory/pipelines/spec-and-build.yaml and copy
+# examples/pipelines/agents/spec.md to factory/agents/spec.md, then run
 # `machinist reload`.
 description: Draft a spec and wait for human approval before implementing and opening a pull request.
 extends: default

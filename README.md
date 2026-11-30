@@ -12,11 +12,11 @@ early-access, open-source software.
 - **Runs anywhere.** A runner is a small daemon that asks the control plane for runs. Start
   one on a Mac, a VM, Docker (with optional gVisor), or Kubernetes. The control plane treats
   them all the same.
-- **Steps you define.** A preset is a list of steps: clone, implement, review, revise, open a
+- **Steps you define.** A pipeline is a list of steps: clone, implement, review, revise, open a
   pull request, check risk with a merge gate, and merge — or pause at an explicit approval gate
   (`gate:`) and chain downstream jobs with `trigger:` and `on_merge:`. Each step runs an agent
   (`claude`, `codex`, `pi`, or `agy`, with its own model and prompt) or a shell command. A test
-  step is a check an agent cannot skip. See [Preset recipes](docs/presets.md).
+  step is a check an agent cannot skip. See [Pipeline recipes](docs/pipelines.md).
 - **Any trigger.** The web app (**New job** and **Automations**),
   [GitHub Issues](docs/github-issues.md), [Linear](docs/linear.md), a schedule, an
   [MCP](docs/mcp.md) bot, or `curl` against the [run API](docs/run-api.md).
@@ -27,8 +27,8 @@ early-access, open-source software.
 
 **Supported harnesses:** <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-claude-dark.svg"><img src=".github/assets/harness-claude-light.svg" alt="Claude logo" height="20" align="top"></picture> Claude Code by Anthropic, <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-openai-dark.svg"><img src=".github/assets/harness-openai-light.svg" alt="OpenAI logo" height="20" align="top"></picture> Codex by OpenAI, <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-google-dark.svg"><img src=".github/assets/harness-google-light.svg" alt="Google logo" height="20" align="top"></picture> Antigravity by Google, and Pi. Logos belong to their owners. Machinist is not made by or tied to these companies.
 
-Send the work to the [run API](docs/run-api.md), or let an automation or issue tracker start it. The job works on its own branch, and the default preset opens one pull request.
-Each step runs headless without mid-step Q&A; add a [`gate:` step](docs/factory.md#approval-gates) to a preset when you want a job to pause for human approval before continuing.
+Send the work to the [run API](docs/run-api.md), or let an automation or issue tracker start it. The job works on its own branch, and the default pipeline opens one pull request.
+Each step runs headless without mid-step Q&A; add a [`gate:` step](docs/factory.md#approval-gates) to a pipeline when you want a job to pause for human approval before continuing.
 
 See [Vision](VISION.md) for what Machinist is for, where it is, and what comes next.
 
@@ -77,7 +77,7 @@ its configuration, so keep that directory in git and run every command below fro
 ```text
 config.yaml          the control plane
 runner.yaml          a local runner
-factory/presets/     the default preset, a short list of steps
+factory/pipelines/   the default pipeline, a short list of steps
 factory/agents/      the agents those steps run: harness, model and prompt
 factory/prompts/     rules every agent follows
 factory/scripts/     the shell those steps run
@@ -141,19 +141,19 @@ with client credentials, so Machinist gets and renews its own Linear token.
 Jobs start from the web app (**New job** or **Automations**), the [run API](docs/run-api.md),
 [MCP](docs/mcp.md), a schedule, [GitHub Issues](docs/github-issues.md),
 [Linear](docs/linear.md), or downstream [`trigger:` / `on_merge`](docs/factory.md#triggers-and-on_merge)
-presets. Steps run headless; a job pauses only when its preset defines an explicit
+pipelines. Steps run headless; a job pauses only when its pipeline defines an explicit
 [approval gate](docs/factory.md#approval-gates). When an agent has to guess, it lists each guess
 under **Assumptions** in the pull request.
 
 | Page | What it does |
 | --- | --- |
 | Dashboard | Three views (**Overview**, **Models**, and **Spending**) over 7, 14, or 30 days: time to merge, human touches, waiting gate count, pull requests opened and merged, success rate, run and wait times, per-harness/model comparisons, daily spend, cost per merged pull request, and tokens |
-| Jobs | Every job as a 4-column board (**Queued**, **Running**, **Review**, **Done**) or paginated list, with source (`Web`, `API`, `Schedule`, `Trigger`, `GitHub`, `Linear`), repository, preset, pull request, state (`Waiting` with a `Gate` badge for approval gates, `Waiting for CI`, or `Needs you`), and merge-gate risk badge (`Low`, `Medium`, `High`) |
-| Automations | Saved and scheduled jobs from the database or `factory/automations/`. Create, edit, and run them on demand, as-is or with one-off prompt, harness, model, `runs_on`, or preset input overrides |
-| New job | Pick a repository, choose a preset (with fields for any declared preset `inputs`), write a prompt, and start a job |
+| Jobs | Every job as a 4-column board (**Queued**, **Running**, **Review**, **Done**) or paginated list, with source (`Web`, `API`, `Schedule`, `Trigger`, `GitHub`, `Linear`), repository, pipeline, pull request, state (`Waiting` with a `Gate` badge for approval gates, `Waiting for CI`, or `Needs you`), and merge-gate risk badge (`Low`, `Medium`, `High`) |
+| Automations | Saved and scheduled jobs from the database or `factory/automations/`. Create, edit, and run them on demand, as-is or with one-off prompt, harness, model, `runs_on`, or pipeline input overrides |
+| New job | Pick a repository, choose a pipeline (with fields for any declared pipeline `inputs`), write a prompt, and start a job |
 | Job | One job: result, **Gate** panel when `Waiting` (showing details and **Approve** / **Deny** controls), merge-gate verdict and reason, parent and triggered child job links, prompt, steps and their status (including `Waiting` and `Held`), and every run with live step output. **Run again** starts an ended job again |
 | Runners | Each runner (`local`, `docker`, `docker (runsc)`, or `kubernetes`), its labels, harnesses, busy slots, and queue wait times |
-| Settings | Setup checks (`Overview`), projects (repositories), GitHub App and auto-merge mode (`GitHub`), Linear, tokens (including `read` and `run` scopes), team and invites, presets and agents, and account |
+| Settings | Setup checks (`Overview`), projects (repositories), GitHub App and auto-merge mode (`GitHub`), Linear, tokens (including `read` and `run` scopes), team and invites, pipelines and agents, and account |
 
 To stop a job, call `POST /machinist/jobs/{id}/cancel`. To run an ended job again, call
 `POST /machinist/jobs/{id}/rerun`. After editing `config.yaml` or `factory/`, run
@@ -161,7 +161,7 @@ To stop a job, call `POST /machinist/jobs/{id}/cancel`. To run an ended job agai
 and `server.public_url` in `config.yaml` to send a Slack-compatible webhook when a job needs a
 person or fails.
 
-Every job uses the `default` preset unless it names another: `checkout`, `implement`,
+Every job uses the `default` pipeline unless it names another: `checkout`, `implement`,
 `review`, `revise`, `publish`, `merge-gate`, and `merge`. When `github.auto_merge` is `true`
 (the default), a pull request merges once its checks pass, `review` accepts it, and
 `merge-gate` marks it `low` risk. Medium- or high-risk pull requests stay open in **Review**
@@ -172,8 +172,8 @@ or a parallel merge causes a conflict, **PR Steward** starts a fix run on the sa
 `factory/prompts/merge-policy.md`. Set `github.auto_merge: false` for **observe mode**:
 `merge-gate` still comments its verdict on every pull request, and leaves every pull request
 open for a person. See [Merge gate and policy](docs/factory.md#merge-gate-and-policy),
-[Merge policies](docs/merge-policies.md), and [Preset recipes](docs/presets.md). Add a preset to
-`factory/presets/` only when a job needs different steps.
+[Merge policies](docs/merge-policies.md), and [Pipeline recipes](docs/pipelines.md). Add a pipeline to
+`factory/pipelines/` only when a job needs different steps (legacy `factory/presets/` remains supported).
 
 ### Start jobs from GitHub Issues
 
@@ -201,7 +201,7 @@ cd internal/controlplane/web && npm ci && npm test
 The Go tests run whole jobs end to end with fake `claude` and `gh` commands and a local
 Git remote. See [Development](docs/development.md).
 
-The default preset runs `review` with a second agent, runs `revise` to fix what `review` found
+The default pipeline runs `review` with a second agent, runs `revise` to fix what `review` found
 and reviews again, opens one pull request in `publish`, and runs `merge-gate` without GitHub
 credentials to judge risk against `.machinist/merge-policy.md` on the default branch (or
 `factory/prompts/merge-policy.md`). Then `machinist merge` posts the merge-gate comment and
@@ -213,7 +213,7 @@ what can merge. See [Security](SECURITY.md).
 
 ## How it fits together
 
-One control plane holds jobs, runs, and presets, backed by SQLite or PostgreSQL. It never runs
+One control plane holds jobs, runs, and pipelines, backed by SQLite or PostgreSQL. It never runs
 a step. Runners on Macs, VMs, Docker (with optional gVisor), or Kubernetes dial out and ask for
 runs. See [Architecture](ARCHITECTURE.md).
 
@@ -227,8 +227,8 @@ runs. See [Architecture](ARCHITECTURE.md).
 | [MCP](docs/mcp.md) | Letting bots list, run, watch and cancel jobs over MCP |
 | [GitHub Issues](docs/github-issues.md) | Starting jobs by labeling GitHub issues |
 | [Linear](docs/linear.md) | Starting jobs by delegating or assigning Linear issues |
-| [Factory files](docs/factory.md) | Presets, agents, gates, triggers, merge gate, PR Steward and automations |
-| [Preset recipes](docs/presets.md) | Copy-paste presets for cross-model review, approval gates, deploys, inputs and observe mode |
+| [Factory files](docs/factory.md) | Pipelines, agents, gates, triggers, merge gate, PR Steward and automations |
+| [Pipeline recipes](docs/pipelines.md) | Copy-paste pipelines for cross-model review, approval gates, deploys, inputs and observe mode |
 | [Merge policies](docs/merge-policies.md) | Risk-based merge policies and starter templates |
 | [Runners](docs/runners.md) | Adding local, Docker (with optional gVisor), and Kubernetes runners |
 | [Credentials](docs/credentials.md) | Which credential to use, and why |

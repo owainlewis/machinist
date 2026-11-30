@@ -123,7 +123,7 @@ linear:
 | --- | --- |
 | `app_user_id` | The Machinist app's Linear user. Delegating or assigning an issue to it starts a job |
 | `allowed_users` | The Linear user IDs who may start jobs. A delegation or assignment by anyone else is ignored |
-| `preset` | The preset Linear jobs use. Defaults to `server.default_preset`. Cannot declare required [preset inputs](factory.md#preset-inputs) (inputs with no `default:`) |
+| `pipeline` | The pipeline Linear jobs use (legacy alias: `preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`) |
 | `projects` | Linear project, by name or ID, to repository. Names match in any case. Each repository must be in `github.repositories` or **Settings → Projects** |
 | `teams` | Linear team key to repository, for issues whose project is not in `projects`. Each repository must be in `github.repositories` or **Settings → Projects** |
 | `poll_interval` | Time between polls. Defaults to `60s`, and must be at least `10s` |
@@ -132,14 +132,14 @@ linear:
 Set `projects`, `teams` or both. Startup stops if only one of `LINEAR_CLIENT_ID` and
 `LINEAR_CLIENT_SECRET` is set, if no credentials are set, if `app_user_id` or
 `allowed_users` is empty, if a project's or team's repository is not connected, if the
-preset does not exist, or if the preset declares required inputs with no `default:`.
+pipeline does not exist, or if the pipeline declares required inputs with no `default:`.
 
 ### 5. Check that it works
 
 1. If you just added or changed `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET` in the
    environment, restart the control plane so it reads them. Once the credentials are loaded,
    future edits to the `linear` section in `config.yaml` (`projects`, `teams`, `allowed_users`,
-   `preset`, `poll_interval`, `max_jobs_per_hour`) apply live with `machinist reload` without a
+   `pipeline`, `poll_interval`, `max_jobs_per_hour`) apply live with `machinist reload` without a
    restart. Open **Settings → Linear** in the web app. It should say **On** and list your teams.
 2. In Linear, make a small test issue in a connected team, such as "Add a sentence to the
    README saying hello". Delegate or assign it to Machinist.

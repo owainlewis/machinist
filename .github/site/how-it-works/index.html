@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="How Machinist turns a coding task into a pull request: the steps a job runs, presets and agents in files, and the run API.">
+    <meta name="description" content="How Machinist turns a coding task into a pull request: the steps a job runs, pipelines and agents in files, and the run API.">
     <meta name="theme-color" content="#161618">
     <meta name="color-scheme" content="dark">
     <title>How it works | Machinist</title>
@@ -40,11 +40,11 @@
         </ol>
       </section>
 
-      <section class="section split" id="presets" aria-labelledby="presets-title">
+      <section class="section split" id="pipelines" aria-labelledby="pipelines-title">
         <div class="split-copy">
-          <span class="kicker">Presets and agents</span>
-          <h2 id="presets-title">You set the steps in files</h2>
-          <p>A preset is a list of steps in YAML. A step runs a shell script or an agent. An agent is a Markdown file. It holds a prompt. Its header names the harness and the model. One step can use Claude Code and the next can use Codex.</p>
+          <span class="kicker">Pipelines and agents</span>
+          <h2 id="pipelines-title">You set the steps in files</h2>
+          <p>A pipeline is a list of steps in YAML. A step runs a shell script or an agent. An agent is a Markdown file. It holds a prompt. Its header names the harness and the model. One step can use Claude Code and the next can use Codex.</p>
           <ul class="check-list">
             <li>To change the steps, edit a file</li>
             <li>Keep the files in git and review them like code</li>
@@ -54,7 +54,7 @@
         </div>
         <div class="code-stack">
           <div class="code-window">
-            <div class="code-bar"><span>factory/presets/default.yaml</span></div>
+            <div class="code-bar"><span>factory/pipelines/default.yaml</span></div>
 <pre><code><span class="c-key">description</span>: Make the change, review it and ship it.
 <span class="c-key">steps</span>:
   - <span class="c-key">name</span>: checkout

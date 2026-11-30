@@ -3,7 +3,7 @@
 # on GitHub, and ALWAYS leaves the pull request open for a person — even when
 # `github.auto_merge: true` is enabled in config.yaml.
 #
-# Copy to factory/presets/pr-only-observe.yaml and run `machinist reload`.
+# Copy to factory/pipelines/pr-only-observe.yaml and run `machinist reload`.
 description: Run the default workflow and merge-gate checks in observe mode, always leaving the pull request open for a person.
 extends: default
 

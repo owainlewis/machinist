@@ -160,14 +160,14 @@ echo '{"type":"result","subtype":"success","num_turns":2,"duration_ms":1000,"tot
 `
 }
 
-// shippedFactory copies the presets that ship in examples/factory.
+// shippedFactory copies the starter factory that ships in examples/factory.
 func shippedFactory(t *testing.T, directory string) {
 	t.Helper()
 	files, err := fs.Sub(machinistexamples.Files, "factory")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, shipped := range []string{"agents", "presets", "prompts", "scripts"} {
+	for _, shipped := range []string{"agents", "pipelines", "prompts", "scripts"} {
 		err = fs.WalkDir(files, shipped, func(name string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {
 				return err
