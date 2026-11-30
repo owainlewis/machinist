@@ -700,3 +700,114 @@ func TestOnMergeTransientFailureAndRestartRecovery(t *testing.T) {
 		}
 	})
 }
+
+func TestOnMergeInheritedNonEmptyDefaultRejectsEmptyAndDeliversDefault(t *testing.T) {
+	ctx := t.Context()
+	store, err := tickets.Open(filepath.Join(t.TempDir(), "machinist.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	fac := &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"feature": {
+				Name:        "feature",
+				Description: "Feature preset inheriting environment to on_merge deploy.",
+				Inputs: map[string]factory.Input{
+					"environment": {Description: "Env", Default: strPtr("staging")},
+				},
+				OnMerge: []factory.TriggerSpec{
+					{Preset: "deploy"},
+				},
+				Steps: []runner.Step{
+					{Name: "work", Run: "true"},
+				},
+			},
+			"deploy": {
+				Name:        "deploy",
+				Description: "Deploy preset requiring environment.",
+				Inputs: map[string]factory.Input{
+					"environment": {Description: "Required env"},
+				},
+				Steps: []runner.Step{
+					{Name: "deploy", Run: "true"},
+				},
+			},
+		},
+		Files: map[string]string{},
+	}
+
+	intake := &sources.Intake{
+		Store:         store,
+		DefaultPreset: "feature",
+		Repositories:  []string{"owner/repo"},
+		Presets:       fac.Preset,
+	}
+
+	// Empty caller override for inherited required input is rejected up front instead
+	// of producing a parent job that silently drops its on_merge child.
+	if _, _, err := intake.Run(ctx, sources.RunRequest{
+		Key:    "onmerge-empty-env",
+		Preset: "feature",
+		Vars:   map[string]string{"repo": "owner/repo", "environment": ""},
+		Prompt: "Empty env should fail",
+	}, "alice"); !errors.Is(err, sources.ErrInvalidRequest) {
+		t.Fatalf("Run with empty inherited input err = %v, want ErrInvalidRequest", err)
+	}
+
+	// Default value is preserved and delivered cleanly to the on_merge child.
+	parent, _, err := intake.Run(ctx, sources.RunRequest{
+		Key:    "onmerge-default-env",
+		Preset: "feature",
+		Vars:   map[string]string{"repo": "owner/repo"},
+		Prompt: "Default env should trigger deploy",
+	}, "alice")
+	if err != nil {
+		t.Fatalf("Run with default env: %v", err)
+	}
+	if _, err := store.QueueRun(ctx, parent.ID, protocol.StepsHarness); err != nil {
+		t.Fatal(err)
+	}
+	const sha = "def1111111111111111111111111111111111111"
+	eng := engine.New(engine.Options{
+		Store:      store,
+		Factory:    fac,
+		RunTimeout: 30 * time.Minute,
+		Handle:     "machinist-bot",
+		FindPR: func(context.Context, string, string) (*engine.PR, error) {
+			return &engine.PR{Number: 12, Merged: true, MergeSHA: sha, ChangedAt: time.Now().UTC()}, nil
+		},
+		Trigger: func(ctx context.Context, req engine.TriggerRequest) (tickets.Ticket, bool, error) {
+			tk, created, err := intake.Trigger(ctx, sources.TriggerRequest{
+				Key:            req.Key,
+				Preset:         req.Preset,
+				Repo:           req.Repo,
+				Prompt:         req.Prompt,
+				Vars:           req.Vars,
+				ParentTicketID: req.ParentTicketID,
+				MergeSHA:       req.MergeSHA,
+				SourceURL:      req.SourceURL,
+				By:             req.By,
+			})
+			if errors.Is(err, sources.ErrInvalidRequest) {
+				return tk, created, errors.Join(engine.ErrPermanentTrigger, err)
+			}
+			return tk, created, err
+		},
+	})
+	req, err := eng.Assign(ctx, "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || req == nil {
+		t.Fatalf("Assign = (%+v, %v)", req, err)
+	}
+	if err := eng.Complete(ctx, req.RunID, protocol.Completion{
+		State:  tickets.RunSucceeded,
+		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Merged."},
+	}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	children, err := store.ChildTickets(ctx, parent.ID)
+	if err != nil || len(children) != 1 || children[0].Agent != "deploy" || children[0].Vars["environment"] != "staging" {
+		t.Fatalf("children = %+v (err=%v), want 1 deploy child with environment=staging", children, err)
+	}
+}

@@ -867,3 +867,208 @@ func TestBuildChildStepsApprovedThenCancelledKeepsPostGateStepsSkipped(t *testin
 		t.Fatalf("cancelled-after-approval child steps = %+v, want %+v", got, wantCancelled)
 	}
 }
+
+func TestReloadAndHTTPRejectEmptyInheritedTriggerAndOnMergeInputs(t *testing.T) {
+	rf := newReloadFixture(t)
+	presetsDir := filepath.Join(rf.factoryDir, "presets")
+	automationsDir := filepath.Join(rf.factoryDir, "automations")
+	if err := os.MkdirAll(automationsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, filepath.Join(presetsDir, "deploy.yaml"), `description: Deploy target.
+inputs:
+  environment:
+    description: Required target environment
+steps:
+  - name: deploy
+    run: echo deploy
+`)
+
+	// 1. Reload rejects empty inherited default for trigger step.
+	writeFile(t, filepath.Join(presetsDir, "default.yaml"), `description: Default with empty inherited default.
+inputs:
+  environment:
+    default: ""
+steps:
+  - name: build
+    run: echo build
+  - name: kick-deploy
+    trigger: deploy
+`)
+	if status, _, errMsg := rf.postReload(t, rf.token); status != http.StatusBadRequest || !strings.Contains(errMsg, "requires non-empty input") {
+		t.Fatalf("reload with empty inherited trigger default = (%d, %q), want 400 requires non-empty input", status, errMsg)
+	}
+
+	// 2. Reload rejects empty inherited default for on_merge rule.
+	writeFile(t, filepath.Join(presetsDir, "default.yaml"), `description: Default with empty inherited on_merge default.
+inputs:
+  environment:
+    default: ""
+on_merge:
+  preset: deploy
+steps:
+  - name: build
+    run: echo build
+`)
+	if status, _, errMsg := rf.postReload(t, rf.token); status != http.StatusBadRequest || !strings.Contains(errMsg, "requires non-empty input") {
+		t.Fatalf("reload with empty inherited on_merge default = (%d, %q), want 400 requires non-empty input", status, errMsg)
+	}
+
+	// 3. Reload accepts optional parent inputs with non-empty defaults (trigger, on_merge, extends, chained).
+	writeFile(t, filepath.Join(presetsDir, "default.yaml"), `description: Default with trigger and on_merge inheriting staging.
+inputs:
+  environment:
+    default: staging
+  notes:
+    default: ""
+on_merge:
+  preset: deploy
+steps:
+  - name: build
+    run: echo build
+  - name: kick-deploy
+    trigger: deploy
+`)
+	writeFile(t, filepath.Join(presetsDir, "extended.yaml"), `extends: default
+`)
+	writeFile(t, filepath.Join(presetsDir, "chained.yaml"), `description: Chained entry preset.
+inputs:
+  environment:
+    default: dev
+steps:
+  - name: kick-default
+    trigger: default
+`)
+	if status, _, errMsg := rf.postReload(t, rf.token); status != http.StatusOK {
+		t.Fatalf("reload with valid non-empty defaults = (%d, %q), want 200", status, errMsg)
+	}
+
+	// 4. Reload rejects file automation that overrides inherited required input to "".
+	badAutoPath := filepath.Join(automationsDir, "bad.md")
+	writeFile(t, badAutoPath, "---\nrepo: owner/alpha\npreset: default\nvars:\n  environment: \"\"\n---\nRun bad deploy.\n")
+	if status, _, errMsg := rf.postReload(t, rf.token); status != http.StatusBadRequest || !strings.Contains(errMsg, "must not be empty") {
+		t.Fatalf("reload with empty file automation var = (%d, %q), want 400 must not be empty", status, errMsg)
+	}
+	if err := os.Remove(badAutoPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. POST /machinist/run rejects empty caller override on default (both explicit and omitted),
+	//    extended, and chained presets.
+	for _, presetName := range []string{"", "default", "extended", "chained"} {
+		resp, body := rf.call(t, http.MethodPost, "/machinist/run", rf.token, map[string]any{
+			"key":    "empty-override-" + presetName,
+			"preset": presetName,
+			"vars":   map[string]string{"repo": "owner/alpha", "environment": ""},
+			"prompt": "Empty override should be rejected",
+		})
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "must not be empty") {
+			t.Fatalf("POST /machinist/run (%q, env=\"\") = (%d, %s), want 400 must not be empty", presetName, resp.StatusCode, body)
+		}
+	}
+
+	// 6. MCP run_job rejects empty caller override.
+	mcpResult := rf.mcpTool(t, rf.token, "run_job", map[string]any{
+		"repo":   "owner/alpha",
+		"preset": "default",
+		"vars":   map[string]string{"environment": ""},
+		"prompt": "Empty MCP override should fail",
+	})
+	if !mcpResult.IsError || !strings.Contains(mcpResult.Content[0].Text, "must not be empty") {
+		t.Fatalf("MCP run_job(env=\"\") = %+v, want error containing must not be empty", mcpResult)
+	}
+
+	// 7. UI automation create rejects empty caller override; valid creation succeeds;
+	//    UI automation update rejects empty override; POST /api/v1/automations/{name}/run rejects empty override.
+	resp, body := rf.call(t, http.MethodPost, "/api/v1/automations", rf.token, map[string]any{
+		"name":   "deploy-auto",
+		"repo":   "owner/alpha",
+		"preset": "default",
+		"prompt": "Deploy nightly",
+		"vars":   map[string]string{"environment": ""},
+	})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "must not be empty") {
+		t.Fatalf("POST /api/v1/automations (env=\"\") = (%d, %s), want 400 must not be empty", resp.StatusCode, body)
+	}
+
+	resp, body = rf.call(t, http.MethodPost, "/api/v1/automations", rf.token, map[string]any{
+		"name":   "deploy-auto",
+		"repo":   "owner/alpha",
+		"preset": "default",
+		"prompt": "Deploy nightly",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/v1/automations (default) = (%d, %s), want 201", resp.StatusCode, body)
+	}
+
+	resp, body = rf.call(t, http.MethodPut, "/api/v1/automations/deploy-auto", rf.token, map[string]any{
+		"repo":   "owner/alpha",
+		"preset": "default",
+		"prompt": "Deploy nightly",
+		"vars":   map[string]string{"environment": ""},
+	})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "must not be empty") {
+		t.Fatalf("PUT /api/v1/automations/deploy-auto (env=\"\") = (%d, %s), want 400 must not be empty", resp.StatusCode, body)
+	}
+
+	resp, body = rf.call(t, http.MethodPost, "/api/v1/automations/deploy-auto/run", rf.token, map[string]any{
+		"vars": map[string]string{"environment": ""},
+	})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "must not be empty") {
+		t.Fatalf("POST /api/v1/automations/deploy-auto/run (env=\"\") = (%d, %s), want 400 must not be empty", resp.StatusCode, body)
+	}
+
+	// 8. Submitting default (without empty override) creates the parent job and delivers the child trigger.
+	runnerToken := rf.newToken(t, "runner-inherited", tickets.RoleRunner)
+	resp, body = rf.call(t, http.MethodPost, "/machinist/run", rf.token, map[string]any{
+		"key":    "valid-default-inherited",
+		"preset": "default",
+		"vars":   map[string]string{"repo": "owner/alpha", "notes": ""},
+		"prompt": "Ship with inherited default",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /machinist/run (default) = (%d, %s), want 201", resp.StatusCode, body)
+	}
+	var parent job
+	if err := json.Unmarshal(body, &parent); err != nil {
+		t.Fatal(err)
+	}
+	if err := rf.server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	resp, body = rf.call(t, http.MethodPost, "/api/v1/runners/poll", runnerToken, protocol.PollRequest{Harnesses: []string{protocol.StepsHarness}})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("poll = (%d, %s)", resp.StatusCode, body)
+	}
+	var runReq runner.RunRequest
+	if err := json.Unmarshal(body, &runReq); err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := rf.call(t, http.MethodPost, "/api/v1/runs/"+runReq.RunID+"/complete", runnerToken, protocol.Completion{
+		State:  tickets.RunSucceeded,
+		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Done."},
+		Triggers: []protocol.TriggerRequest{
+			{Step: "kick-deploy", Preset: "deploy"},
+		},
+	}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete = (%d, %s)", resp.StatusCode, body)
+	}
+	children, err := rf.store.ChildTickets(t.Context(), parent.ID)
+	if err != nil || len(children) != 1 || children[0].Agent != "deploy" || children[0].Vars["environment"] != "staging" {
+		t.Fatalf("children = %+v (err=%v), want 1 deploy child with environment=staging", children, err)
+	}
+
+	// 9. Running the automation without an empty override succeeds with the non-empty default.
+	resp, body = rf.call(t, http.MethodPost, "/api/v1/automations/deploy-auto/run", rf.token, map[string]any{})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/v1/automations/deploy-auto/run (default) = (%d, %s), want 201", resp.StatusCode, body)
+	}
+	var autoTicket tickets.Ticket
+	if err := json.Unmarshal(body, &autoTicket); err != nil {
+		t.Fatal(err)
+	}
+	if autoTicket.Vars["environment"] != "staging" {
+		t.Fatalf("automation ticket vars = %+v, want environment=staging", autoTicket.Vars)
+	}
+}
