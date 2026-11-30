@@ -805,7 +805,7 @@ test("JobView renders parent job link and inline chained pipeline cards below th
     children: [
       {
         id: "t_child_1",
-        preset: "gpu-tests",
+        pipeline: "gpu-tests",
         state: "running",
         title: "Ship billing v2",
         runner: "vm-gpu-1",
@@ -843,6 +843,7 @@ test("JobView renders parent job link and inline chained pipeline cards below th
     ],
   };
   const parentHTML = renderToStaticMarkup(React.createElement(JobView, { detail: parentDetail }));
+  assert.match(parentHTML, /<dt>Pipeline<\/dt><dd>feature<\/dd>/);
   assert.doesNotMatch(parentHTML, /Parent job/);
   assert.match(parentHTML, /<section class="chained-pipelines" aria-labelledby="job-chained">/);
   assert.ok(parentHTML.indexOf("Attempt 1") < parentHTML.indexOf("chained-pipelines"), "chained pipelines appear connected below the parent pipeline");

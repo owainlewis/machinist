@@ -7,9 +7,17 @@ test("the dashboard, jobs, automations, the new job form and runners are address
 });
 
 test("each Settings page has its own route", () => {
-  for (const page of ["overview", "projects", "github", "linear", "tokens", "presets"]) {
+  for (const page of ["overview", "projects", "github", "linear", "tokens", "pipelines"]) {
     assert.deepEqual(routeFromHash(settingsHref(page)), { view: "settings", jobID: "", page });
     assert.equal(redirectFor(settingsHref(page)), "");
+  }
+});
+
+test("#/settings/presets redirects cleanly to #/settings/pipelines", () => {
+  for (const role of ["admin", "operator", "viewer"]) {
+    assert.deepEqual(routeFromHash("#/settings/presets", role), { view: "settings", jobID: "", page: "pipelines" });
+    assert.equal(redirectFor("#/settings/presets", role), "#/settings/pipelines");
+    assert.equal(redirectFor("#settings/presets", role), "#/settings/pipelines");
   }
 });
 

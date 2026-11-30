@@ -97,7 +97,7 @@ export function stepTime(step, now = Date.now()) {
 
 // groupExecutions collapses gate-paused runs (status === "waiting") together
 // with their approved continuation runs (resume_from_step set) into one
-// logical execution, including across multi-gate presets. Genuine retries
+// logical execution, including across multi-gate pipelines. Genuine retries
 // (after failed, succeeded, or cancelled runs, or full reruns without
 // resume_from_step) remain separate attempts.
 export function groupExecutions(runs = []) {

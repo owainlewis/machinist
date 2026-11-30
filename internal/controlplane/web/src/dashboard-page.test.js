@@ -112,11 +112,11 @@ test("Dashboard Overview leads with 4 KPI tiles, then charts, then breakdown tab
     ["Jobs started per day", "Step runs per day"],
   );
 
-  // 4. Breakdown tables below charts: By preset + By repository, then By source.
+  // 4. Breakdown tables below charts: By pipeline + By repository, then By source.
   assert.ok(sections[3].classList.contains("chart-row"));
   assert.deepEqual(
     [...sections[3].querySelectorAll(".chart-title")].map(el => el.textContent),
-    ["By preset", "By repository"],
+    ["By pipeline", "By repository"],
   );
   assert.equal(sections[4].querySelector(".chart-title")?.textContent, "By source");
 

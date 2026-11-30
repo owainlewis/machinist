@@ -145,7 +145,7 @@ function stepStatusText(step, now, fallbackToWord = false) {
   return timed || (fallbackToWord ? stateWords[step.state] || "" : "");
 }
 
-// Pipeline draws the preset's steps left to right, joined in the order they
+// Pipeline draws the pipeline's steps left to right, joined in the order they
 // run. Each node shows how far the latest attempt got. Choosing one opens its
 // output below.
 function Pipeline({ nodes, onChoose, now = Date.now(), compact = false, ariaLabel = "Pipeline" }) {
@@ -420,7 +420,7 @@ export function resumableStep(state, latestRun, presetSteps = []) {
   return step;
 }
 
-// RunAgain starts the preset again from its first step, or resumes from a
+// RunAgain starts the pipeline again from its first step, or resumes from a
 // failed step when a saved checkpoint is available.
 function RunAgain({ ticketID, fromStep = "", onDone, onSignedOut }) {
   const [busy, setBusy] = useState("");
@@ -631,7 +631,7 @@ function MergeGatePanel({ ticket }) {
 }
 
 // ChainedPipelines renders direct downstream child jobs connected directly
-// below the parent pipeline, showing each child's preset, live state, runner,
+// below the parent pipeline, showing each child's pipeline, live state, runner,
 // inline step pipeline nodes, concise summary or gate prompt, and a link to
 // open the full child job page.
 function ChainedPipelines({ children = [], parentTitle = "" }) {
@@ -641,6 +641,7 @@ function ChainedPipelines({ children = [], parentTitle = "" }) {
     <h2 id="job-chained" className="label chained-heading"><Zap className="size-3.5" aria-hidden="true" />Chained pipelines</h2>
     <ol className="chained-list">{children.map(child => {
       const childState = stateLabels[child.state] ? child.state : jobState(child);
+      const childPipeline = child.pipeline || child.preset;
       const childSteps = Array.isArray(child.steps) ? child.steps : [];
       const originLabel = child.trigger_origin === "on_merge"
         ? "on merge"
@@ -652,7 +653,7 @@ function ChainedPipelines({ children = [], parentTitle = "" }) {
       return <li key={child.id} className="chained-card" data-state={childState}>
         <div className="chained-card-head">
           <div className="chained-card-meta">
-            {child.preset && <span className="preset-badge">{child.preset}</span>}
+            {childPipeline && <span className="preset-badge">{childPipeline}</span>}
             <State value={childState} />
             {originLabel && <span className="chained-origin">{originLabel}</span>}
             {child.runner && <span className="chained-runner">on {child.runner}</span>}
@@ -663,7 +664,7 @@ function ChainedPipelines({ children = [], parentTitle = "" }) {
           </a>
         </div>
         {distinctTitle && <p className="chained-title">{distinctTitle}</p>}
-        {childSteps.length > 0 && <Pipeline nodes={childSteps} compact ariaLabel={`${child.preset || child.id} pipeline`} />}
+        {childSteps.length > 0 && <Pipeline nodes={childSteps} compact ariaLabel={`${childPipeline || child.id} pipeline`} />}
         {waitingAtGate && <div className="chained-gate">
           <CirclePause className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
           <span className="chained-gate-text">
@@ -730,7 +731,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <div><dt>Source</dt><dd className="job-source"><Source source={ticket.source} />{original && <a href={original} target="_blank" rel="noreferrer">{sourceLinkText(original)}<ArrowUpRight className="size-3.5" aria-hidden="true" /></a>}</dd></div>
       {parentID && <div><dt>Parent job</dt><dd><a className="job-parent-link" href={jobHref(parentID)}>{parentID}</a></dd></div>}
       <div><dt>Repository</dt><dd>{ticket.repo}</dd></div>
-      <div><dt>Preset</dt><dd>{ticket.agent}</dd></div>
+      <div><dt>Pipeline</dt><dd>{ticket.pipeline || ticket.preset || ticket.agent}</dd></div>
       {runsOn.length > 0 && <div><dt>Runs on</dt><dd><span className="runner-labels">{runsOn.map(label => <span key={label} className="runner-label">{label}</span>)}</span></dd></div>}
       {jobInputs.length > 0 && <div><dt>Inputs</dt><dd><span className="job-inputs">{jobInputs.map(([name, value]) => <span key={name} className="job-input"><code>{name}</code><span>{value}</span></span>)}</span></dd></div>}
       <div><dt>Pull request</dt><dd>{pr ? <PullRequest ticket={ticket} link={pr} /> : noPullRequest(state)}</dd></div>

@@ -68,13 +68,13 @@ test("Viewer UI hides write/admin controls, skips /api/v1/setup, and opens My Ac
   await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Runners"));
   assert.equal(document.querySelector('button[aria-label="Remove old-runner"]'), null, "viewer must not see Remove runner");
 
-  // Viewer visiting #/settings lands on My Account and only sees Presets + My Account tabs.
+  // Viewer visiting #/settings lands on My Account and only sees Pipelines + My Account tabs.
   await act(async () => {
     window.location.hash = "#/settings";
     window.dispatchEvent(new window.HashChangeEvent("hashchange"));
   });
   await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "My Account"));
-  assert.deepEqual([...document.querySelectorAll(".settings-nav a")].map(a => a.getAttribute("href")), ["#/settings/presets", "#/settings/account"]);
+  assert.deepEqual([...document.querySelectorAll(".settings-nav a")].map(a => a.getAttribute("href")), ["#/settings/pipelines", "#/settings/account"]);
   await eventually(() => assert.match(document.querySelector(".session-list")?.textContent || "", /Chrome/));
 });
 
@@ -133,7 +133,7 @@ test("Member UI passes role through App to Day-1 empty states on Dashboard, Jobs
       if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
       if (url.startsWith("/api/v1/stats")) return reply(200, { days: 14, repositories: [], jobs: { total: 0 }, runs: { total: 0 }, prs: { opened: 0, merged: 0 }, daily: [], presets: [], repos: [], sources: [], models: [], model_steps: [] });
       if (url.startsWith("/api/v1/tickets")) return reply(200, { tickets: [], total: 0, limit: 50, offset: 0, has_more: false, done_total: 0, done_limit: 20 });
-      if (url === "/api/v1/presets") return reply(200, { default: "coding", presets: [{ name: "coding", description: "Code.", steps: [] }] });
+      if (url === "/api/v1/pipelines") return reply(200, { default: "coding", pipelines: [{ name: "coding", description: "Code.", steps: [] }] });
       if (url === "/api/v1/repositories") return reply(200, { repositories: [] });
       return reply(404, { error: `unexpected ${url}` });
     },

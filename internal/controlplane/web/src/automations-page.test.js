@@ -128,8 +128,8 @@ test("Automations page lists file and UI automations, creates/edits/deletes, and
     if (url === "/api/v1/repositories") {
       return reply(200, { repositories: ["owner/app", "owner/api"] });
     }
-    if (url === "/api/v1/presets") {
-      return reply(200, { default: "default", presets: [{ name: "default" }, { name: "neon" }] });
+    if (url === "/api/v1/pipelines") {
+      return reply(200, { default: "default", pipelines: [{ name: "default" }, { name: "neon" }] });
     }
     if (url === "/api/v1/automations" && (!options.method || options.method === "GET")) {
       return reply(200, { automations });
@@ -137,14 +137,14 @@ test("Automations page lists file and UI automations, creates/edits/deletes, and
     if (url === "/api/v1/automations" && options.method === "POST") {
       const body = JSON.parse(options.body);
       createCalls.push(body);
-      automations = [...automations, { ...body, agent: body.preset, editable: true }];
+      automations = [...automations, { ...body, agent: body.pipeline, editable: true }];
       return reply(201, body);
     }
     if (url.startsWith("/api/v1/automations/") && options.method === "PUT") {
       const name = decodeURIComponent(url.slice("/api/v1/automations/".length));
       const body = JSON.parse(options.body);
       updateCalls.push({ name, body });
-      automations = automations.map(item => (item.name === name ? { ...item, ...body, agent: body.preset } : item));
+      automations = automations.map(item => (item.name === name ? { ...item, ...body, agent: body.pipeline } : item));
       return reply(200, { name, ...body });
     }
     if (url.startsWith("/api/v1/automations/") && options.method === "DELETE") {
@@ -202,7 +202,7 @@ test("Automations page lists file and UI automations, creates/edits/deletes, and
   assert.deepEqual(createCalls[0], {
     name: "quick-lint",
     repo: "owner/app",
-    preset: "default",
+    pipeline: "default",
     harness: "codex",
     model: "gpt-5.3-codex",
     schedule: "",
@@ -223,12 +223,12 @@ test("Automations page lists file and UI automations, creates/edits/deletes, and
   assert.deepEqual(runCalls[0], { url: "/api/v1/automations/nightly-review/run", body: undefined });
   assert.equal(window.location.hash, "#/jobs/t_run_1");
 
-  // Reopen Run, override repo + preset + harness + model + prompt, verify Reset and submit override.
+  // Reopen Run, override repo + pipeline + harness + model + prompt, verify Reset and submit override.
   window.location.hash = "#/automations";
   await act(async () => firstRunButton.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   await eventually(() => assert.ok(document.querySelector("#automation-run-harness")));
   await setControlValue(document.querySelector("#automation-run-repo"), "owner/api");
-  await setControlValue(document.querySelector("#automation-run-preset"), "neon");
+  await setControlValue(document.querySelector("#automation-run-pipeline"), "neon");
   await setControlValue(document.querySelector("#automation-run-harness"), "codex");
   await setControlValue(document.querySelector("#automation-run-model"), "gpt-5-codex");
   await setControlValue(document.querySelector("#automation-run-prompt"), "Focus only on security PRs.");
@@ -245,7 +245,7 @@ test("Automations page lists file and UI automations, creates/edits/deletes, and
     url: "/api/v1/automations/nightly-review/run",
     body: {
       repo: "owner/api",
-      preset: "neon",
+      pipeline: "neon",
       harness: "codex",
       model: "gpt-5-codex",
       prompt: "Focus only on security PRs.",
@@ -264,7 +264,7 @@ test("Automations page lists file and UI automations, creates/edits/deletes, and
     name: "manual-codex-audit",
     body: {
       repo: "owner/api",
-      preset: "default",
+      pipeline: "default",
       harness: "codex",
       model: "gpt-5-codex",
       schedule: "",
@@ -308,7 +308,7 @@ test("Automations empty state offers New automation and documents factory/automa
   assert.equal(document.querySelector("table.automations"), null);
 });
 
-test("Automations dialogs edit and override preset vars when the selected preset declares inputs", { timeout: 30000 }, async context => {
+test("Automations dialogs edit and override pipeline vars when the selected pipeline declares inputs", { timeout: 30000 }, async context => {
   const { dom, cleanup } = setupDOM("http://localhost/#/automations");
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
   const { createRoot } = await import("react-dom/client");
@@ -325,10 +325,10 @@ test("Automations dialogs edit and override preset vars when the selected preset
   globalThis.fetch = async (url, options = {}) => {
     const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
     if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/app"] });
-    if (url === "/api/v1/presets") {
+    if (url === "/api/v1/pipelines") {
       return reply(200, {
         default: "default",
-        presets: [
+        pipelines: [
           { name: "default" },
           {
             name: "deploy",
@@ -346,12 +346,12 @@ test("Automations dialogs edit and override preset vars when the selected preset
     if (url === "/api/v1/automations" && options.method === "POST") {
       const body = JSON.parse(options.body);
       createdBodies.push(body);
-      automations = [...automations, { ...body, agent: body.preset, editable: true }];
+      automations = [...automations, { ...body, agent: body.pipeline, editable: true }];
       return reply(201, body);
     }
     if (url === "/api/v1/automations/deploy-staging/run" && options.method === "POST") {
       runBodies.push(options.body ? JSON.parse(options.body) : undefined);
-      return reply(201, { id: "t_deploy_run", state: "working", repo: "owner/app", agent: "deploy" });
+      return reply(201, { id: "t_deploy_run", state: "working", repo: "owner/app", pipeline: "deploy", agent: "deploy" });
     }
     throw new Error(`unexpected ${url}`);
   };
@@ -360,12 +360,12 @@ test("Automations dialogs edit and override preset vars when the selected preset
   await act(async () => root.render(React.createElement(AutomationsPage, { runners: [], onSignedOut() {} })));
   await eventually(() => assert.ok(document.querySelector(".automations-empty")));
 
-  // Create automation with deploy preset -> vars inputs render and save in POST payload.
+  // Create automation with deploy pipeline -> vars inputs render and save in POST payload.
   const newBtn = [...document.querySelectorAll("header button")].find(btn => btn.textContent.includes("New automation"));
   await act(async () => newBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
-  await eventually(() => assert.ok(document.querySelector("#automation-edit-preset")));
+  await eventually(() => assert.ok(document.querySelector("#automation-edit-pipeline")));
   await setControlValue(document.querySelector("#automation-edit-name"), "deploy-staging");
-  await setControlValue(document.querySelector("#automation-edit-preset"), "deploy");
+  await setControlValue(document.querySelector("#automation-edit-pipeline"), "deploy");
   await eventually(() => assert.ok(document.querySelector("#automation-edit-var-environment")));
   assert.equal(document.querySelector("#automation-edit-var-region").value, "us-east-1");
   await setControlValue(document.querySelector("#automation-edit-prompt"), "Deploy staging build.");
@@ -375,6 +375,7 @@ test("Automations dialogs edit and override preset vars when the selected preset
   await act(async () => document.querySelector('[role="dialog"] button[type="submit"]').dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
 
   await eventually(() => assert.equal(createdBodies.length, 1));
+  assert.equal(createdBodies[0].pipeline, "deploy");
   assert.deepEqual(createdBodies[0].vars, { environment: "staging", region: "us-east-1" });
 
   // Open Run dialog, override environment -> sends vars override.
@@ -389,7 +390,7 @@ test("Automations dialogs edit and override preset vars when the selected preset
   assert.deepEqual(runBodies[0], { vars: { environment: "prod", region: "us-east-1" } });
 });
 
-test("Editing an automation preserves saved vars when saved before preset metadata loads", { timeout: 30000 }, async context => {
+test("Editing an automation preserves saved vars when saved before pipeline metadata loads", { timeout: 30000 }, async context => {
   const { dom, cleanup } = setupDOM("http://localhost/#/automations");
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
   const { createRoot } = await import("react-dom/client");
@@ -400,13 +401,13 @@ test("Editing an automation preserves saved vars when saved before preset metada
     cleanup();
   });
 
-  let resolvePresets;
-  const presetsPending = new Promise(resolve => { resolvePresets = resolve; });
+  let resolvePipelines;
+  const pipelinesPending = new Promise(resolve => { resolvePipelines = resolve; });
   let automations = [
     {
       name: "deploy-staging",
       repo: "owner/app",
-      agent: "deploy",
+      preset: "deploy",
       schedule: "",
       timezone: "",
       prompt: "Deploy staging build.",
@@ -419,7 +420,7 @@ test("Editing an automation preserves saved vars when saved before preset metada
   globalThis.fetch = async (url, options = {}) => {
     const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
     if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/app"] });
-    if (url === "/api/v1/presets") return presetsPending;
+    if (url === "/api/v1/pipelines") return pipelinesPending;
     if (url === "/api/v1/automations" && (!options.method || options.method === "GET")) {
       return reply(200, { automations });
     }
@@ -427,7 +428,7 @@ test("Editing an automation preserves saved vars when saved before preset metada
       const name = decodeURIComponent(url.slice("/api/v1/automations/".length));
       const body = JSON.parse(options.body);
       updateCalls.push({ name, body });
-      automations = automations.map(item => (item.name === name ? { ...item, ...body, agent: body.preset } : item));
+      automations = automations.map(item => (item.name === name ? { ...item, ...body, agent: body.pipeline } : item));
       return reply(200, { name, ...body });
     }
     throw new Error(`unexpected ${url}`);
@@ -437,7 +438,7 @@ test("Editing an automation preserves saved vars when saved before preset metada
   await act(async () => root.render(React.createElement(AutomationsPage, { runners: [], onSignedOut() {} })));
   await eventually(() => assert.ok(document.querySelector('button[aria-label="Edit deploy-staging"]')));
 
-  // Open Edit dialog and save immediately while /api/v1/presets is still in flight.
+  // Open Edit dialog and save immediately while /api/v1/pipelines is still in flight.
   await act(async () => document.querySelector('button[aria-label="Edit deploy-staging"]').dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   await eventually(() => assert.ok(document.querySelector("#automation-edit-prompt")));
   await setControlValue(document.querySelector("#automation-edit-prompt"), "Deploy staging build with smoke checks.");
@@ -448,7 +449,7 @@ test("Editing an automation preserves saved vars when saved before preset metada
     name: "deploy-staging",
     body: {
       repo: "owner/app",
-      preset: "deploy",
+      pipeline: "deploy",
       harness: "",
       model: "",
       schedule: "",
@@ -458,8 +459,8 @@ test("Editing an automation preserves saved vars when saved before preset metada
     },
   });
 
-  // Resolve presets and switch to a preset with no declared inputs -> vars are filtered out.
-  resolvePresets({
+  // Resolve pipelines (using legacy presets key) and switch to a pipeline with no declared inputs -> vars are filtered out.
+  resolvePipelines({
     ok: true,
     status: 200,
     json: async () => ({
@@ -479,7 +480,7 @@ test("Editing an automation preserves saved vars when saved before preset metada
   await eventually(() => assert.equal(document.querySelector('[role="dialog"]'), null));
   await act(async () => document.querySelector('button[aria-label="Edit deploy-staging"]').dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   await eventually(() => assert.ok(document.querySelector("#automation-edit-var-environment")));
-  await setControlValue(document.querySelector("#automation-edit-preset"), "default");
+  await setControlValue(document.querySelector("#automation-edit-pipeline"), "default");
   await eventually(() => assert.equal(document.querySelector("#automation-edit-var-environment"), null));
   await act(async () => document.querySelector('[role="dialog"] button[type="submit"]').dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
 

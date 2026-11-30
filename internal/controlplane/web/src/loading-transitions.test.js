@@ -340,11 +340,11 @@ test("Job detail and step log render layout-matched skeletons during cold loads"
 });
 
 test("Runners and NewJob render layout-matched skeletons and Runners reserves subtitle height", { timeout: 30000 }, async context => {
-  const presetsDeferred = deferred();
+  const pipelinesDeferred = deferred();
   const env = await setupDOM(context, {
     url: "http://localhost/#/runners",
     fetchImpl: async url => {
-      if (url === "/api/v1/presets") return presetsDeferred.promise;
+      if (url === "/api/v1/pipelines") return pipelinesDeferred.promise;
       if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/repo"] });
       if (url === "/api/v1/runners") return reply(200, { runners: [] });
       return reply(404, { error: `unexpected ${url}` });
@@ -365,7 +365,7 @@ test("Runners and NewJob render layout-matched skeletons and Runners reserves su
   assert.ok(document.querySelector(".new-job-skeleton .skeleton-textarea"));
   assert.equal(document.querySelector("p.page-note[role='status']"), null);
 
-  await act(async () => presetsDeferred.resolve(reply(200, { default: "ship", presets: [{ name: "ship", steps: [{ name: "work", agents: [] }] }] })));
+  await act(async () => pipelinesDeferred.resolve(reply(200, { default: "ship", pipelines: [{ name: "ship", steps: [{ name: "work", agents: [] }] }] })));
   await eventually(() => assert.ok(document.querySelector("#new-job-prompt")));
   assert.equal(document.querySelector(".new-job-skeleton"), null);
 });
@@ -391,8 +391,8 @@ test("Automations renders list skeleton and shows option loading + retryable err
       if (url === "/api/v1/repositories") return editorOptionsDeferred.promise.then(() => (
         failOptions ? reply(500, { error: "repositories unavailable" }) : reply(200, { repositories: ["owner/app", "owner/api"] })
       ));
-      if (url === "/api/v1/presets") return editorOptionsDeferred.promise.then(() => (
-        failOptions ? reply(500, { error: "presets unavailable" }) : reply(200, { default: "default", presets: [{ name: "default" }, { name: "neon" }] })
+      if (url === "/api/v1/pipelines") return editorOptionsDeferred.promise.then(() => (
+        failOptions ? reply(500, { error: "pipelines unavailable" }) : reply(200, { default: "default", pipelines: [{ name: "default" }, { name: "neon" }] })
       ));
       return reply(404, { error: `unexpected ${url}` });
     },
@@ -418,7 +418,7 @@ test("Automations renders list skeleton and shows option loading + retryable err
 
   // Reject options -> ErrorBanner with Retry renders inside AutomationEditorDialog.
   await act(async () => editorOptionsDeferred.resolve());
-  await eventually(() => assert.match(document.querySelector('[role="dialog"] .page-error[role="alert"]')?.textContent || "", /repositories unavailable|presets unavailable/));
+  await eventually(() => assert.match(document.querySelector('[role="dialog"] .page-error[role="alert"]')?.textContent || "", /repositories unavailable|pipelines unavailable/));
   assert.equal(document.querySelector('[role="dialog"] .field-status'), null);
 
   // Retry succeeds and populates selects.
@@ -436,7 +436,7 @@ test("Automations renders list skeleton and shows option loading + retryable err
   await act(async () => document.querySelector('button[aria-label="Run nightly-audit"]').click());
   assert.ok(document.querySelector('[role="dialog"] .field-status[role="status"][aria-busy="true"]'));
   await act(async () => editorOptionsDeferred.resolve());
-  await eventually(() => assert.match(document.querySelector('[role="dialog"] .page-error[role="alert"]')?.textContent || "", /repositories unavailable|presets unavailable/));
+  await eventually(() => assert.match(document.querySelector('[role="dialog"] .page-error[role="alert"]')?.textContent || "", /repositories unavailable|pipelines unavailable/));
 
   failOptions = false;
   editorOptionsDeferred = deferred();
