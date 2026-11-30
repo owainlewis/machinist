@@ -261,8 +261,16 @@ a.source:hover span { text-decoration: underline; }
 
 /* One job: its facts, then each attempt and the steps it ran. */
 .job-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.job-head-title { display: flex; min-width: 0; flex-direction: column; gap: 6px; }
 .job-head h1 { min-width: 0; font-size: 21px; line-height: 1.3; font-weight: 600; letter-spacing: -.022em; overflow-wrap: anywhere; }
 .job-head .pill { margin-top: 3px; }
+.job-id-row { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.job-id-value { border: 1px solid var(--border-subtle); border-radius: 5px; background: var(--surface); padding: 1px 6px; color: var(--muted-foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 18px; user-select: all; }
+.job-id-copy { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 2px 7px; color: var(--muted-foreground); font-size: 11.5px; line-height: 16px; font-weight: 500; transition: background-color .12s ease, border-color .12s ease, color .12s ease; }
+.job-id-copy:hover { background: var(--muted); color: var(--foreground); }
+.job-id-copy-copied { border-color: color-mix(in srgb, var(--success) 38%, var(--border)); background: var(--success-soft); color: var(--success); }
+.job-id-copy-copied:hover { background: var(--success-soft); color: var(--success); }
+.job-id-copy-error { color: var(--danger); font-size: 11.5px; line-height: 16px; }
 .job-facts { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: -6px 0 0; }
 .job-facts > div { display: flex; flex-direction: column; gap: 2px; }
 .job-facts dt { color: var(--faint); font-size: 11.5px; line-height: 16px; }

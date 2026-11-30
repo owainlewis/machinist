@@ -424,7 +424,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
           <button type="button" aria-pressed={view === "board"} onClick={() => choose("board")}><Columns3 className="size-3.5" aria-hidden="true" />Board</button>
           <button type="button" aria-pressed={view === "list"} onClick={() => choose("list")}><List className="size-3.5" aria-hidden="true" />List</button>
         </div>
-        {canRun && <Button asChild><a href="#/new"><Plus className="size-4" aria-hidden="true" />New job</a></Button>}
+        {canRun && <Button asChild><a href="#/new" title="New job (n)"><Plus className="size-4" aria-hidden="true" />New job</a></Button>}
       </div>
     </header>
     {pageError && <ErrorBanner message={pageError} onRetry={controlled ? onRetry : retryFetch} retrying={retrying} />}
