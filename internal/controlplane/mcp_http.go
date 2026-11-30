@@ -426,13 +426,13 @@ func (s *Server) handleMCPToolCall(r *http.Request, auth tickets.TokenAuth, requ
 	case "list_automations":
 		result, err = s.mcpListAutomations(ctx, args)
 	case "run_job":
-		result, err = s.mcpRunJob(ctx, auth, args)
+		result, err = s.mcpRunJob(r, auth, args)
 	case "get_job":
 		result, err = s.mcpGetJob(ctx, args)
 	case "get_job_output":
 		result, err = s.mcpGetJobOutput(ctx, args)
 	case "cancel_job":
-		result, err = s.mcpCancelJob(ctx, auth, args)
+		result, err = s.mcpCancelJob(r, auth, args)
 	case "approve_job":
 		result, err = s.mcpApproveJob(r, auth, args)
 	case "deny_job":
@@ -808,7 +808,7 @@ func newMCPKey() (string, error) {
 	return "mcp-" + hex.EncodeToString(buf), nil
 }
 
-func (s *Server) mcpRunJob(ctx context.Context, auth tickets.TokenAuth, raw []byte) (any, error) {
+func (s *Server) mcpRunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
 	var args struct {
 		Automation string            `json:"automation"`
 		Repo       string            `json:"repo"`
@@ -834,6 +834,7 @@ func (s *Server) mcpRunJob(ctx context.Context, auth tickets.TokenAuth, raw []by
 	model := strings.TrimSpace(args.Model)
 	key := strings.TrimSpace(args.Key)
 
+	ctx := r.Context()
 	var ticket tickets.Ticket
 	var created bool
 	if automation != "" {
@@ -888,6 +889,10 @@ func (s *Server) mcpRunJob(ctx context.Context, auth tickets.TokenAuth, raw []by
 		}
 	}
 
+	if created {
+		s.audit(r, "job.started", auth.ID, auth.Name, ticket.ID, "succeeded")
+	}
+
 	detail, err := s.mcpJobDetail(ctx, ticket)
 	if err != nil {
 		return nil, err
@@ -916,7 +921,7 @@ func (s *Server) mcpGetJob(ctx context.Context, raw []byte) (any, error) {
 	return s.mcpJobDetail(ctx, ticket)
 }
 
-func (s *Server) mcpCancelJob(ctx context.Context, auth tickets.TokenAuth, raw []byte) (any, error) {
+func (s *Server) mcpCancelJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
 	var args struct {
 		ID string `json:"id"`
 	}
@@ -927,6 +932,7 @@ func (s *Server) mcpCancelJob(ctx context.Context, auth tickets.TokenAuth, raw [
 	if id == "" {
 		return nil, errors.New("id is required")
 	}
+	ctx := r.Context()
 	ticket, err := s.store.Cancel(ctx, id, auth.Name)
 	if errors.Is(err, tickets.ErrNotFound) {
 		return nil, fmt.Errorf("job %q not found", id)
@@ -940,6 +946,7 @@ func (s *Server) mcpCancelJob(ctx context.Context, auth tickets.TokenAuth, raw [
 	if s.engine != nil {
 		s.engine.UnpinThrough(ticket.ID, ticket.UpdatedAt)
 	}
+	s.audit(r, "job.cancelled", auth.ID, auth.Name, ticket.ID, "succeeded")
 	return s.mcpJobDetail(ctx, ticket)
 }
 

@@ -954,3 +954,99 @@ func TestMCPGateListGetApproveDenyAndScope(t *testing.T) {
 		t.Fatalf("list_jobs(waiting) after decisions = %+v", after)
 	}
 }
+
+func TestMCPRunAndCancelJobAudit(t *testing.T) {
+	f := newFixture(t)
+	f.connect(t)
+	var auditBuf bytes.Buffer
+	f.server.auditLog = newAuditLogger(&auditBuf)
+
+	cron, err := triggers.ParseCron("0 9 * * *", "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.server.schedule.Automations = []factory.Automation{
+		{Name: "nightly-deps", Repo: "owner/repo", Preset: "default", Prompt: "Update dependencies", Cron: cron},
+	}
+
+	runToken := f.newScopedToken(t, "mcp-runner", tickets.ScopeRun)
+	auth, err := f.store.Authenticate(t.Context(), runToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auth.ID == "" {
+		t.Fatalf("expected non-empty token ID for %q", auth.Name)
+	}
+
+	// Custom job via run_job records job.started.
+	custom := decodeMCPToolJSON[mcpRunJobResult](t, f.mcpTool(t, runToken, "run_job", map[string]any{
+		"repo":   "owner/repo",
+		"prompt": "Audit custom job",
+		"key":    "mcp-audit-custom-1",
+	}))
+	if !custom.Created {
+		t.Fatalf("expected custom job to be created: %+v", custom)
+	}
+
+	// Idempotent repeat of custom job does not record a duplicate audit entry.
+	repeat := decodeMCPToolJSON[mcpRunJobResult](t, f.mcpTool(t, runToken, "run_job", map[string]any{
+		"repo":   "owner/repo",
+		"prompt": "Audit custom job",
+		"key":    "mcp-audit-custom-1",
+	}))
+	if repeat.Created || repeat.ID != custom.ID {
+		t.Fatalf("expected deduplicated custom job, got %+v", repeat)
+	}
+
+	// Automation run via run_job records job.started.
+	auto := decodeMCPToolJSON[mcpRunJobResult](t, f.mcpTool(t, runToken, "run_job", map[string]any{
+		"automation": "nightly-deps",
+	}))
+	if !auto.Created {
+		t.Fatalf("expected automation job to be created: %+v", auto)
+	}
+
+	// Active automation dedup does not record a duplicate audit entry.
+	autoRepeat := decodeMCPToolJSON[mcpRunJobResult](t, f.mcpTool(t, runToken, "run_job", map[string]any{
+		"automation": "nightly-deps",
+	}))
+	if autoRepeat.Created || autoRepeat.ID != auto.ID {
+		t.Fatalf("expected deduplicated automation job, got %+v", autoRepeat)
+	}
+
+	// Invalid run_job does not record an audit entry.
+	if res := f.mcpTool(t, runToken, "run_job", map[string]any{"repo": "owner/repo"}); !res.IsError {
+		t.Fatalf("expected error for invalid run_job, got %+v", res)
+	}
+
+	// cancel_job records job.cancelled.
+	cancelled := decodeMCPToolJSON[mcpJobDetail](t, f.mcpTool(t, runToken, "cancel_job", map[string]any{
+		"id": custom.ID,
+	}))
+	if cancelled.State != JobCancelled {
+		t.Fatalf("cancelled = %+v", cancelled)
+	}
+
+	// Failed cancel_job calls (already ended / missing) do not record audit entries.
+	if res := f.mcpTool(t, runToken, "cancel_job", map[string]any{"id": custom.ID}); !res.IsError {
+		t.Fatalf("expected error cancelling ended job, got %+v", res)
+	}
+	if res := f.mcpTool(t, runToken, "cancel_job", map[string]any{"id": "t_missing"}); !res.IsError {
+		t.Fatalf("expected error cancelling missing job, got %+v", res)
+	}
+
+	records := parseAuditRecords(t, auditBuf.String())
+	want := []auditRecord{
+		{Audit: true, Action: "job.started", ActorID: auth.ID, ActorName: "mcp-runner", Target: custom.ID, Outcome: "succeeded"},
+		{Audit: true, Action: "job.started", ActorID: auth.ID, ActorName: "mcp-runner", Target: auto.ID, Outcome: "succeeded"},
+		{Audit: true, Action: "job.cancelled", ActorID: auth.ID, ActorName: "mcp-runner", Target: custom.ID, Outcome: "succeeded"},
+	}
+	if len(records) != len(want) {
+		t.Fatalf("audit records = %+v, want %+v\nraw:\n%s", records, want, auditBuf.String())
+	}
+	for i := range want {
+		if records[i] != want[i] {
+			t.Errorf("audit record[%d] = %+v, want %+v", i, records[i], want[i])
+		}
+	}
+}
