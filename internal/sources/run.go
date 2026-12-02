@@ -139,8 +139,8 @@ func (i *Intake) Trigger(ctx context.Context, request TriggerRequest) (tickets.T
 type start struct {
 	source, origin, link, key, preset, repo, baseBranch, prompt, harness, model, by string
 	parentTicketID, mergeSHA                                                        string
-	vars                                                                map[string]string
-	runsOn                                                              []string
+	vars                                                                            map[string]string
+	runsOn                                                                          []string
 	// preResolved skips re-looking up the preset and resolving its vars when
 	// the caller (such as Poller) has already validated against Intake.
 	preResolved  bool
