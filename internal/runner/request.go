@@ -53,6 +53,7 @@ type RunRequest struct {
 	Preset         string            `json:"preset"`
 	Repository     string            `json:"repository"`
 	Branch         string            `json:"branch"`
+	BaseBranch     string            `json:"base_branch,omitempty"`
 	Vars           map[string]string `json:"vars,omitempty"`
 	Inputs         map[string]string `json:"inputs,omitempty"`
 	Prompt         string            `json:"prompt"`

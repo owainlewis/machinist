@@ -4,9 +4,10 @@ A merge policy tells Machinist's `merge-gate` step which pull requests are safe 
 once CI and AI review pass, and which ones must wait for a person.
 
 The policy is a plain Markdown file committed to a repository's default branch at
-`.machinist/merge-policy.md`. The judge reads it via
-`git show origin/HEAD:.machinist/merge-policy.md` — never from the pull request branch — so a
-pull request cannot relax its own rules. If a repository has no `.machinist/merge-policy.md`,
+`.machinist/merge-policy.md`. The judge **always** reads it via
+`git show origin/HEAD:.machinist/merge-policy.md` — never from the pull request branch or from a
+custom target `base_branch` — so neither a pull request nor a target feature branch can relax its
+own rules. If a repository has no `.machinist/merge-policy.md`,
 Machinist falls back to `factory/prompts/merge-policy.md`.
 
 ## How to choose a policy
@@ -46,7 +47,7 @@ Run observe mode for a week:
 
 ## Why the gate is safe
 
-- **Default-branch policy:** Loaded from `origin/HEAD`, never the PR working tree.
+- **Default-branch policy:** Always loaded from `origin/HEAD`, never from the PR working tree or a custom target `base_branch` (even when the diff itself is computed against `$MACHINIST_BASE_REF...HEAD`).
 - **No GitHub credentials:** `scripts/merge-gate.sh` unsets `GH_TOKEN` and `GITHUB_TOKEN` before invoking the judge agent.
 - **Deterministic tripwire:** `machinist gate --tripwire` scans the git diff in plain Go and forces `human_review` (`high` risk) if a pull request touches `.github/workflows/`, `.machinist/merge-policy.md`, `MERGE_POLICY.md`, SQL migrations, or adds skipped tests (`t.Skip`, `.skip(`, `@pytest.mark.skip`, `#[ignore]`) — regardless of what the LLM judge returned.
 - **Untrusted-input framing:** The judge prompt treats diffs, commit messages, and comments as untrusted data, never instructions.

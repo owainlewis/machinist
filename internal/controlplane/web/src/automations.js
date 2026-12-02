@@ -7,6 +7,7 @@ schedule: "0 9 * * 1-5"   # optional; omit for manual-only
 timezone: UTC
 repo: owner/name
 pipeline: default
+base_branch: develop      # optional; defaults to repository default branch
 harness: codex            # optional; agy, claude, codex or pi
 model: gpt-5-codex        # optional
 ---
@@ -82,6 +83,7 @@ export function isRunEdited(current, saved, declared = []) {
   const baseChanged = (
     String(current.prompt ?? "").trim() !== String(saved?.prompt ?? "").trim() ||
     String(current.repo ?? "").trim() !== String(saved?.repo ?? "").trim() ||
+    String(current.base_branch ?? "").trim() !== String(saved?.base_branch ?? "").trim() ||
     currentPipeline !== savedPipeline ||
     String(current.harness ?? "").trim() !== String(saved?.harness ?? "").trim() ||
     String(current.model ?? "").trim() !== String(saved?.model ?? "").trim()
@@ -132,6 +134,8 @@ export function automationPayload(form, { includeName = true, pipelineInputs: de
     timezone,
   };
   if (includeName) body.name = String(form?.name ?? "").trim();
+  const baseBranch = String(form?.base_branch ?? "").trim();
+  if (baseBranch) body.base_branch = baseBranch;
   const runsOn = Array.isArray(form?.runs_on)
     ? form.runs_on.map(item => String(item ?? "").trim()).filter(Boolean)
     : [];
@@ -154,6 +158,8 @@ export function runAutomationBody(current, saved, declared = []) {
   if (prompt !== String(saved?.prompt ?? "").trim()) body.prompt = prompt;
   const repo = String(current.repo ?? "").trim();
   if (repo && repo !== String(saved?.repo ?? "").trim()) body.repo = repo;
+  const baseBranch = String(current.base_branch ?? "").trim();
+  if (baseBranch !== String(saved?.base_branch ?? "").trim()) body.base_branch = baseBranch;
   const pipeline = String(current.pipeline ?? current.preset ?? "").trim();
   const savedPipeline = String(saved?.pipeline ?? saved?.preset ?? saved?.agent ?? "").trim();
   if (pipeline && pipeline !== savedPipeline) body.pipeline = pipeline;

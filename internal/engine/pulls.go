@@ -220,6 +220,9 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		return e.setShipping(ctx, ticket, tickets.Shipped{})
 	}
 	watchForLook := watch
+	if watchForLook.BaseBranch == "" && ticket.BaseBranch != "" {
+		watchForLook.BaseBranch = ticket.BaseBranch
+	}
 	autoMergeTurnedOff := !e.autoMerge() && watchForLook.Hold == ""
 	if autoMergeTurnedOff {
 		// Re-check github.auto_merge on every look so turning it off and
@@ -250,7 +253,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		maxRetries := e.stewardRetries()
 		if maxRetries > 0 && ticket.StewardRetries < maxRetries {
 			attempt := ticket.StewardRetries + 1
-			prompt := stewardPrompt(ticket.Repo, number, attempt, maxRetries, look.Steward)
+			prompt := stewardPrompt(ticket.Repo, number, attempt, maxRetries, ticket.BaseBranch, look.Steward)
 			_, requeued, err := e.Store.StewardRequeue(ctx, ticket, tickets.StewardRequeueRequest{
 				MaxRetries: maxRetries,
 				Prompt:     prompt,
@@ -358,30 +361,39 @@ func stewardExhaustedMessage(message string, used, maxRetries int) string {
 	return fmt.Sprintf("%s (%s)", message, note)
 }
 
-func stewardSummary(number, attempt, maxRetries int, s *ship.Steward) string {
+func stewardSummary(number, attempt, maxRetries int, baseBranch string, s *ship.Steward) string {
+	target := "the base branch"
+	if baseBranch != "" {
+		target = baseBranch
+	}
 	switch s.Reason {
 	case ship.StewardCheckFailed:
 		if s.Link != "" {
-			return fmt.Sprintf("PR Steward (attempt %d/%d): check %q failed (%s). Requeueing to rebase onto main and fix.", attempt, maxRetries, s.Check, s.Link)
+			return fmt.Sprintf("PR Steward (attempt %d/%d): check %q failed (%s). Requeueing to merge %s and fix.", attempt, maxRetries, s.Check, s.Link, target)
 		}
-		return fmt.Sprintf("PR Steward (attempt %d/%d): check %q failed. Requeueing to rebase onto main and fix.", attempt, maxRetries, s.Check)
+		return fmt.Sprintf("PR Steward (attempt %d/%d): check %q failed. Requeueing to merge %s and fix.", attempt, maxRetries, s.Check, target)
 	case ship.StewardMergeConflict:
 		if s.Detail != "" {
-			return fmt.Sprintf("PR Steward (attempt %d/%d): merge conflict on pull request #%d (%s). Requeueing to rebase onto main and resolve conflicts.", attempt, maxRetries, number, s.Detail)
+			return fmt.Sprintf("PR Steward (attempt %d/%d): merge conflict on pull request #%d (%s). Requeueing to merge %s and resolve conflicts.", attempt, maxRetries, number, s.Detail, target)
 		}
-		return fmt.Sprintf("PR Steward (attempt %d/%d): merge conflict on pull request #%d. Requeueing to rebase onto main and resolve conflicts.", attempt, maxRetries, number)
+		return fmt.Sprintf("PR Steward (attempt %d/%d): merge conflict on pull request #%d. Requeueing to merge %s and resolve conflicts.", attempt, maxRetries, number, target)
 	default:
 		return fmt.Sprintf("PR Steward (attempt %d/%d): %s. Requeueing to fix.", attempt, maxRetries, s.Detail)
 	}
 }
 
-func stewardPrompt(repo string, number, attempt, maxRetries int, s *ship.Steward) string {
+func stewardPrompt(repo string, number, attempt, maxRetries int, baseBranch string, s *ship.Steward) string {
 	prURL := s.PRURL
 	if prURL == "" {
 		prURL = fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
 	}
+	baseRef := protocol.BaseRef(baseBranch)
+	mergeStep := fmt.Sprintf("1. Fetch the latest default branch (`git fetch origin`) and merge `%s` into this branch (prefer merging over rebasing published commits so the pipeline's non-force push stays fast-forward).\n", baseRef)
+	if baseBranch != "" {
+		mergeStep = fmt.Sprintf("1. Fetch the latest target base branch (`git fetch origin`) and merge `%s` into this branch (prefer merging over rebasing published commits so the pipeline's non-force push stays fast-forward).\n", baseRef)
+	}
 	var b strings.Builder
-	b.WriteString(stewardSummary(number, attempt, maxRetries, s))
+	b.WriteString(stewardSummary(number, attempt, maxRetries, baseBranch, s))
 	b.WriteString("\n\n")
 	switch s.Reason {
 	case ship.StewardCheckFailed:
@@ -391,21 +403,25 @@ func stewardPrompt(repo string, number, attempt, maxRetries int, s *ship.Steward
 			fmt.Fprintf(&b, "Pull request #%d (%s) failed CI check %q.\n\n", number, prURL, s.Check)
 		}
 		b.WriteString("Follow these steps on this pull request branch to bring it back to green:\n")
-		b.WriteString("1. Fetch the latest default branch (`git fetch origin`) and merge `origin/HEAD` into this branch (prefer merging over rebasing published commits so the pipeline's non-force push stays fast-forward).\n")
+		b.WriteString(mergeStep)
 		b.WriteString("2. Resolve any merge conflicts cleanly without dropping either branch's intent.\n")
 		fmt.Fprintf(&b, "3. Inspect and fix the failing check (%q), reproducing the failure locally.\n", s.Check)
 		b.WriteString("4. Run the repository's tests, linter, and type checker locally and confirm they pass.\n")
 		b.WriteString("5. Commit your fixes on this branch. Do not push, open a new pull request, or merge — the pipeline will push the updated branch and re-run review and merge-gate.")
 	case ship.StewardMergeConflict:
-		fmt.Fprintf(&b, "Pull request #%d (%s) has merge conflicts with the base branch (%s).\n\n", number, prURL, s.Detail)
+		if baseBranch != "" {
+			fmt.Fprintf(&b, "Pull request #%d (%s) has merge conflicts with base branch %q (%s).\n\n", number, prURL, baseBranch, s.Detail)
+		} else {
+			fmt.Fprintf(&b, "Pull request #%d (%s) has merge conflicts with the base branch (%s).\n\n", number, prURL, s.Detail)
+		}
 		b.WriteString("Follow these steps on this pull request branch to resolve the conflicts and bring it back to green:\n")
-		b.WriteString("1. Fetch the latest default branch (`git fetch origin`) and merge `origin/HEAD` into this branch (prefer merging over rebasing published commits so the pipeline's non-force push stays fast-forward).\n")
+		b.WriteString(mergeStep)
 		b.WriteString("2. Resolve all merge conflicts cleanly, preserving both the base branch changes and this pull request's intent.\n")
 		b.WriteString("3. Run the repository's tests, linter, and type checker locally to catch any semantic conflicts or regressions.\n")
 		b.WriteString("4. Commit the resolution on this branch. Do not push, open a new pull request, or merge — the pipeline will push the updated branch and re-run review and merge-gate.")
 	default:
 		fmt.Fprintf(&b, "Pull request #%d (%s) needs attention: %s.\n\n", number, prURL, s.Detail)
-		b.WriteString("Fetch `origin`, merge `origin/HEAD`, fix the issue, run the repository's checks locally, and commit your fixes on this branch.")
+		fmt.Fprintf(&b, "Fetch `origin`, merge `%s`, fix the issue, run the repository's checks locally, and commit your fixes on this branch.", baseRef)
 	}
 	return b.String()
 }

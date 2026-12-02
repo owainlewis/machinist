@@ -1329,3 +1329,16 @@ test("JobView displays copyable job ID with Copied feedback, execCommand fallbac
     dom.window.setTimeout = origSetTimeout;
   }
 });
+
+test("JobView displays Base branch only when base_branch is set", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const page = detail => renderToStaticMarkup(React.createElement(JobView, { detail }));
+
+  const withoutBase = page({ ticket: { ...ticket, state: "done" }, runs: [] });
+  assert.doesNotMatch(withoutBase, /<dt>Base branch<\/dt>/);
+
+  const withBase = page({ ticket: { ...ticket, state: "done", base_branch: "release/1.2" }, runs: [] });
+  assert.match(withBase, /<dt>Base branch<\/dt><dd><code>release\/1\.2<\/code><\/dd>/);
+});
