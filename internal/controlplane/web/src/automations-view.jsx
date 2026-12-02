@@ -39,7 +39,7 @@ function AutomationRow({ automation, running, now, canRun, confirmingDelete, del
         {!automation.editable && <span className="automation-source-tag" title="Defined in factory/automations/">File</span>}
       </div>
     </td>
-    <td className="automation-detail">{automation.repo}</td>
+    <td className="automation-detail">{automation.repo}{automation.base_branch && <> · <code>{automation.base_branch}</code></>}</td>
     <td className="automation-detail automation-preset">
       <div className="automation-preset-cell">
         <span>{automation.pipeline || automation.preset || automation.agent}</span>
@@ -211,6 +211,7 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
   const { options, loading: optionsLoading, loadError, retrying: optionsRetrying, retry: retryOptions } = useEditorOptions(onSignedOut);
   const [name, setName] = useState(automation?.name || "");
   const [repo, setRepo] = useState(automation?.repo || "");
+  const [baseBranch, setBaseBranch] = useState(automation?.base_branch || "");
   const [pipeline, setPipeline] = useState(savedPipeline);
   const [harness, setHarness] = useState(automation?.harness || "");
   const [model, setModel] = useState(automation?.model || "");
@@ -266,7 +267,7 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
 
   const selectedPipeline = options?.pipelines.find(item => item.name === pipeline);
   const declaredInputs = pipelineInputs(selectedPipeline);
-  const form = { name, repo, pipeline, harness, model, schedule, timezone, prompt, runs_on: automation?.runs_on, vars };
+  const form = { name, repo, base_branch: baseBranch, pipeline, harness, model, schedule, timezone, prompt, runs_on: automation?.runs_on, vars };
   const ready = canSaveAutomation(form, { requireName: !editing, pipelineInputs: declaredInputs }) && !pending;
   const repoOptions = options ? (repo && !options.repositories.includes(repo) ? [repo, ...options.repositories] : options.repositories) : (repo ? [repo] : []);
   const pipelineNames = options ? options.pipelines.map(item => item.name) : [];
@@ -346,6 +347,18 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
           <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
           Loading repositories and pipelines
         </p>}
+        <div>
+          <label className="field-label" htmlFor="automation-edit-base-branch">Base branch <span className="field-optional">(optional)</span></label>
+          <input
+            id="automation-edit-base-branch"
+            className="field-control"
+            value={baseBranch}
+            onChange={event => setBaseBranch(event.target.value)}
+            onKeyDown={submitOnShortcut}
+            placeholder="Repository default branch"
+            disabled={pending}
+          />
+        </div>
         {declaredInputs.length > 0 && <fieldset className="preset-inputs">
           <legend className="field-label">Pipeline inputs</legend>
           <div className="preset-inputs-grid">
@@ -446,6 +459,7 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
   const savedPipeline = automation.pipeline || automation.preset || automation.agent || "";
   const { options, loading: optionsLoading, loadError, retrying: optionsRetrying, retry: retryOptions } = useEditorOptions(onSignedOut);
   const [repo, setRepo] = useState(automation.repo || "");
+  const [baseBranch, setBaseBranch] = useState(automation.base_branch || "");
   const [pipeline, setPipeline] = useState(savedPipeline);
   const [harness, setHarness] = useState(automation.harness || "");
   const [model, setModel] = useState(automation.model || "");
@@ -493,6 +507,7 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
 
   function resetToSaved() {
     setRepo(automation.repo || "");
+    setBaseBranch(automation.base_branch || "");
     setPipeline(savedPipeline);
     setHarness(automation.harness || "");
     setModel(automation.model || "");
@@ -503,7 +518,7 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
 
   const selectedPipeline = options?.pipelines.find(item => item.name === pipeline);
   const declaredInputs = pipelineInputs(selectedPipeline);
-  const current = declaredInputs.length > 0 ? { repo, pipeline, harness, model, prompt, vars } : { repo, pipeline, harness, model, prompt };
+  const current = declaredInputs.length > 0 ? { repo, base_branch: baseBranch, pipeline, harness, model, prompt, vars } : { repo, base_branch: baseBranch, pipeline, harness, model, prompt };
   const edited = isRunEdited(current, automation, declaredInputs);
   const ready = canRunAutomation(prompt, vars, declaredInputs) && Boolean(repo && pipeline) && !pending;
   const activeTicket = automation.last_ticket?.state === "working" ? automation.last_ticket : null;
@@ -577,6 +592,18 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
           <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
           Loading repositories and pipelines
         </p>}
+        <div>
+          <label className="field-label" htmlFor="automation-run-base-branch">Base branch <span className="field-optional">(optional)</span></label>
+          <input
+            id="automation-run-base-branch"
+            className="field-control"
+            value={baseBranch}
+            onChange={event => setBaseBranch(event.target.value)}
+            onKeyDown={submitOnShortcut}
+            placeholder="Repository default branch"
+            disabled={pending}
+          />
+        </div>
         {declaredInputs.length > 0 && <fieldset className="preset-inputs">
           <legend className="field-label">Pipeline inputs</legend>
           <div className="preset-inputs-grid">

@@ -536,7 +536,7 @@ of immediately failing or abandoning it:
   in SQLite across control-plane restarts), the control plane clears the old check watch,
   records a timeline entry naming the failed check or conflict, and requeues a follow-up run on
   the **same branch**.
-- The follow-up prompt tells the agent to fetch `origin`, merge `origin/HEAD`, resolve any
+- The follow-up prompt tells the agent to fetch `origin`, merge the job's target base ref (`origin/<base_branch>` when `base_branch` is set, or `origin/HEAD` otherwise), resolve any
   conflicts, inspect and fix the failing check, run local checks, and commit on the branch so
   the run pushes the update and re-runs `merge-gate` (and `review`, when configured).
 - **Safety guardrails:** PR Steward never runs if a person pushed commits to the branch after
@@ -559,9 +559,9 @@ runs.
 
 The default pipeline runs a read-only `merge-gate` step (`scripts/merge-gate.sh`) after `publish` and before `merge`:
 
-- **Blast-radius judgment:** Code quality and tests are verified in `implement` (and any opt-in `review` step), and CI runs before merge. `agents/merge-gate.md` (pinned to `haiku` by default for low cost and latency) inspects `git diff origin/HEAD...HEAD` and decides whether the change is reversible, low-risk work (`decision: "approve"`, `risk: "low"`) or needs a person (`decision: "human_review"`, `risk: "medium"` or `"high"`).
+- **Blast-radius judgment:** Code quality and tests are verified in `implement` (and any opt-in `review` step), and CI runs before merge. `agents/merge-gate.md` (pinned to `haiku` by default for low cost and latency) inspects `git diff "${MACHINIST_BASE_REF:-origin/HEAD}...HEAD"` and decides whether the change is reversible, low-risk work (`decision: "approve"`, `risk: "low"`) or needs a person (`decision: "human_review"`, `risk: "medium"` or `"high"`).
 - **Default policy:** `prompts/merge-policy.md` approves normal, reversible engineering work (features, UI updates, bug fixes, refactors, tests, documentation) and requires human review for high-blast-radius or hard-to-revert changes (database migrations/schema changes, auth/session/token/secrets logic, billing or breaking public APIs, CI/deployment/dependency upgrades, or weakening tests/safety checks).
-- **Per-repository override:** Commit `.machinist/merge-policy.md` to a repository's default branch to override `prompts/merge-policy.md` for that repository. The agent reads it via `git show origin/HEAD:.machinist/merge-policy.md`, never from the PR branch, so a pull request cannot weaken its own policy. See [Merge policies](merge-policies.md) for copy-paste starter policies (`conservative`, `balanced`, `fast-startup`, `strict-fintech`).
+- **Per-repository override (security invariant):** Commit `.machinist/merge-policy.md` to a repository's default branch to override `prompts/merge-policy.md` for that repository. The agent **always** reads it from the repository's default branch via `git show origin/HEAD:.machinist/merge-policy.md` — never from the working tree, the PR branch, or a custom target `base_branch` (`$MACHINIST_BASE_REF`) — so neither a pull request nor a target feature branch can weaken its own merge policy. See [Merge policies](merge-policies.md) for copy-paste starter policies (`conservative`, `balanced`, `fast-startup`, `strict-fintech`).
 - **Credential isolation & deterministic tripwire:** `scripts/merge-gate.sh` unsets `GH_TOKEN` and `GITHUB_TOKEN` before running the judge agent, skips branches with no commits or unaccepted reviews, and runs `machinist gate --tripwire` so plain Go code forces `human_review` (`high` risk) for workflow files (`.github/workflows/`), merge-policy edits, SQL migrations, or newly skipped tests — regardless of what the model returned.
 - **PR comments, outcome labels & observe mode:** `machinist merge` posts the Merge Gate judgment as a comment on the pull request via `gh pr comment` and applies an outcome label (`merge-gate:auto-merge`, `merge-gate:human-review`, `merge-gate:tripwire`, or `merge-gate:observe`). Setting `github.auto_merge: false` acts as **observe mode**: the gate still evaluates every pull request and comments its judgment without merging anything.
 - **Opting out:** In a custom pipeline without a `merge-gate` step, use `machinist merge --without-review` (or `machinist merge` if you include a `review` step), without `--require-gate`.
@@ -572,10 +572,10 @@ says why, and the merge step never runs. A job whose branch has no commits pushe
 and is done without a pull request.
 
 The runner removes the workspace when the run ends, so a rejected push first saves the
-change: `git format-patch` of the commits beyond `origin/HEAD`, written to `change.patch` in
+change: `git format-patch` of the commits beyond `$MACHINIST_BASE_REF` (defaulting to `origin/HEAD`), written to `change.patch` in
 the control directory. `format-patch` skips merge commits, so when the branch has one, for
 example where the job merged the base branch in to resolve a conflict, the patch is one commit
-of everything the branch changed since it forked from `origin/HEAD`, resolution included.
+of everything the branch changed since it forked from `$MACHINIST_BASE_REF`, resolution included.
 The control plane keeps it with the run, and the job page links to it. Download it and apply
 it with `git am`, then push it yourself, without running the agent again. Any step can leave `change.patch` the same way. A patch over 4 MiB is not kept.
 
@@ -621,6 +621,8 @@ Step names are letters, digits, hyphens and underscores, and are unique in a pip
 | --- | --- |
 | `MACHINIST_REPO` | The job's repository, as `owner/name` |
 | `MACHINIST_BRANCH` | `machinist/<job id>`, the branch for the job's work |
+| `MACHINIST_BASE_BRANCH` | The job's optional target base branch (e.g. `develop`, `release/1.2`), or empty when targeting the repository's default branch |
+| `MACHINIST_BASE_REF` | `origin/<base_branch>` when `base_branch` is set, otherwise `origin/HEAD` |
 | `MACHINIST_JOB_ID` | The job's ID |
 | `MACHINIST_PRESET` | The pipeline's name |
 | `MACHINIST_DIR` | The control directory, outside the workspace |
@@ -670,6 +672,7 @@ Automations can be created directly on the **Automations** page in the web app (
 schedule: "0 9 * * 1-5"   # optional; omit for manual-only
 timezone: UTC
 repo: owner/name
+base_branch: develop      # optional; defaults to the repository's default branch
 pipeline: default         # legacy alias: preset
 harness: codex            # optional; agy, claude, codex or pi
 model: gpt-5-codex        # optional

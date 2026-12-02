@@ -36,7 +36,7 @@ function normalizedKeyFields(body) {
   if (!body || typeof body !== "object") return body;
   const normalized = {};
   for (const [name, value] of Object.entries(body)) {
-    if (name === "harness" || name === "model") {
+    if (name === "harness" || name === "model" || name === "base_branch") {
       const trimmed = String(value ?? "").trim();
       if (trimmed) normalized[name] = trimmed;
       continue;
@@ -84,7 +84,7 @@ export function initialInputValues(pipeline, saved = null) {
 }
 
 // runRequest is the body of POST /machinist/run for what the form holds.
-export function runRequest({ key, pipeline, preset, repo, prompt, inputs, pipelineInputs: declared, presetInputs: legacyDeclared, harness = "", model = "" }) {
+export function runRequest({ key, pipeline, preset, repo, baseBranch = "", base_branch = "", prompt, inputs, pipelineInputs: declared, presetInputs: legacyDeclared, harness = "", model = "" }) {
   const selectedPipeline = pipeline ?? preset;
   const declaredInputs = declared ?? legacyDeclared;
   const vars = { repo };
@@ -99,8 +99,10 @@ export function runRequest({ key, pipeline, preset, repo, prompt, inputs, pipeli
     }
   }
   const body = { key, pipeline: selectedPipeline, vars, prompt: prompt.trim() };
+  const trimmedBaseBranch = String(baseBranch || base_branch || "").trim();
   const trimmedHarness = String(harness ?? "").trim();
   const trimmedModel = String(model ?? "").trim();
+  if (trimmedBaseBranch) body.base_branch = trimmedBaseBranch;
   if (trimmedHarness) body.harness = trimmedHarness;
   if (trimmedModel) body.model = trimmedModel;
   return body;
