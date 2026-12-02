@@ -291,7 +291,7 @@ func TestCheckpointDropsOnGitCaptureErrors(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(control, "assumptions.md"), []byte("note\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cp, err := captureCheckpoint(Workspace{Directory: dir, Control: control, Environment: testEnv}, "machinist/t_1", "review")
+		cp, err := captureCheckpoint(Workspace{Directory: dir, Control: control, Environment: testEnv}, "machinist/t_1", "", "review")
 		if cp != nil || err == nil {
 			t.Fatalf("expected nil checkpoint and error when rev-parse HEAD fails, got (%+v, %v)", cp, err)
 		}
@@ -318,7 +318,7 @@ func TestCheckpointDropsOnGitCaptureErrors(t *testing.T) {
 		if err := os.Remove(objPath); err != nil {
 			t.Fatalf("remove blob object %s: %v", objPath, err)
 		}
-		cp, err := captureCheckpoint(Workspace{Directory: dir, Control: control, Environment: testEnv}, "machinist/t_1", "review")
+		cp, err := captureCheckpoint(Workspace{Directory: dir, Control: control, Environment: testEnv}, "machinist/t_1", "", "review")
 		if cp != nil || err == nil {
 			t.Fatalf("expected nil checkpoint and error when commit patch capture fails, got (%+v, %v)", cp, err)
 		}
@@ -344,7 +344,7 @@ func TestCheckpointDropsOnGitCaptureErrors(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("modified\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		cp, err := captureCheckpoint(Workspace{Directory: dir, Control: control, Environment: testEnv}, "machinist/t_1", "review")
+		cp, err := captureCheckpoint(Workspace{Directory: dir, Control: control, Environment: testEnv}, "machinist/t_1", "", "review")
 		if cp != nil || err == nil {
 			t.Fatalf("expected nil checkpoint and error when worktree patch capture fails, got (%+v, %v)", cp, err)
 		}

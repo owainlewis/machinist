@@ -280,8 +280,12 @@ func TestLookUpdatesTheBranchWhenAnotherMergeLandsFirst(t *testing.T) {
 func TestLookGivesUpWhenTheBranchKeepsFallingBehind(t *testing.T) {
 	github := &fakeGitHub{views: []PullRequest{open("sha4", "BEHIND")}, checks: [][]Check{passed}}
 	got := look(t, github, Watch{Since: start, Seen: []string{"test", "lint"}, Updates: 3}, start)
-	if got.Outcome != LeftOpen || !strings.Contains(got.Message, "fell behind the default branch three times") || github.updates != 0 {
+	if got.Outcome != LeftOpen || !strings.Contains(got.Message, "fell behind the base branch three times") || github.updates != 0 {
 		t.Fatalf("look = %+v, updates %d", got, github.updates)
+	}
+	custom := look(t, github, Watch{Since: start, Seen: []string{"test", "lint"}, Updates: 3, BaseBranch: "release/1.2"}, start)
+	if custom.Outcome != LeftOpen || !strings.Contains(custom.Message, `fell behind base branch "release/1.2" three times`) || github.updates != 0 {
+		t.Fatalf("custom look = %+v, updates %d", custom, github.updates)
 	}
 }
 

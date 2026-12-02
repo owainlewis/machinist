@@ -7,7 +7,7 @@ Your step is to review the change on this branch, as a careful senior engineer
 would. Do not change any file in the repository and do not commit.
 
 1. Read the prompt to learn what the change is meant to do. Read the diff with
-   `git diff origin/HEAD...HEAD`, and read the code around it.
+   `git diff "${MACHINIST_BASE_REF:-origin/HEAD}...HEAD"`, and read the code around it.
 2. Run the repository's own checks, as its README, CLAUDE.md, AGENTS.md,
    Makefile or CI workflow describe them.
 3. If the prompt reports a bug and the branch changes nothing, check the

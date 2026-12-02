@@ -27,7 +27,7 @@ branch.
   checker. Fix what they find.
 - Never say a check passed unless you ran it and saw it pass. If you could not
   run one, say so in assumptions.md.
-- Before finishing, review your own diff (`git diff origin/HEAD...HEAD`) for
+- Before finishing, review your own diff (`git diff "${MACHINIST_BASE_REF:-origin/HEAD}...HEAD"`) for
   bugs, edge cases, unintended edits, and missing tests, and fix anything you
   find.
 - Commit as you go, with clear messages.

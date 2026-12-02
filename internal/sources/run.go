@@ -9,6 +9,7 @@ import (
 
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -34,14 +35,15 @@ func ResolvePipelineAlias(pipeline, preset string) (string, error) {
 
 // RunRequest starts a job. Any system can send one: a tracker, a schedule or curl.
 type RunRequest struct {
-	Key      string            `json:"key"`
-	Pipeline string            `json:"pipeline,omitempty"`
-	Preset   string            `json:"preset,omitempty"`
-	Vars     map[string]string `json:"vars"`
-	Prompt   string            `json:"prompt"`
-	Harness  string            `json:"harness,omitempty"`
-	Model    string            `json:"model,omitempty"`
-	RunsOn   []string          `json:"runs_on,omitempty"`
+	Key        string            `json:"key"`
+	Pipeline   string            `json:"pipeline,omitempty"`
+	Preset     string            `json:"preset,omitempty"`
+	BaseBranch string            `json:"base_branch,omitempty"`
+	Vars       map[string]string `json:"vars"`
+	Prompt     string            `json:"prompt"`
+	Harness    string            `json:"harness,omitempty"`
+	Model      string            `json:"model,omitempty"`
+	RunsOn     []string          `json:"runs_on,omitempty"`
 	// Origin is where the request came from: tickets.OriginWeb for the web
 	// app, and tickets.OriginAPI otherwise. The caller sets it, not the body.
 	Origin string `json:"-"`
@@ -52,6 +54,9 @@ type RunRequest struct {
 func (i *Intake) Run(ctx context.Context, request RunRequest, by string) (tickets.Ticket, bool, error) {
 	if request.Key == "" || len(request.Key) > maxRequestIDBytes {
 		return tickets.Ticket{}, false, invalid("key is required and at most %d bytes", maxRequestIDBytes)
+	}
+	if err := protocol.ValidateBaseBranch(request.BaseBranch); err != nil {
+		return tickets.Ticket{}, false, invalid("%v", err)
 	}
 	pipeline, err := ResolvePipelineAlias(request.Pipeline, request.Preset)
 	if err != nil {
@@ -71,17 +76,18 @@ func (i *Intake) Run(ctx context.Context, request RunRequest, by string) (ticket
 		origin = tickets.OriginAPI
 	}
 	return i.start(ctx, start{
-		source:  "run",
-		origin:  origin,
-		key:     "run:" + request.Key,
-		preset:  pipeline,
-		repo:    request.Vars[repoVar],
-		vars:    request.Vars,
-		prompt:  request.Prompt,
-		harness: harnessName,
-		model:   model,
-		runsOn:  runsOn,
-		by:      by,
+		source:     "run",
+		origin:     origin,
+		key:        "run:" + request.Key,
+		preset:     pipeline,
+		repo:       request.Vars[repoVar],
+		baseBranch: request.BaseBranch,
+		vars:       request.Vars,
+		prompt:     request.Prompt,
+		harness:    harnessName,
+		model:      model,
+		runsOn:     runsOn,
+		by:         by,
 	})
 }
 
@@ -131,8 +137,8 @@ func (i *Intake) Trigger(ctx context.Context, request TriggerRequest) (tickets.T
 // origin is where it came from, such as web or linear, and link is the URL
 // of the original issue or message, if there is one.
 type start struct {
-	source, origin, link, key, preset, repo, prompt, harness, model, by string
-	parentTicketID, mergeSHA                                            string
+	source, origin, link, key, preset, repo, baseBranch, prompt, harness, model, by string
+	parentTicketID, mergeSHA                                                        string
 	vars                                                                map[string]string
 	runsOn                                                              []string
 	// preResolved skips re-looking up the preset and resolving its vars when
@@ -196,6 +202,7 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 		Origin:         job.origin,
 		SourceURL:      job.link,
 		Repo:           repository,
+		BaseBranch:     job.baseBranch,
 		Title:          title(prompt),
 		Body:           prompt,
 		Agent:          job.preset,

@@ -19,4 +19,17 @@ while true; do
   attempt=$((attempt + 1))
   delay=$((delay * 2))
 done
-git switch "$MACHINIST_BRANCH" 2> /dev/null || git switch -c "$MACHINIST_BRANCH"
+if [ -n "${MACHINIST_BASE_BRANCH:-}" ]; then
+  if ! git fetch --quiet origin "+refs/heads/$MACHINIST_BASE_BRANCH:refs/remotes/origin/$MACHINIST_BASE_BRANCH"; then
+    echo "checkout: target base branch '$MACHINIST_BASE_BRANCH' does not exist on origin" >&2
+    exit 1
+  fi
+fi
+if git switch "$MACHINIST_BRANCH" 2> /dev/null; then
+  exit 0
+fi
+if [ -n "${MACHINIST_BASE_BRANCH:-}" ]; then
+  git switch --no-track -c "$MACHINIST_BRANCH" "origin/$MACHINIST_BASE_BRANCH"
+else
+  git switch -c "$MACHINIST_BRANCH"
+fi

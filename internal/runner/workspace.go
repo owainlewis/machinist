@@ -129,6 +129,9 @@ func withScriptsOnPath(environment []string, control string) []string {
 
 func stepEnvironment(options WorkspaceOptions, control string) ([]string, error) {
 	request := options.Request
+	if err := protocol.ValidateBaseBranch(request.BaseBranch); err != nil {
+		return nil, err
+	}
 	environment := append([]string(nil), options.Environment...)
 	environment = append(environment,
 		"HOME="+options.Home,
@@ -139,6 +142,8 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 		"MACHINIST_JOB_ID="+request.TicketID,
 		"MACHINIST_PRESET="+request.Preset,
 		"MACHINIST_BRANCH="+request.Branch,
+		"MACHINIST_BASE_BRANCH="+request.BaseBranch,
+		"MACHINIST_BASE_REF="+protocol.BaseRef(request.BaseBranch),
 		"MACHINIST_DIR="+control,
 	)
 	if request.ParentTicketID != "" {
@@ -268,7 +273,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 				}
 				extraFiles = append(extraFiles, step.Gate.Details)
 			}
-			cp, cpErr := captureCheckpoint(workspace, request.Branch, step.Name, extraFiles...)
+			cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name, extraFiles...)
 			if cpErr != nil {
 				entry.State = string(StateFailed)
 				if errors.Is(cpErr, errCheckpointTooLarge) {
@@ -349,7 +354,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 					output.Report = &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: summary, FailedStep: step.Name}
 				}
 				if canCheckpointStep(request.Steps, index) {
-					if cp, cpErr := captureCheckpoint(workspace, request.Branch, step.Name); cpErr == nil {
+					if cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name); cpErr == nil {
 						output.Checkpoint = cp
 					}
 				}

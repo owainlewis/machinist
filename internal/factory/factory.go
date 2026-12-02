@@ -304,15 +304,16 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 }
 
 type Automation struct {
-	Name    string
-	Repo    string
-	Preset  string
-	Harness string
-	Model   string
-	RunsOn  []string
-	Vars    map[string]string
-	Prompt  string
-	Cron    *triggers.Cron
+	Name       string
+	Repo       string
+	BaseBranch string
+	Preset     string
+	Harness    string
+	Model      string
+	RunsOn     []string
+	Vars       map[string]string
+	Prompt     string
+	Cron       *triggers.Cron
 }
 
 type Factory struct {
@@ -1604,15 +1605,16 @@ func parseAutomation(name, body string) (Automation, error) {
 		return Automation{}, errors.New("front matter is not closed with ---")
 	}
 	var settings struct {
-		Schedule string            `yaml:"schedule"`
-		Timezone string            `yaml:"timezone"`
-		Repo     string            `yaml:"repo"`
-		Pipeline *string           `yaml:"pipeline"`
-		Preset   *string           `yaml:"preset"`
-		Harness  string            `yaml:"harness"`
-		Model    string            `yaml:"model"`
-		RunsOn   []string          `yaml:"runs_on"`
-		Vars     map[string]string `yaml:"vars"`
+		Schedule   string            `yaml:"schedule"`
+		Timezone   string            `yaml:"timezone"`
+		Repo       string            `yaml:"repo"`
+		BaseBranch string            `yaml:"base_branch"`
+		Pipeline   *string           `yaml:"pipeline"`
+		Preset     *string           `yaml:"preset"`
+		Harness    string            `yaml:"harness"`
+		Model      string            `yaml:"model"`
+		RunsOn     []string          `yaml:"runs_on"`
+		Vars       map[string]string `yaml:"vars"`
 	}
 	if err := config.DecodeStrict(name, []byte(front), &settings); err != nil {
 		return Automation{}, err
@@ -1628,6 +1630,9 @@ func parseAutomation(name, body string) (Automation, error) {
 	}
 	if settings.Repo == "" || pipeline == "" {
 		return Automation{}, errors.New("repo and pipeline are required")
+	}
+	if err := protocol.ValidateBaseBranch(settings.BaseBranch); err != nil {
+		return Automation{}, err
 	}
 	if err := ValidateHarnessOverride(strings.TrimSpace(settings.Harness)); err != nil {
 		return Automation{}, err
@@ -1656,14 +1661,15 @@ func parseAutomation(name, body string) (Automation, error) {
 		vars = maps.Clone(settings.Vars)
 	}
 	return Automation{
-		Name:    name,
-		Repo:    settings.Repo,
-		Preset:  pipeline,
-		Harness: strings.TrimSpace(settings.Harness),
-		Model:   strings.TrimSpace(settings.Model),
-		RunsOn:  runsOn,
-		Vars:    vars,
-		Prompt:  strings.TrimSpace(prompt),
-		Cron:    cron,
+		Name:       name,
+		Repo:       settings.Repo,
+		BaseBranch: settings.BaseBranch,
+		Preset:     pipeline,
+		Harness:    strings.TrimSpace(settings.Harness),
+		Model:      strings.TrimSpace(settings.Model),
+		RunsOn:     runsOn,
+		Vars:       vars,
+		Prompt:     strings.TrimSpace(prompt),
+		Cron:       cron,
 	}, nil
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/ghclient"
+	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -22,6 +23,7 @@ var ErrInvalidRequest = errors.New("invalid request")
 type AssignRequest struct {
 	RequestID   string `json:"request_id"`
 	Repo        string `json:"repo"`
+	BaseBranch  string `json:"base_branch,omitempty"`
 	Pipeline    string `json:"pipeline,omitempty"`
 	Preset      string `json:"preset,omitempty"`
 	IssueNumber int    `json:"issue_number,omitempty"`
@@ -108,6 +110,9 @@ func (i *Intake) Assign(ctx context.Context, request AssignRequest, by string) (
 	if request.RequestID == "" || len(request.RequestID) > maxRequestIDBytes {
 		return tickets.Ticket{}, false, invalid("request_id is required and at most %d bytes", maxRequestIDBytes)
 	}
+	if err := protocol.ValidateBaseBranch(request.BaseBranch); err != nil {
+		return tickets.Ticket{}, false, invalid("%v", err)
+	}
 	repository, connected, err := i.repository(ctx, request.Repo)
 	if err != nil {
 		return tickets.Ticket{}, false, err
@@ -148,7 +153,7 @@ func (i *Intake) Assign(ctx context.Context, request AssignRequest, by string) (
 			}
 		}
 	}
-	ticket := tickets.NewTicket{Source: "api", Origin: tickets.OriginAPI, Repo: repository, Title: request.Title, Body: request.Body, Agent: selected, Vars: resolvedVars, CreatedBy: by, SourceKey: key}
+	ticket := tickets.NewTicket{Source: "api", Origin: tickets.OriginAPI, Repo: repository, BaseBranch: request.BaseBranch, Title: request.Title, Body: request.Body, Agent: selected, Vars: resolvedVars, CreatedBy: by, SourceKey: key}
 	if request.IssueNumber > 0 {
 		if existing, found, err := i.existing(ctx, key, repository, request.IssueNumber); err != nil || found {
 			return existing, false, err

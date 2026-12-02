@@ -9,33 +9,35 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 // Automation is an automation created in the web app or API. Automations in
 // factory/automations/*.md live on disk, not here.
 type Automation struct {
-	Name      string            `json:"name"`
-	Repo      string            `json:"repo"`
-	Pipeline  string            `json:"pipeline"`
-	Preset    string            `json:"preset"`
-	Prompt    string            `json:"prompt"`
-	Schedule  string            `json:"schedule,omitempty"`
-	Timezone  string            `json:"timezone,omitempty"`
-	Harness   string            `json:"harness,omitempty"`
-	Model     string            `json:"model,omitempty"`
-	RunsOn    []string          `json:"runs_on,omitempty"`
-	Vars      map[string]string `json:"vars,omitempty"`
-	CreatedBy string            `json:"created_by,omitempty"`
-	CreatedAt time.Time         `json:"created_at"`
-	UpdatedAt time.Time         `json:"updated_at"`
+	Name       string            `json:"name"`
+	Repo       string            `json:"repo"`
+	BaseBranch string            `json:"base_branch,omitempty"`
+	Pipeline   string            `json:"pipeline"`
+	Preset     string            `json:"preset"`
+	Prompt     string            `json:"prompt"`
+	Schedule   string            `json:"schedule,omitempty"`
+	Timezone   string            `json:"timezone,omitempty"`
+	Harness    string            `json:"harness,omitempty"`
+	Model      string            `json:"model,omitempty"`
+	RunsOn     []string          `json:"runs_on,omitempty"`
+	Vars       map[string]string `json:"vars,omitempty"`
+	CreatedBy  string            `json:"created_by,omitempty"`
+	CreatedAt  time.Time         `json:"created_at"`
+	UpdatedAt  time.Time         `json:"updated_at"`
 }
 
-const automationColumns = `name,repo,preset,prompt,schedule,timezone,harness,model,COALESCE(runs_on,''),COALESCE(vars,''),created_by,created_at,updated_at`
+const automationColumns = `name,repo,COALESCE(base_branch,''),preset,prompt,schedule,timezone,harness,model,COALESCE(runs_on,''),COALESCE(vars,''),created_by,created_at,updated_at`
 
 func scanAutomation(row scanner) (Automation, error) {
 	var a Automation
 	var runsOn, rawVars, created, updated string
-	if err := row.Scan(&a.Name, &a.Repo, &a.Preset, &a.Prompt, &a.Schedule, &a.Timezone, &a.Harness, &a.Model, &runsOn, &rawVars, &a.CreatedBy, &created, &updated); err != nil {
+	if err := row.Scan(&a.Name, &a.Repo, &a.BaseBranch, &a.Preset, &a.Prompt, &a.Schedule, &a.Timezone, &a.Harness, &a.Model, &runsOn, &rawVars, &a.CreatedBy, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Automation{}, ErrNotFound
 		}
@@ -82,6 +84,9 @@ func (s *Store) Automation(ctx context.Context, name string) (Automation, error)
 // CreateAutomation saves a new UI-managed automation. It returns
 // ErrAutomationExists when an automation with the same name already exists.
 func (s *Store) CreateAutomation(ctx context.Context, a Automation) (Automation, error) {
+	if err := protocol.ValidateBaseBranch(a.BaseBranch); err != nil {
+		return Automation{}, err
+	}
 	pipeline := a.Pipeline
 	if pipeline == "" {
 		pipeline = a.Preset
@@ -96,8 +101,8 @@ func (s *Store) CreateAutomation(ctx context.Context, a Automation) (Automation,
 	}
 	now := stamp(s.now())
 	_, err = s.q().ExecContext(ctx,
-		`INSERT INTO automations(name,repo,preset,prompt,schedule,timezone,harness,model,runs_on,vars,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		a.Name, a.Repo, pipeline, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, a.CreatedBy, now, now)
+		`INSERT INTO automations(name,repo,base_branch,preset,prompt,schedule,timezone,harness,model,runs_on,vars,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		a.Name, a.Repo, a.BaseBranch, pipeline, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, a.CreatedBy, now, now)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return Automation{}, ErrAutomationExists
@@ -109,6 +114,9 @@ func (s *Store) CreateAutomation(ctx context.Context, a Automation) (Automation,
 
 // UpdateAutomation updates an existing UI-managed automation by name.
 func (s *Store) UpdateAutomation(ctx context.Context, a Automation) (Automation, error) {
+	if err := protocol.ValidateBaseBranch(a.BaseBranch); err != nil {
+		return Automation{}, err
+	}
 	pipeline := a.Pipeline
 	if pipeline == "" {
 		pipeline = a.Preset
@@ -123,8 +131,8 @@ func (s *Store) UpdateAutomation(ctx context.Context, a Automation) (Automation,
 	}
 	now := stamp(s.now())
 	result, err := s.q().ExecContext(ctx,
-		`UPDATE automations SET repo=?,preset=?,prompt=?,schedule=?,timezone=?,harness=?,model=?,runs_on=?,vars=?,updated_at=? WHERE name=?`,
-		a.Repo, pipeline, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, now, a.Name)
+		`UPDATE automations SET repo=?,base_branch=?,preset=?,prompt=?,schedule=?,timezone=?,harness=?,model=?,runs_on=?,vars=?,updated_at=? WHERE name=?`,
+		a.Repo, a.BaseBranch, pipeline, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, now, a.Name)
 	if err != nil {
 		return Automation{}, err
 	}
