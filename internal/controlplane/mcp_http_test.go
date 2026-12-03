@@ -1050,3 +1050,74 @@ func TestMCPRunAndCancelJobAudit(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPRerunJobIssueContention(t *testing.T) {
+	f := newFixture(t)
+	f.connect(t)
+	runToken := f.newScopedToken(t, "grokbot", tickets.ScopeRun)
+	ctx := t.Context()
+
+	first, created, err := f.store.CreateTicket(ctx, tickets.NewTicket{
+		Source:      "github",
+		Repo:        "owner/repo",
+		IssueNumber: 77,
+		Title:       "Issue 77 attempt 1",
+		Body:        "Fix issue 77",
+		Agent:       "default",
+		CreatedBy:   "alice",
+		SourceKey:   "github:issue:77:attempt1",
+	})
+	if err != nil || !created {
+		t.Fatalf("create first: created=%v err=%v", created, err)
+	}
+	if _, _, err := f.store.Apply(ctx, first.ID, tickets.StateWorking, tickets.Transition{State: tickets.StateFailed}); err != nil {
+		t.Fatal(err)
+	}
+	second, created, err := f.store.CreateTicket(ctx, tickets.NewTicket{
+		Source:      "github",
+		Repo:        "owner/repo",
+		IssueNumber: 77,
+		Title:       "Issue 77 attempt 2",
+		Body:        "Fix issue 77 again",
+		Agent:       "default",
+		CreatedBy:   "alice",
+		SourceKey:   "github:issue:77:attempt2",
+	})
+	if err != nil || !created || second.ID == first.ID {
+		t.Fatalf("create second: second=%+v created=%v err=%v", second, created, err)
+	}
+
+	beforeEntries, err := f.store.Entries(ctx, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := f.mcpTool(t, runToken, "rerun_job", map[string]any{"job_id": first.ID})
+	if !res.IsError || len(res.Content) == 0 {
+		t.Fatalf("expected MCP tool error, got %+v", res)
+	}
+	msg := res.Content[0].Text
+	if !strings.Contains(msg, "still working") {
+		t.Fatalf("MCP rerun_job error = %q, want clean conflict error mentioning still working", msg)
+	}
+	if strings.Contains(msg, "UNIQUE") || strings.Contains(msg, "constraint failed") || strings.Contains(msg, "SQLSTATE") {
+		t.Fatalf("MCP rerun_job leaked raw SQL error: %q", msg)
+	}
+	got, err := f.store.Ticket(ctx, first.ID)
+	if err != nil || got.State != tickets.StateFailed {
+		t.Fatalf("first ticket state = %q (err=%v), want failed", got.State, err)
+	}
+	afterEntries, err := f.store.Entries(ctx, first.ID)
+	if err != nil || len(afterEntries) != len(beforeEntries) {
+		t.Fatalf("entries len = %d, want %d (err=%v)", len(afterEntries), len(beforeEntries), err)
+	}
+
+	// Once the active ticket ends, MCP rerun_job succeeds.
+	if _, _, err := f.store.Apply(ctx, second.ID, tickets.StateWorking, tickets.Transition{State: tickets.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	reopened := decodeMCPToolJSON[mcpJobDetail](t, f.mcpTool(t, runToken, "rerun_job", map[string]any{"job_id": first.ID}))
+	if reopened.ID != first.ID || reopened.State != JobQueued {
+		t.Fatalf("reopened = %+v, want queued %s", reopened, first.ID)
+	}
+}
