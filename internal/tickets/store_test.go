@@ -1575,3 +1575,196 @@ func TestDeleteTicketRejectsWorkingActiveRunsAndMissing(t *testing.T) {
 		}
 	})
 }
+
+func TestIssueContentionOnRerunAndReplyReturnsErrStillWorking(t *testing.T) {
+	ctx := t.Context()
+
+	countHumanTouches := func(t *testing.T, store *Store, ticketID string) int {
+		t.Helper()
+		var count int
+		if err := store.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM human_touches WHERE ticket_id=?`, ticketID).Scan(&count); err != nil {
+			t.Fatalf("count human_touches: %v", err)
+		}
+		return count
+	}
+
+	endedStates := []string{StateFailed, StateCancelled, StateDone}
+	activeStates := []string{StateWorking, StateWaiting, StatePRReady}
+
+	for _, endedState := range endedStates {
+		for _, activeState := range activeStates {
+			t.Run(endedState+"_vs_"+activeState, func(t *testing.T) {
+				store := openStore(t)
+
+				firstReq := request("github:issue:42:first")
+				firstReq.Source = "github"
+				firstReq.IssueNumber = 42
+				first, created, err := store.CreateTicket(ctx, firstReq)
+				if err != nil || !created {
+					t.Fatalf("create first issue ticket: created=%v err=%v", created, err)
+				}
+
+				// End the first ticket. For StateFailed, also save a checkpoint so
+				// RerunFromStep exercises the issue-contention path with a valid checkpoint.
+				if endedState == StateFailed {
+					run := claimRun(t, store, first).Run
+					if _, _, err := store.CompleteRun(ctx, RunCompletion{
+						RunID:      run.ID,
+						Status:     RunFailed,
+						FailedStep: "review",
+						Checkpoint: &protocol.Checkpoint{
+							FailedStep: "review",
+							HeadSHA:    "abc123",
+							BaseRef:    "origin/HEAD",
+							BaseSHA:    "000base",
+							Patch:      []byte("patch"),
+						},
+					}, func(Ticket, string) Transition {
+						return Transition{State: StateFailed, Message: "review failed"}
+					}); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if _, _, err := store.Apply(ctx, first.ID, StateWorking, Transition{State: endedState}); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				secondReq := request("github:issue:42:second")
+				secondReq.Source = "github"
+				secondReq.IssueNumber = 42
+				second, created, err := store.CreateTicket(ctx, secondReq)
+				if err != nil || !created || second.ID == first.ID {
+					t.Fatalf("create second issue ticket: second=%+v created=%v err=%v", second, created, err)
+				}
+				switch activeState {
+				case StateWaiting:
+					if _, _, err := store.Apply(ctx, second.ID, StateWorking, Transition{
+						State: StateWaiting,
+						Gate:  &Gate{Step: "approve", Message: "Need approval"},
+					}); err != nil {
+						t.Fatal(err)
+					}
+				case StatePRReady:
+					if _, _, err := store.Apply(ctx, second.ID, StateWorking, Transition{
+						State:    StatePRReady,
+						PRNumber: 99,
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				beforeTicket := reload(t, store, first.ID)
+				beforeEntries, err := store.Entries(ctx, first.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				beforeTouches := countHumanTouches(t, store, first.ID)
+
+				assertUnchanged := func(t *testing.T, label string) {
+					t.Helper()
+					afterTicket := reload(t, store, first.ID)
+					if afterTicket.State != endedState {
+						t.Fatalf("%s: state = %s, want %s", label, afterTicket.State, endedState)
+					}
+					if !afterTicket.UpdatedAt.Equal(beforeTicket.UpdatedAt) {
+						t.Fatalf("%s: updated_at changed from %v to %v", label, beforeTicket.UpdatedAt, afterTicket.UpdatedAt)
+					}
+					afterEntries, err := store.Entries(ctx, first.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(afterEntries) != len(beforeEntries) {
+						t.Fatalf("%s: entries len = %d, want %d", label, len(afterEntries), len(beforeEntries))
+					}
+					if gotTouches := countHumanTouches(t, store, first.ID); gotTouches != beforeTouches {
+						t.Fatalf("%s: human_touches = %d, want %d", label, gotTouches, beforeTouches)
+					}
+				}
+
+				if _, err := store.Rerun(ctx, first.ID, "alice"); !errors.Is(err, ErrStillWorking) {
+					t.Fatalf("Store.Rerun error = %v, want ErrStillWorking", err)
+				}
+				assertUnchanged(t, "Rerun")
+
+				if _, err := store.RerunFromStep(ctx, first.ID, "alice", "review"); !errors.Is(err, ErrStillWorking) {
+					t.Fatalf("Store.RerunFromStep error = %v, want ErrStillWorking", err)
+				}
+				assertUnchanged(t, "RerunFromStep")
+
+				replyKey := "github:reply:contended"
+				if _, err := store.Reply(ctx, first.ID, "alice", []Comment{{Body: "Please try again", Key: replyKey}}); !errors.Is(err, ErrStillWorking) {
+					t.Fatalf("Store.Reply error = %v, want ErrStillWorking", err)
+				}
+				assertUnchanged(t, "Reply")
+				if _, err := store.TicketBySourceKey(ctx, replyKey); !errors.Is(err, ErrNotFound) {
+					t.Fatalf("Reply recorded source key despite ErrStillWorking: err = %v", err)
+				}
+
+				// Once the contending ticket ends, rerunning or replying succeeds again.
+				if _, _, err := store.Apply(ctx, second.ID, activeState, Transition{State: StateDone}); err != nil {
+					t.Fatal(err)
+				}
+				if endedState == StateFailed {
+					resumed, err := store.RerunFromStep(ctx, first.ID, "alice", "review")
+					if err != nil || resumed.State != StateWorking {
+						t.Fatalf("RerunFromStep after contention cleared = (%+v, %v)", resumed, err)
+					}
+					// End again and verify Reply also succeeds.
+					if _, _, err := store.Apply(ctx, first.ID, StateWorking, Transition{State: StateFailed}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				replied, err := store.Reply(ctx, first.ID, "alice", []Comment{{Body: "Please try again", Key: replyKey}})
+				if err != nil || replied.State != StateWorking {
+					t.Fatalf("Reply after contention cleared = (%+v, %v)", replied, err)
+				}
+				if got, err := store.TicketBySourceKey(ctx, replyKey); err != nil || got.ID != first.ID {
+					t.Fatalf("TicketBySourceKey(%q) = (%+v, %v), want %s", replyKey, got, err, first.ID)
+				}
+			})
+		}
+	}
+
+	t.Run("non-contending repo or issue and duplicate source key", func(t *testing.T) {
+		store := openStore(t)
+
+		firstReq := request("github:issue:100:first")
+		firstReq.Source = "github"
+		firstReq.IssueNumber = 100
+		first, created, err := store.CreateTicket(ctx, firstReq)
+		if err != nil || !created {
+			t.Fatalf("create first: created=%v err=%v", created, err)
+		}
+		if _, _, err := store.Apply(ctx, first.ID, StateWorking, Transition{State: StateFailed}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Active ticket for a different issue in the same repo must not block rerun.
+		diffIssue := request("github:issue:101")
+		diffIssue.Source = "github"
+		diffIssue.IssueNumber = 101
+		if _, created, err := store.CreateTicket(ctx, diffIssue); err != nil || !created {
+			t.Fatalf("create diff issue: created=%v err=%v", created, err)
+		}
+
+		// Active ticket for the same issue number in a different repo must not block rerun.
+		diffRepo := request("github:other:100")
+		diffRepo.Source = "github"
+		diffRepo.Repo = "org/other"
+		diffRepo.IssueNumber = 100
+		if _, created, err := store.CreateTicket(ctx, diffRepo); err != nil || !created {
+			t.Fatalf("create diff repo: created=%v err=%v", created, err)
+		}
+
+		// Duplicate source_key in Reply must NOT be misclassified as ErrStillWorking.
+		if _, err := store.Reply(ctx, first.ID, "alice", []Comment{{Body: "dup", Key: "github:issue:100:first"}}); err == nil || errors.Is(err, ErrStillWorking) {
+			t.Fatalf("Reply with duplicate source_key: err = %v, want non-ErrStillWorking unique error", err)
+		}
+
+		reopened, err := store.Rerun(ctx, first.ID, "alice")
+		if err != nil || reopened.State != StateWorking {
+			t.Fatalf("Rerun with only non-contending active issues = (%+v, %v)", reopened, err)
+		}
+	})
+}

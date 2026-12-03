@@ -1150,6 +1150,17 @@ func hasOtherWorkingScheduleTicket(ctx context.Context, q querier, ticket Ticket
 	return otherWorking > 0, nil
 }
 
+func hasOtherActiveIssueTicket(ctx context.Context, q querier, ticket Ticket) (bool, error) {
+	if ticket.IssueNumber == 0 {
+		return false, nil
+	}
+	var otherActive int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE repo=? AND issue_number=? AND state IN (?,?,?) AND id<>?`, ticket.Repo, ticket.IssueNumber, StateWorking, StateWaiting, StatePRReady, ticket.ID).Scan(&otherActive); err != nil {
+		return false, err
+	}
+	return otherActive > 0, nil
+}
+
 // AddInput appends new text to an active ticket and applies its state row. The
 // bool reports whether the entry was added. It returns ErrStillWorking when
 // moving a scheduled ticket from pr_ready to working would conflict with
@@ -1849,6 +1860,13 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		if otherWorking {
 			return ErrStillWorking
 		}
+		otherActiveIssue, err := hasOtherActiveIssueTicket(ctx, tx, ticket)
+		if err != nil {
+			return err
+		}
+		if otherActiveIssue {
+			return ErrStillWorking
+		}
 		var active int
 		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE ticket_id=? AND status IN (?,?)`, ticketID, RunQueued, RunRunning).Scan(&active); err != nil {
 			return err
@@ -1905,7 +1923,7 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		ticket, err = loadTicket(ctx, tx, ticketID)
 		return err
 	})
-	if err != nil && isScheduleActiveUniqueViolation(err) {
+	if err != nil && (isScheduleActiveUniqueViolation(err) || isIssueActiveUniqueViolation(err)) {
 		return Ticket{}, ErrStillWorking
 	}
 	return ticket, err

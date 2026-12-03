@@ -1077,3 +1077,143 @@ func TestDeleteTicketAndJobEndpoints(t *testing.T) {
 		}
 	}
 }
+
+func TestRerunIssueContentionReturnsConflict(t *testing.T) {
+	f := newFixture(t)
+	loaded := &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"default": {
+				Name: "default",
+				Steps: []runner.Step{
+					{Name: "checkout", Run: "true"},
+					{Name: "implement", Run: "true"},
+					{Name: "review", Run: "true"},
+					{Name: "publish", Run: "true"},
+				},
+			},
+		},
+		Files: map[string]string{},
+	}
+	f.server.factory = loaded
+	f.server.engine.Factory = loaded
+	f.connect(t)
+	ctx := t.Context()
+
+	first, created, err := f.store.CreateTicket(ctx, tickets.NewTicket{
+		Source:      "github",
+		Repo:        "owner/repo",
+		IssueNumber: 42,
+		Title:       "Issue 42 attempt 1",
+		Body:        "Fix issue 42",
+		Agent:       "default",
+		CreatedBy:   "alice",
+		SourceKey:   "github:issue:42:attempt1",
+	})
+	if err != nil || !created {
+		t.Fatalf("create first issue ticket: created=%v err=%v", created, err)
+	}
+	run, err := f.store.QueueRun(ctx, first.ID, protocol.StepsHarness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := f.store.ClaimRun(ctx, "runner-1", []string{protocol.StepsHarness}, time.Now().Add(time.Minute), nil)
+	if err != nil || claim == nil || claim.Run.ID != run.ID {
+		t.Fatalf("claim = %+v, err = %v", claim, err)
+	}
+	if _, _, err := f.store.CompleteRun(ctx, tickets.RunCompletion{
+		RunID:      run.ID,
+		Status:     tickets.RunFailed,
+		FailedStep: "review",
+		Checkpoint: &protocol.Checkpoint{
+			FailedStep: "review",
+			HeadSHA:    "abc123",
+			BaseRef:    "origin/HEAD",
+			BaseSHA:    "000base",
+			Patch:      []byte("patch"),
+		},
+	}, func(tickets.Ticket, string) tickets.Transition {
+		return tickets.Transition{State: tickets.StateFailed, Message: "review failed"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	second, created, err := f.store.CreateTicket(ctx, tickets.NewTicket{
+		Source:      "github",
+		Repo:        "owner/repo",
+		IssueNumber: 42,
+		Title:       "Issue 42 attempt 2",
+		Body:        "Fix issue 42 again",
+		Agent:       "default",
+		CreatedBy:   "alice",
+		SourceKey:   "github:issue:42:attempt2",
+	})
+	if err != nil || !created || second.ID == first.ID {
+		t.Fatalf("create second issue ticket: second=%+v created=%v err=%v", second, created, err)
+	}
+
+	beforeEntries, err := f.store.Entries(ctx, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertContended := func(activeLabel string) {
+		t.Helper()
+		for _, tc := range []struct {
+			name string
+			path string
+			body any
+		}{
+			{"tickets full rerun", "/api/v1/tickets/" + first.ID + "/rerun", nil},
+			{"tickets rerun from_step", "/api/v1/tickets/" + first.ID + "/rerun", map[string]string{"from_step": "review"}},
+			{"jobs full rerun", "/machinist/jobs/" + first.ID + "/rerun", nil},
+			{"jobs rerun from_step", "/machinist/jobs/" + first.ID + "/rerun", map[string]string{"from_step": "review"}},
+		} {
+			resp, body := f.call(t, http.MethodPost, tc.path, f.token, tc.body)
+			if resp.StatusCode != http.StatusConflict {
+				t.Fatalf("%s (%s): status = %d, want 409; body = %s", tc.name, activeLabel, resp.StatusCode, body)
+			}
+			text := string(body)
+			if strings.Contains(text, "UNIQUE") || strings.Contains(text, "constraint failed") || strings.Contains(text, "SQLSTATE") {
+				t.Fatalf("%s (%s): response leaked raw SQL error: %s", tc.name, activeLabel, text)
+			}
+			got, err := f.store.Ticket(ctx, first.ID)
+			if err != nil || got.State != tickets.StateFailed {
+				t.Fatalf("%s (%s): ticket state = %q (err=%v), want failed", tc.name, activeLabel, got.State, err)
+			}
+			afterEntries, err := f.store.Entries(ctx, first.ID)
+			if err != nil || len(afterEntries) != len(beforeEntries) {
+				t.Fatalf("%s (%s): entries len = %d, want %d (err=%v)", tc.name, activeLabel, len(afterEntries), len(beforeEntries), err)
+			}
+		}
+	}
+
+	// Contending ticket is working.
+	assertContended(tickets.StateWorking)
+
+	// Contending ticket is waiting at a gate.
+	if _, _, err := f.store.Apply(ctx, second.ID, tickets.StateWorking, tickets.Transition{
+		State: tickets.StateWaiting,
+		Gate:  &tickets.Gate{Step: "approve", Message: "Need approval"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertContended(tickets.StateWaiting)
+
+	// Contending ticket is pr_ready.
+	if _, _, err := f.store.Apply(ctx, second.ID, tickets.StateWaiting, tickets.Transition{
+		State:    tickets.StatePRReady,
+		PRNumber: 99,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertContended(tickets.StatePRReady)
+
+	// Ending the active issue ticket allows rerunning the earlier ticket again.
+	if _, _, err := f.store.Apply(ctx, second.ID, tickets.StatePRReady, tickets.Transition{State: tickets.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := f.call(t, http.MethodPost, "/api/v1/tickets/"+first.ID+"/rerun", f.token, nil)
+	if resp.StatusCode != http.StatusOK || decodeTicket(t, body).State != tickets.StateWorking {
+		t.Fatalf("rerun after contention cleared: status=%d body=%s", resp.StatusCode, body)
+	}
+}
