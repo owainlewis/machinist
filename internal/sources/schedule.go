@@ -14,6 +14,7 @@ import (
 
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/harness"
+	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
 	"github.com/owainlewis/machinist/internal/triggers"
 )
@@ -28,17 +29,19 @@ const (
 // Empty fields fall back to the automation's saved configuration unless the
 // corresponding Override* flag is set to explicitly clear the saved value.
 type RunOverrides struct {
-	Prompt          string
-	Repo            string
-	Preset          string
-	Harness         string
-	OverrideHarness bool
-	Model           string
-	OverrideModel   bool
-	RunsOn          []string
-	OverrideRunsOn  bool
-	Vars            map[string]string
-	OverrideVars    bool
+	Prompt             string
+	Repo               string
+	BaseBranch         string
+	OverrideBaseBranch bool
+	Preset             string
+	Harness            string
+	OverrideHarness    bool
+	Model              string
+	OverrideModel      bool
+	RunsOn             []string
+	OverrideRunsOn     bool
+	Vars               map[string]string
+	OverrideVars       bool
 }
 
 // Schedule starts automation tickets when their cron schedules come due.
@@ -116,15 +119,16 @@ func (s *Schedule) allAutomations(ctx context.Context) ([]resolvedAutomation, er
 			}
 			all = append(all, resolvedAutomation{
 				Automation: factory.Automation{
-					Name:    a.Name,
-					Repo:    a.Repo,
-					Preset:  a.Preset,
-					Harness: a.Harness,
-					Model:   a.Model,
-					RunsOn:  slices.Clone(a.RunsOn),
-					Vars:    maps.Clone(a.Vars),
-					Prompt:  a.Prompt,
-					Cron:    cron,
+					Name:       a.Name,
+					Repo:       a.Repo,
+					BaseBranch: a.BaseBranch,
+					Preset:     a.Preset,
+					Harness:    a.Harness,
+					Model:      a.Model,
+					RunsOn:     slices.Clone(a.RunsOn),
+					Vars:       maps.Clone(a.Vars),
+					Prompt:     a.Prompt,
+					Cron:       cron,
 				},
 				editable: true,
 			})
@@ -232,6 +236,13 @@ func (s *Schedule) create(ctx context.Context, automation factory.Automation, by
 	if preset == "" {
 		preset = automation.Preset
 	}
+	baseBranch := automation.BaseBranch
+	if overrides.OverrideBaseBranch {
+		baseBranch = overrides.BaseBranch
+	}
+	if err := protocol.ValidateBaseBranch(baseBranch); err != nil {
+		return tickets.Ticket{}, false, invalid("%v", err)
+	}
 	baseHarness, baseModel := automation.Harness, automation.Model
 	if overrides.OverrideHarness {
 		baseHarness = overrides.Harness
@@ -258,7 +269,7 @@ func (s *Schedule) create(ctx context.Context, automation factory.Automation, by
 		if presets != nil {
 			loadedPreset, ok := presets(preset)
 			if !ok {
-				return tickets.Ticket{}, false, invalid("preset %q does not exist", preset)
+				return tickets.Ticket{}, false, invalid("pipeline %q does not exist", preset)
 			}
 			resolvedVars, err := loadedPreset.ResolveVars(vars)
 			if err != nil {
@@ -268,18 +279,19 @@ func (s *Schedule) create(ctx context.Context, automation factory.Automation, by
 		}
 	}
 	return s.Store.CreateTicket(ctx, tickets.NewTicket{
-		Source:    source(automation),
-		Origin:    tickets.OriginSchedule,
-		Repo:      repo,
-		Title:     automation.Name,
-		Body:      prompt,
-		Agent:     preset,
-		Harness:   harnessName,
-		Model:     model,
-		RunsOn:    runsOn,
-		Vars:      vars,
-		CreatedBy: by,
-		SourceKey: "schedule:" + automation.Name + ":" + occurrence,
+		Source:     source(automation),
+		Origin:     tickets.OriginSchedule,
+		Repo:       repo,
+		BaseBranch: baseBranch,
+		Title:      automation.Name,
+		Body:       prompt,
+		Agent:      preset,
+		Harness:    harnessName,
+		Model:      model,
+		RunsOn:     runsOn,
+		Vars:       vars,
+		CreatedBy:  by,
+		SourceKey:  "schedule:" + automation.Name + ":" + occurrence,
 	})
 }
 
@@ -309,7 +321,10 @@ type LastTicket struct {
 type AutomationStatus struct {
 	Name       string            `json:"name"`
 	Repo       string            `json:"repo"`
+	BaseBranch string            `json:"base_branch,omitempty"`
 	Agent      string            `json:"agent"`
+	Pipeline   string            `json:"pipeline"`
+	Preset     string            `json:"preset"`
 	Harness    string            `json:"harness,omitempty"`
 	Model      string            `json:"model,omitempty"`
 	RunsOn     []string          `json:"runs_on,omitempty"`
@@ -332,15 +347,18 @@ func (s *Schedule) Status(ctx context.Context) ([]AutomationStatus, error) {
 	for _, item := range all {
 		automation := item.Automation
 		status := AutomationStatus{
-			Name:     automation.Name,
-			Repo:     automation.Repo,
-			Agent:    automation.Preset,
-			Harness:  automation.Harness,
-			Model:    automation.Model,
-			RunsOn:   slices.Clone(automation.RunsOn),
-			Vars:     maps.Clone(automation.Vars),
-			Prompt:   automation.Prompt,
-			Editable: item.editable,
+			Name:       automation.Name,
+			Repo:       automation.Repo,
+			BaseBranch: automation.BaseBranch,
+			Agent:      automation.Preset,
+			Pipeline:   automation.Preset,
+			Preset:     automation.Preset,
+			Harness:    automation.Harness,
+			Model:      automation.Model,
+			RunsOn:     slices.Clone(automation.RunsOn),
+			Vars:       maps.Clone(automation.Vars),
+			Prompt:     automation.Prompt,
+			Editable:   item.editable,
 		}
 		if automation.Cron != nil {
 			status.Schedule = automation.Cron.Expression()

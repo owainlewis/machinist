@@ -54,7 +54,7 @@ func stepIndex(steps []Step, name string) int {
 // filenames such as a gate's details file). Returns an error if any required
 // file or git snapshot fails, or if the total checkpoint exceeds
 // protocol.MaxPatchBytes.
-func captureCheckpoint(workspace Workspace, branch, failedStep string, extraControlFiles ...string) (*protocol.Checkpoint, error) {
+func captureCheckpoint(workspace Workspace, branch, baseBranch, failedStep string, extraControlFiles ...string) (*protocol.Checkpoint, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), checkpointCommandTimeout)
 	defer cancel()
 
@@ -77,7 +77,7 @@ func captureCheckpoint(workspace Workspace, branch, failedStep string, extraCont
 			return nil, errors.New("read git HEAD: empty commit SHA")
 		}
 		cp.HeadSHA = headSHA
-		baseRef, baseSHA, patch, err := captureCommitPatch(ctx, workspace, env, branch)
+		baseRef, baseSHA, patch, err := captureCommitPatch(ctx, workspace, env, branch, baseBranch)
 		if err != nil {
 			return nil, err
 		}
@@ -297,7 +297,7 @@ func isGitAncestor(ctx context.Context, dir string, env []string, ancestor, desc
 	return false, errors.New(msg)
 }
 
-func resolveCheckpointBase(ctx context.Context, dir string, env []string, branch string) (string, error) {
+func resolveCheckpointBase(ctx context.Context, dir string, env []string, branch, baseBranch string) (string, error) {
 	// If the job's branch already exists on origin and is an ancestor of HEAD,
 	// only capture commits beyond origin/<branch> so checkout + git am fast-forwards
 	// cleanly without replaying commits already on the remote branch.
@@ -310,6 +310,13 @@ func resolveCheckpointBase(ctx context.Context, dir string, env []string, branch
 			}
 			if isAncestor {
 				return remoteBranch, nil
+			}
+		}
+	}
+	if baseBranch != "" {
+		for _, candidate := range []string{protocol.BaseRef(baseBranch), "refs/remotes/origin/" + baseBranch} {
+			if _, err := gitStdout(ctx, dir, env, "rev-parse", "--verify", candidate); err == nil {
+				return candidate, nil
 			}
 		}
 	}
@@ -389,8 +396,8 @@ func resolveCheckpointBaseSHA(ctx context.Context, dir string, env []string, bas
 	return gitStdout(ctx, dir, env, "rev-parse", "--verify", base+"^{commit}")
 }
 
-func captureCommitPatch(ctx context.Context, workspace Workspace, env []string, branch string) (string, string, []byte, error) {
-	base, err := resolveCheckpointBase(ctx, workspace.Directory, env, branch)
+func captureCommitPatch(ctx context.Context, workspace Workspace, env []string, branch, baseBranch string) (string, string, []byte, error) {
+	base, err := resolveCheckpointBase(ctx, workspace.Directory, env, branch, baseBranch)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -411,7 +418,7 @@ func captureCommitPatch(ctx context.Context, workspace Workspace, env []string, 
 	if ahead == "" || ahead == "0" {
 		return base, baseSHA, nil, nil
 	}
-	if base == "origin/HEAD" {
+	if base == protocol.BaseRef(baseBranch) {
 		if saved := savedPatch(workspace.Control); len(saved) > 0 {
 			return base, baseSHA, saved, nil
 		}

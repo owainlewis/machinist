@@ -353,6 +353,13 @@ var postgresMigrations = []postgresMigration{
 			`CREATE INDEX IF NOT EXISTS idx_pending_triggers_parent ON pending_triggers(parent_ticket_id)`,
 		},
 	},
+	{
+		version: 11,
+		statements: []string{
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS base_branch TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE automations ADD COLUMN IF NOT EXISTS base_branch TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

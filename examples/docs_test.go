@@ -37,8 +37,8 @@ func TestExampleConfigsAndFactoryLoad(t *testing.T) {
 		{
 			rel: filepath.Join("examples", "config.yaml"),
 			check: func(t *testing.T, cfg config.Config) {
-				if cfg.Server.DefaultPreset != "default" {
-					t.Fatalf("DefaultPreset = %q, want default", cfg.Server.DefaultPreset)
+				if cfg.Server.DefaultPipeline != "default" || cfg.Server.EffectiveDefaultPipeline() != "default" {
+					t.Fatalf("DefaultPipeline = %q (effective %q), want default", cfg.Server.DefaultPipeline, cfg.Server.EffectiveDefaultPipeline())
 				}
 				if !cfg.GitHub.AutoMerges() {
 					t.Fatalf("AutoMerges = false, want true")
@@ -86,27 +86,36 @@ func TestExampleConfigsAndFactoryLoad(t *testing.T) {
 		}
 	})
 
-	// Starter factory presets, agents, prompts, and scripts.
+	// Starter factory pipelines, agents, prompts, and scripts.
 	t.Run("examples/factory", func(t *testing.T) {
 		loaded, err := factory.Load(filepath.Join(root, "examples", "factory"))
 		if err != nil {
 			t.Fatalf("factory.Load(examples/factory): %v", err)
 		}
-		preset, ok := loaded.Presets["default"]
+		pipeline, ok := loaded.Pipeline("default")
 		if !ok {
-			t.Fatalf("default preset missing from examples/factory")
+			t.Fatalf("default pipeline missing from examples/factory")
 		}
-		wantSteps := []string{"checkout", "implement", "review", "revise", "publish", "merge-gate", "merge"}
-		gotSteps := make([]string, 0, len(preset.Steps))
-		for _, step := range preset.Steps {
+		wantSteps := []string{"checkout", "implement", "publish", "merge-gate", "merge"}
+		gotSteps := make([]string, 0, len(pipeline.Steps))
+		for _, step := range pipeline.Steps {
 			gotSteps = append(gotSteps, step.Name)
 		}
 		if !slices.Equal(gotSteps, wantSteps) {
-			t.Fatalf("default preset steps = %v, want %v", gotSteps, wantSteps)
+			t.Fatalf("default pipeline steps = %v, want %v", gotSteps, wantSteps)
+		}
+		mergeStep := pipeline.Steps[len(pipeline.Steps)-1]
+		if mergeStep.Run != "machinist merge --without-review --require-gate" {
+			t.Fatalf("default merge step run = %q, want machinist merge --without-review --require-gate", mergeStep.Run)
 		}
 		for _, agent := range []string{"implement", "review", "revise", "publish", "merge-gate"} {
 			if _, ok := loaded.Agents[agent]; !ok {
 				t.Fatalf("agent %q missing from examples/factory/agents", agent)
+			}
+		}
+		for _, script := range []string{"checkout.sh", "review.sh", "revise.sh", "publish.sh", "merge-gate.sh"} {
+			if _, err := os.Stat(filepath.Join(root, "examples", "factory", "scripts", script)); err != nil {
+				t.Fatalf("script %q missing from examples/factory/scripts: %v", script, err)
 			}
 		}
 	})
@@ -132,16 +141,16 @@ func TestExampleConfigsAndFactoryLoad(t *testing.T) {
 	})
 }
 
-func TestWorkedExamplePresetsLoad(t *testing.T) {
+func TestWorkedExamplePipelinesLoad(t *testing.T) {
 	root := repoRoot(t)
 
-	// Verify examples/factory still ships only the default preset.
-	shippedPresets, err := filepath.Glob(filepath.Join(root, "examples", "factory", "presets", "*.yaml"))
+	// Verify examples/factory still ships only the default pipeline.
+	shippedPipelines, err := filepath.Glob(filepath.Join(root, "examples", "factory", "pipelines", "*.yaml"))
 	if err != nil {
-		t.Fatalf("glob shipped presets: %v", err)
+		t.Fatalf("glob shipped pipelines: %v", err)
 	}
-	if len(shippedPresets) != 1 || filepath.Base(shippedPresets[0]) != "default.yaml" {
-		t.Fatalf("shipped presets = %v, want only default.yaml", shippedPresets)
+	if len(shippedPipelines) != 1 || filepath.Base(shippedPipelines[0]) != "default.yaml" {
+		t.Fatalf("shipped pipelines = %v, want only default.yaml", shippedPipelines)
 	}
 
 	raw, err := os.ReadFile(filepath.Join(root, "docs", "factory.md"))
@@ -150,8 +159,8 @@ func TestWorkedExamplePresetsLoad(t *testing.T) {
 	}
 	doc := string(raw)
 
-	featureYAML := extractYAMLBlockAfterHeading(t, doc, "#### `factory/presets/feature.yaml`")
-	deployYAML := extractYAMLBlockAfterHeading(t, doc, "#### `factory/presets/deploy.yaml`")
+	featureYAML := extractYAMLBlockAfterHeading(t, doc, "#### `factory/pipelines/feature.yaml`")
+	deployYAML := extractYAMLBlockAfterHeading(t, doc, "#### `factory/pipelines/deploy.yaml`")
 
 	tmpFactory := t.TempDir()
 	if err := os.CopyFS(tmpFactory, os.DirFS(filepath.Join(root, "examples", "factory"))); err != nil {
@@ -161,10 +170,10 @@ func TestWorkedExamplePresetsLoad(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tmpFactory, "agents", "spec.md"), []byte(specAgent), 0o644); err != nil {
 		t.Fatalf("write spec agent: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(tmpFactory, "presets", "feature.yaml"), []byte(featureYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmpFactory, "pipelines", "feature.yaml"), []byte(featureYAML), 0o644); err != nil {
 		t.Fatalf("write feature.yaml: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(tmpFactory, "presets", "deploy.yaml"), []byte(deployYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmpFactory, "pipelines", "deploy.yaml"), []byte(deployYAML), 0o644); err != nil {
 		t.Fatalf("write deploy.yaml: %v", err)
 	}
 
@@ -173,11 +182,11 @@ func TestWorkedExamplePresetsLoad(t *testing.T) {
 		t.Fatalf("factory.Load(worked example): %v", err)
 	}
 
-	feature, ok := loaded.Preset("feature")
+	feature, ok := loaded.Pipeline("feature")
 	if !ok {
-		t.Fatal("feature preset missing")
+		t.Fatal("feature pipeline missing")
 	}
-	wantFeatureSteps := []string{"checkout", "spec", "approve-spec", "implement", "review", "revise", "publish", "merge-gate", "merge"}
+	wantFeatureSteps := []string{"checkout", "spec", "approve-spec", "implement", "publish", "merge-gate", "merge"}
 	gotFeatureSteps := make([]string, 0, len(feature.Steps))
 	for _, s := range feature.Steps {
 		gotFeatureSteps = append(gotFeatureSteps, s.Name)
@@ -192,9 +201,9 @@ func TestWorkedExamplePresetsLoad(t *testing.T) {
 		t.Fatalf("approve-spec gate = %+v, want details=spec.md", feature.Steps[2].Gate)
 	}
 
-	deploy, ok := loaded.Preset("deploy")
+	deploy, ok := loaded.Pipeline("deploy")
 	if !ok {
-		t.Fatal("deploy preset missing")
+		t.Fatal("deploy pipeline missing")
 	}
 	if !slices.Equal(deploy.RunsOn, []string{"deploy"}) {
 		t.Fatalf("deploy.RunsOn = %v, want [deploy]", deploy.RunsOn)
@@ -216,31 +225,31 @@ func TestWorkedExamplePresetsLoad(t *testing.T) {
 	}
 }
 
-func TestPresetGalleryLoads(t *testing.T) {
+func TestPipelineGalleryLoads(t *testing.T) {
 	root := repoRoot(t)
 
-	// Verify examples/factory still ships only the default preset (machinist init stays minimal).
-	shippedPresets, err := filepath.Glob(filepath.Join(root, "examples", "factory", "presets", "*.yaml"))
+	// Verify examples/factory still ships only the default pipeline (machinist init stays minimal).
+	shippedPipelines, err := filepath.Glob(filepath.Join(root, "examples", "factory", "pipelines", "*.yaml"))
 	if err != nil {
-		t.Fatalf("glob shipped presets: %v", err)
+		t.Fatalf("glob shipped pipelines: %v", err)
 	}
-	if len(shippedPresets) != 1 || filepath.Base(shippedPresets[0]) != "default.yaml" {
-		t.Fatalf("shipped presets = %v, want only default.yaml", shippedPresets)
+	if len(shippedPipelines) != 1 || filepath.Base(shippedPipelines[0]) != "default.yaml" {
+		t.Fatalf("shipped pipelines = %v, want only default.yaml", shippedPipelines)
 	}
 
-	presetFiles, err := filepath.Glob(filepath.Join(root, "examples", "presets", "*.yaml"))
+	pipelineFiles, err := filepath.Glob(filepath.Join(root, "examples", "pipelines", "*.yaml"))
 	if err != nil {
-		t.Fatalf("glob gallery presets: %v", err)
+		t.Fatalf("glob gallery pipelines: %v", err)
 	}
-	if len(presetFiles) == 0 {
-		t.Fatal("no preset recipes found in examples/presets")
+	if len(pipelineFiles) == 0 {
+		t.Fatal("no pipeline recipes found in examples/pipelines")
 	}
 
 	tmpFactory := t.TempDir()
 	if err := os.CopyFS(tmpFactory, os.DirFS(filepath.Join(root, "examples", "factory"))); err != nil {
 		t.Fatalf("copy examples/factory: %v", err)
 	}
-	agentFiles, err := filepath.Glob(filepath.Join(root, "examples", "presets", "agents", "*.md"))
+	agentFiles, err := filepath.Glob(filepath.Join(root, "examples", "pipelines", "agents", "*.md"))
 	if err != nil {
 		t.Fatalf("glob gallery agents: %v", err)
 	}
@@ -254,12 +263,12 @@ func TestPresetGalleryLoads(t *testing.T) {
 			t.Fatalf("write %s: %v", dst, err)
 		}
 	}
-	for _, src := range presetFiles {
+	for _, src := range pipelineFiles {
 		body, err := os.ReadFile(src)
 		if err != nil {
 			t.Fatalf("read %s: %v", src, err)
 		}
-		dst := filepath.Join(tmpFactory, "presets", filepath.Base(src))
+		dst := filepath.Join(tmpFactory, "pipelines", filepath.Base(src))
 		if err := os.WriteFile(dst, body, 0o644); err != nil {
 			t.Fatalf("write %s: %v", dst, err)
 		}
@@ -267,33 +276,48 @@ func TestPresetGalleryLoads(t *testing.T) {
 
 	loaded, err := factory.Load(tmpFactory)
 	if err != nil {
-		t.Fatalf("factory.Load(preset gallery): %v", err)
+		t.Fatalf("factory.Load(pipeline gallery): %v", err)
 	}
 
 	// Cross-model review recipe.
-	crossModel, ok := loaded.Preset("cross-model-review")
+	crossModel, ok := loaded.Pipeline("cross-model-review")
 	if !ok {
-		t.Fatal("cross-model-review preset missing")
+		t.Fatal("cross-model-review pipeline missing")
 	}
 	if crossModel.Extends != "default" {
 		t.Fatalf("cross-model-review.Extends = %q, want default", crossModel.Extends)
 	}
-	var foundCodexReview bool
+	wantCrossModelSteps := []string{"checkout", "implement", "review", "revise", "publish", "merge-gate", "merge"}
+	gotCrossModelSteps := make([]string, 0, len(crossModel.Steps))
 	for _, s := range crossModel.Steps {
-		if s.Name == "review" && s.Harness == "codex" && s.Model == "gpt-5-codex" {
+		gotCrossModelSteps = append(gotCrossModelSteps, s.Name)
+	}
+	if !slices.Equal(gotCrossModelSteps, wantCrossModelSteps) {
+		t.Fatalf("cross-model-review steps = %v, want %v", gotCrossModelSteps, wantCrossModelSteps)
+	}
+	var foundCodexReview, foundRevise bool
+	for _, s := range crossModel.Steps {
+		if s.Name == "review" && s.Harness == "codex" && s.Model == "gpt-5-codex" && s.Run == "review.sh" {
 			foundCodexReview = true
 		}
+		if s.Name == "revise" && s.Run == "revise.sh" {
+			foundRevise = true
+		}
 	}
-	if !foundCodexReview {
-		t.Fatalf("cross-model-review review step did not override harness/model: %+v", crossModel.Steps)
+	if !foundCodexReview || !foundRevise {
+		t.Fatalf("cross-model-review review/revise steps unexpected: %+v", crossModel.Steps)
+	}
+	crossMerge := crossModel.Steps[len(crossModel.Steps)-1]
+	if crossMerge.Name != "merge" || crossMerge.Run != "machinist merge --require-gate" {
+		t.Fatalf("cross-model-review merge step = %+v, want machinist merge --require-gate", crossMerge)
 	}
 
 	// Spec with approval gate recipe.
-	specBuild, ok := loaded.Preset("spec-and-build")
+	specBuild, ok := loaded.Pipeline("spec-and-build")
 	if !ok {
-		t.Fatal("spec-and-build preset missing")
+		t.Fatal("spec-and-build pipeline missing")
 	}
-	wantSpecSteps := []string{"checkout", "spec", "approve-spec", "implement", "review", "revise", "publish", "merge-gate", "merge"}
+	wantSpecSteps := []string{"checkout", "spec", "approve-spec", "implement", "publish", "merge-gate", "merge"}
 	gotSpecSteps := make([]string, 0, len(specBuild.Steps))
 	for _, s := range specBuild.Steps {
 		gotSpecSteps = append(gotSpecSteps, s.Name)
@@ -306,16 +330,16 @@ func TestPresetGalleryLoads(t *testing.T) {
 	}
 
 	// on_merge staged deploy recipes.
-	shipDeploy, ok := loaded.Preset("ship-and-deploy")
+	shipDeploy, ok := loaded.Pipeline("ship-and-deploy")
 	if !ok {
-		t.Fatal("ship-and-deploy preset missing")
+		t.Fatal("ship-and-deploy pipeline missing")
 	}
 	if len(shipDeploy.OnMerge) != 1 || shipDeploy.OnMerge[0].Preset != "staged-deploy" {
 		t.Fatalf("ship-and-deploy.OnMerge = %+v, want [{Preset:staged-deploy}]", shipDeploy.OnMerge)
 	}
-	stagedDeploy, ok := loaded.Preset("staged-deploy")
+	stagedDeploy, ok := loaded.Pipeline("staged-deploy")
 	if !ok {
-		t.Fatal("staged-deploy preset missing")
+		t.Fatal("staged-deploy pipeline missing")
 	}
 	if !slices.Equal(stagedDeploy.RunsOn, []string{"deploy"}) {
 		t.Fatalf("staged-deploy.RunsOn = %v, want [deploy]", stagedDeploy.RunsOn)
@@ -325,9 +349,9 @@ func TestPresetGalleryLoads(t *testing.T) {
 	}
 
 	// Parameterized inputs + trigger recipe.
-	releaseCut, ok := loaded.Preset("release-cut")
+	releaseCut, ok := loaded.Pipeline("release-cut")
 	if !ok {
-		t.Fatal("release-cut preset missing")
+		t.Fatal("release-cut pipeline missing")
 	}
 	if !slices.Equal(releaseCut.RequiredInputs(), []string{"release_tag"}) {
 		t.Fatalf("release-cut.RequiredInputs() = %v, want [release_tag]", releaseCut.RequiredInputs())
@@ -338,36 +362,36 @@ func TestPresetGalleryLoads(t *testing.T) {
 	}
 
 	// PR-only / observe recipe.
-	prOnly, ok := loaded.Preset("pr-only-observe")
+	prOnly, ok := loaded.Pipeline("pr-only-observe")
 	if !ok {
-		t.Fatal("pr-only-observe preset missing")
+		t.Fatal("pr-only-observe pipeline missing")
 	}
 	if prOnly.Extends != "default" {
 		t.Fatalf("pr-only-observe.Extends = %q, want default", prOnly.Extends)
 	}
 	mergeStep := prOnly.Steps[len(prOnly.Steps)-1]
-	if mergeStep.Name != "merge" || !strings.Contains(mergeStep.Run, "MACHINIST_AUTO_MERGE=false") {
-		t.Fatalf("pr-only-observe merge step = %+v, want MACHINIST_AUTO_MERGE=false", mergeStep)
+	if mergeStep.Name != "merge" || !strings.Contains(mergeStep.Run, "MACHINIST_AUTO_MERGE=false") || !strings.Contains(mergeStep.Run, "--without-review") || !strings.Contains(mergeStep.Run, "--require-gate") {
+		t.Fatalf("pr-only-observe merge step = %+v, want MACHINIST_AUTO_MERGE=false with --without-review --require-gate", mergeStep)
 	}
 
 	// Verify standalone recipes also load cleanly on their own without needing
-	// unrelated gallery presets.
+	// unrelated gallery pipelines.
 	for _, tc := range []struct {
-		preset string
-		agents []string
+		pipeline string
+		agents   []string
 	}{
-		{preset: "cross-model-review.yaml"},
-		{preset: "spec-and-build.yaml", agents: []string{"spec.md"}},
-		{preset: "staged-deploy.yaml"},
-		{preset: "pr-only-observe.yaml"},
+		{pipeline: "cross-model-review.yaml"},
+		{pipeline: "spec-and-build.yaml", agents: []string{"spec.md"}},
+		{pipeline: "staged-deploy.yaml"},
+		{pipeline: "pr-only-observe.yaml"},
 	} {
-		t.Run("standalone/"+tc.preset, func(t *testing.T) {
+		t.Run("standalone/"+tc.pipeline, func(t *testing.T) {
 			soloDir := t.TempDir()
 			if err := os.CopyFS(soloDir, os.DirFS(filepath.Join(root, "examples", "factory"))); err != nil {
 				t.Fatalf("copy examples/factory: %v", err)
 			}
 			for _, ag := range tc.agents {
-				body, err := os.ReadFile(filepath.Join(root, "examples", "presets", "agents", ag))
+				body, err := os.ReadFile(filepath.Join(root, "examples", "pipelines", "agents", ag))
 				if err != nil {
 					t.Fatalf("read agent %s: %v", ag, err)
 				}
@@ -375,29 +399,29 @@ func TestPresetGalleryLoads(t *testing.T) {
 					t.Fatalf("write agent %s: %v", ag, err)
 				}
 			}
-			body, err := os.ReadFile(filepath.Join(root, "examples", "presets", tc.preset))
+			body, err := os.ReadFile(filepath.Join(root, "examples", "pipelines", tc.pipeline))
 			if err != nil {
-				t.Fatalf("read preset %s: %v", tc.preset, err)
+				t.Fatalf("read pipeline %s: %v", tc.pipeline, err)
 			}
-			if err := os.WriteFile(filepath.Join(soloDir, "presets", tc.preset), body, 0o644); err != nil {
-				t.Fatalf("write preset %s: %v", tc.preset, err)
+			if err := os.WriteFile(filepath.Join(soloDir, "pipelines", tc.pipeline), body, 0o644); err != nil {
+				t.Fatalf("write pipeline %s: %v", tc.pipeline, err)
 			}
 			if _, err := factory.Load(soloDir); err != nil {
-				t.Fatalf("factory.Load(%s): %v", tc.preset, err)
+				t.Fatalf("factory.Load(%s): %v", tc.pipeline, err)
 			}
 		})
 	}
 
-	// Every gallery preset file must be linked from docs/presets.md.
-	galleryDoc, err := os.ReadFile(filepath.Join(root, "docs", "presets.md"))
+	// Every gallery pipeline file must be linked from docs/pipelines.md.
+	galleryDoc, err := os.ReadFile(filepath.Join(root, "docs", "pipelines.md"))
 	if err != nil {
-		t.Fatalf("read docs/presets.md: %v", err)
+		t.Fatalf("read docs/pipelines.md: %v", err)
 	}
 	docText := string(galleryDoc)
-	for _, path := range presetFiles {
-		ref := "../examples/presets/" + filepath.Base(path)
+	for _, path := range pipelineFiles {
+		ref := "../examples/pipelines/" + filepath.Base(path)
 		if !strings.Contains(docText, ref) {
-			t.Errorf("docs/presets.md does not link gallery preset %s", ref)
+			t.Errorf("docs/pipelines.md does not link gallery pipeline %s", ref)
 		}
 	}
 }

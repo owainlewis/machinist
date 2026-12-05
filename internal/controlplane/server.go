@@ -170,7 +170,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	if err := validateAuthStartup(machinistConfig); err != nil {
 		return nil, err
 	}
-	if err := loaded.Validate(machinistConfig.Server.DefaultPreset, machinistConfig.GitHub.Repositories); err != nil {
+	if err := loaded.Validate(machinistConfig.Server.EffectiveDefaultPipeline(), machinistConfig.GitHub.Repositories); err != nil {
 		return nil, err
 	}
 	app, appKeyHash, err := loadAppWithHash(machinistConfig, loaded)
@@ -195,7 +195,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	intake := &sources.Intake{
 		Client:        client,
 		Store:         store,
-		DefaultPreset: machinistConfig.Server.DefaultPreset,
+		DefaultPreset: machinistConfig.Server.EffectiveDefaultPipeline(),
 		Repositories:  machinistConfig.GitHub.Repositories,
 		Presets:       loaded.Preset,
 	}
@@ -330,16 +330,16 @@ func linearPoller(ctx context.Context, machinistConfig config.Config, loaded *fa
 	if err := linear.CheckCredentials(); err != nil {
 		return nil, err
 	}
-	preset := linear.Preset
+	preset := linear.EffectivePipeline()
 	if preset == "" {
-		preset = machinistConfig.Server.DefaultPreset
+		preset = machinistConfig.Server.EffectiveDefaultPipeline()
 	}
 	loadedPreset, ok := loaded.Preset(preset)
 	if !ok {
-		return nil, fmt.Errorf("linear.preset %q is not in the factory", preset)
+		return nil, fmt.Errorf("linear.pipeline %q is not in the factory", preset)
 	}
 	if required := loadedPreset.RequiredInputs(); len(required) > 0 {
-		return nil, fmt.Errorf("linear.preset %q declares required inputs (%s) and cannot be used with Linear", preset, strings.Join(required, ", "))
+		return nil, fmt.Errorf("linear.pipeline %q declares required inputs (%s) and cannot be used with Linear", preset, strings.Join(required, ", "))
 	}
 	connected, err := intake.Connected(ctx)
 	if err != nil {
@@ -392,16 +392,16 @@ func githubIssuesPoller(machinistConfig config.Config, loaded *factory.Factory, 
 	if app == nil && token == "" {
 		return nil, fmt.Errorf("github_issues: configure github.app or set %s in the environment", config.GitHubTokenEnv)
 	}
-	preset := ghIssues.Preset
+	preset := ghIssues.EffectivePipeline()
 	if preset == "" {
-		preset = machinistConfig.Server.DefaultPreset
+		preset = machinistConfig.Server.EffectiveDefaultPipeline()
 	}
 	loadedPreset, ok := loaded.Preset(preset)
 	if !ok {
-		return nil, fmt.Errorf("github_issues.preset %q is not in the factory", preset)
+		return nil, fmt.Errorf("github_issues.pipeline %q is not in the factory", preset)
 	}
 	if required := loadedPreset.RequiredInputs(); len(required) > 0 {
-		return nil, fmt.Errorf("github_issues.preset %q declares required inputs (%s) and cannot be used with GitHub Issues", preset, strings.Join(required, ", "))
+		return nil, fmt.Errorf("github_issues.pipeline %q declares required inputs (%s) and cannot be used with GitHub Issues", preset, strings.Join(required, ", "))
 	}
 	repos := ghIssues.Repositories
 	if len(repos) == 0 {
@@ -472,7 +472,7 @@ func loadApp(machinistConfig config.Config, loaded *factory.Factory) (*githubapp
 // than a GitHub App token lasts. A step runs for its own timeout or, without
 // one, for the rest of the run: the preset's timeout, else run_timeout.
 func stepsFitInAToken(name string, preset factory.Preset, runDeadline time.Duration) error {
-	run, source, fix := preset.Timeout, "the preset's timeout", "set the preset's timeout"
+	run, source, fix := preset.Timeout, "the pipeline's timeout", "set the pipeline's timeout"
 	if run == 0 {
 		run, source, fix = runDeadline, "run_timeout", "set run_timeout"
 	}
@@ -485,7 +485,7 @@ func stepsFitInAToken(name string, preset factory.Preset, runDeadline time.Durat
 			limit, from, change = own, "its own timeout", "set its timeout"
 		}
 		if limit > githubapp.TokenLifetime {
-			return fmt.Errorf("preset %q step %q may run %s (%s), but GitHub App tokens last %s; %s to %s or less", name, step.Name, limit, from, githubapp.TokenLifetime, change, githubapp.TokenLifetime)
+			return fmt.Errorf("pipeline %q step %q may run %s (%s), but GitHub App tokens last %s; %s to %s or less", name, step.Name, limit, from, githubapp.TokenLifetime, change, githubapp.TokenLifetime)
 		}
 	}
 	return nil
@@ -641,6 +641,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/setup", s.requireToken(s.getSetup))
 	mux.HandleFunc("POST /api/v1/projects", s.requireToken(s.addProject))
 	mux.HandleFunc("DELETE /api/v1/projects/{owner}/{name}", s.requireToken(s.removeProject))
+	mux.HandleFunc("GET /api/v1/pipelines", s.requireScope(tickets.ScopeRead, s.listPresets))
 	mux.HandleFunc("GET /api/v1/presets", s.requireScope(tickets.ScopeRead, s.listPresets))
 	mux.HandleFunc("GET /api/v1/agents", s.requireScope(tickets.ScopeRead, s.listAgents))
 	mux.HandleFunc("GET /api/v1/settings/github", s.requireToken(s.githubSettings))

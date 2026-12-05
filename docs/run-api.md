@@ -10,7 +10,7 @@ curl -sS -X POST "$MACHINIST_URL/machinist/run" \
   -H "Authorization: Bearer $MACHINIST_TOKEN" \
   -d '{
     "key": "linear:ENG-142",
-    "preset": "deploy",
+    "pipeline": "deploy",
     "vars": {"repo": "owner/name", "environment": "staging"},
     "prompt": "Deploy the latest release to staging."
   }'
@@ -19,9 +19,10 @@ curl -sS -X POST "$MACHINIST_URL/machinist/run" \
 | Field | Meaning |
 | --- | --- |
 | `key` | Your ID for the request, at most 200 bytes. The same key returns the same job, so retries are safe |
-| `preset` | Optional. A preset in the factory. Without one, the job uses `default_preset`, which clones the repository, implements the change, reviews and revises it, opens one pull request, runs `merge-gate`, and merges when `github.auto_merge` is `true` |
-| `vars` | String key-value map. `vars.repo` is always required and must be a connected repository (in `github.repositories` or added on Settings → Projects). Pass any [preset inputs](factory.md#preset-inputs) declared by `preset` alongside `repo` (missing required inputs, undeclared names, or values over 1024 bytes return `400`) |
-| `runs_on` | Optional. List of runner labels (e.g. `["macos", "arm64"]`) a runner must advertise to claim the job. Overrides the preset's `runs_on` when set |
+| `pipeline` | Optional (legacy alias: `preset`). A pipeline in the factory. Without one, the job uses `default_pipeline`, which clones the repository, implements the change, opens one pull request, runs `merge-gate`, and merges when `github.auto_merge` is `true` |
+| `base_branch` | Optional. Target base branch (for example `develop`, `staging`, or `release/1.2`) to fork `machinist/<job-id>` from and target with the pull request. Omit or leave empty to target the repository's default branch (`origin/HEAD`). Invalid git branch names, leading `-`, `..`, control characters, or whitespace return `400` |
+| `vars` | String key-value map. `vars.repo` is always required and must be a connected repository (in `github.repositories` or added on Settings → Projects). Pass any [pipeline inputs](factory.md#pipeline-inputs) declared by `pipeline` alongside `repo` (missing required inputs, undeclared names, or values over 1024 bytes return `400`) |
+| `runs_on` | Optional. List of runner labels (e.g. `["macos", "arm64"]`) a runner must advertise to claim the job. Overrides the pipeline's `runs_on` when set |
 | `prompt` | The work. Its first line is the job's title |
 
 The reply is the job, with `201` when it was created and `200` when the key already had one.
@@ -52,6 +53,7 @@ A job looks like this:
   "id": "t_cc205867de0efc0e",
   "key": "on_merge:t_aa104756cd9deb0d:0:deploy",
   "source": "trigger",
+  "pipeline": "deploy",
   "preset": "deploy",
   "vars": {"repo": "owner/name", "environment": "staging"},
   "title": "Deploy the latest release to staging.",
@@ -79,12 +81,13 @@ A job looks like this:
 | `key` | The key the job was started with. A job that came from somewhere else, such as a schedule or trigger, shows that source's key |
 | `source` | Where the job came from: `web` for the web app, `api` for a call with a token such as `curl`, `mcp` for a bot calling the [MCP endpoint](mcp.md), `schedule` for an automation, `trigger` for a child job started by a [`trigger:` step or `on_merge`](factory.md#triggers-and-on_merge), or an issue tracker such as `github` ([GitHub Issues](github-issues.md)) or `linear` ([Linear](linear.md)). See [job sources](designs/issue-sources.md) |
 | `source_url` | The original issue, parent job, or message, such as a GitHub issue, Linear issue, or parent Machinist job link. Left out when there is none, as for a job started with `curl` |
-| `preset`, `vars`, `title` | What the job runs, as in the request (`vars` includes `repo` plus resolved preset inputs) |
+| `pipeline`, `vars`, `title` | What the job runs, as in the request (`vars` includes `repo` plus resolved pipeline inputs; `preset` is also returned as a backwards-compatible alias of `pipeline`) |
+| `base_branch` | Target base branch when the job targets a non-default branch. Left out when targeting the repository's default branch |
 | `state` | Where the job is. See the table below |
 | `gate` | Present when a job is waiting at an [approval gate](factory.md#approval-gates) or has a recorded gate decision. While `waiting`, includes `step`, `message`, optional `details`, `waiting_since`, and optional `timeout_at`. Once decided, retains decision history (`decided_by`, `decided_at`, `decision`, and optional `reason`) |
 | `parent_id` | The parent job's ID when this job was started by a `trigger:` step or `on_merge`. Left out otherwise |
-| `children` | Returned by `GET /machinist/jobs/{id}` when this job triggered downstream child jobs. Each entry has `id`, `preset`, `state`, and `title` |
-| `current_step` | The preset step a running job is on. Empty when the job is not running, or has not started a step yet |
+| `children` | Returned by `GET /machinist/jobs/{id}` when this job triggered downstream child jobs. Each entry has `id`, `pipeline` (and alias `preset`), `state`, and `title` |
+| `current_step` | The pipeline step a running job is on. Empty when the job is not running, or has not started a step yet |
 | `tokens` | Tokens the job's runs used, added up. It counts a run once the run ends |
 | `cost_usd` | What the job's runs cost in US dollars, added up as runs end. `null` until a run reports a cost. Some harnesses report tokens but no cost |
 | `pr_number`, `pr_state` | The job's pull request, once it has one |
@@ -107,7 +110,7 @@ changes within about a minute of a merge or close. It stops checking once the pu
 has merged or closed.
 
 Steps run headless without mid-step Q&A; a job pauses only at an explicit `gate:` step in its
-preset. Calling `approve` or `deny` on a job that is not `waiting` returns `409`, cancelling a
+pipeline. Calling `approve` or `deny` on a job that is not `waiting` returns `409`, cancelling a
 job that has ended returns `409`, and running a job again while it is `queued`, `running`, or
 `waiting` returns `409`. Calling a write route (`run`, `approve`, `deny`, `cancel`, `rerun`)
 with a `read`-scoped token or `viewer` session returns `403`. A missing job returns `404`.

@@ -8,7 +8,7 @@ export const settingsPages = [
   ["linear", "Linear"],
   ["tokens", "Tokens"],
   ["team", "Team"],
-  ["presets", "Presets and agents"],
+  ["pipelines", "Pipelines and agents"],
   ["account", "My Account"],
 ];
 
@@ -32,8 +32,8 @@ const checkLinks = {
   "GitHub Issues": ["#/settings/github", "Open GitHub settings"],
   Projects: ["#/settings/projects", "Open Projects settings"],
   Linear: ["#/settings/linear", "Open Linear settings"],
-  Agents: ["#/settings/presets", "Open Agents settings"],
-  Factory: ["#/settings/presets", "Open Presets and agents"],
+  Agents: ["#/settings/pipelines", "Open Agents settings"],
+  Factory: ["#/settings/pipelines", "Open Pipelines and agents"],
   Runner: ["#/runners", "Open Runners"],
 };
 export function checkLink(name) {
@@ -159,7 +159,7 @@ export function factoryUpdateLine(updates = []) {
     : `${updates.length} factory files are out of date.`;
 }
 
-// stepKind classifies a preset step as a gate, a downstream trigger, a direct
+// stepKind classifies a pipeline step as a gate, a downstream trigger, a direct
 // agent step, a shell script that invokes agents, or a pure shell step.
 export function stepKind(step) {
   if (step?.gate) return "gate";
@@ -191,11 +191,14 @@ export function stepShellPreview(step) {
 }
 
 // stepNodePreview is the short preview shown inside a compact pipeline node for
-// non-agent steps (gate message, trigger target preset, or shell command).
+// non-agent steps (gate message, trigger target pipeline, or shell command).
 export function stepNodePreview(step) {
   const kind = stepKind(step);
   if (kind === "gate") return (step?.gate?.message || "").trim().split("\n")[0]?.trim() || "";
-  if (kind === "trigger") return step?.trigger?.preset ? `→ ${step.trigger.preset}` : "";
+  if (kind === "trigger") {
+    const target = step?.trigger?.pipeline || step?.trigger?.preset;
+    return target ? `→ ${target}` : "";
+  }
   if (kind === "shell") return stepShellPreview(step);
   return "";
 }
@@ -238,13 +241,14 @@ export function agentFrontMatter(agent) {
 }
 
 // groupAgents organizes agent files so reusable roles stand out, agents with
-// identical prompts collapse into one group, preset-specific agents group by
-// preset, and unused agents can stay collapsed.
+// identical prompts collapse into one group, pipeline-specific agents group by
+// pipeline, and unused agents can stay collapsed.
 export function groupAgents(agents = []) {
+  const agentPipelines = agent => agent.pipelines || agent.presets || [];
   const active = [];
   const unused = [];
   for (const agent of agents) {
-    if ((agent.presets || []).length > 0) active.push(agent);
+    if (agentPipelines(agent).length > 0) active.push(agent);
     else unused.push(agent);
   }
 
@@ -267,18 +271,19 @@ export function groupAgents(agents = []) {
 
   const makeGroup = variants => {
     const sorted = [...variants].sort((a, b) =>
-      (b.presets?.length || 0) - (a.presets?.length || 0) ||
+      agentPipelines(b).length - agentPipelines(a).length ||
       a.name.length - b.name.length ||
       a.name.localeCompare(b.name),
     );
     const primary = sorted[0];
-    const presetSet = new Set();
+    const pipelineSet = new Set();
     const uses = [];
     for (const variant of sorted) {
-      for (const preset of variant.presets || []) presetSet.add(preset);
+      const variantPipelines = agentPipelines(variant);
+      for (const pipeline of variantPipelines) pipelineSet.add(pipeline);
       const variantUses = variant.uses?.length
-        ? variant.uses
-        : (variant.presets || []).map(preset => ({ preset, step: "", harness: variant.harness, model: variant.model || "" }));
+        ? variant.uses.map(use => ({ ...use, pipeline: use.pipeline || use.preset || "" }))
+        : variantPipelines.map(pipeline => ({ pipeline, step: "", harness: variant.harness, model: variant.model || "" }));
       for (const use of variantUses) uses.push({ ...use, agent: variant.name });
     }
     const harnesses = [...new Set(sorted.map(variant => variant.harness).filter(Boolean))];
@@ -286,7 +291,7 @@ export function groupAgents(agents = []) {
       key: primary.name,
       primary,
       variants: sorted,
-      presets: [...presetSet].sort((a, b) => a.localeCompare(b)),
+      pipelines: [...pipelineSet].sort((a, b) => a.localeCompare(b)),
       uses,
       harnesses,
       prompt: (primary.prompt || "").trim(),
@@ -295,40 +300,40 @@ export function groupAgents(agents = []) {
 
   const groups = activeBuckets.map(makeGroup).sort((a, b) => a.primary.name.localeCompare(b.primary.name));
   const shared = [];
-  const singlePreset = [];
+  const singlePipeline = [];
   for (const group of groups) {
-    if (group.presets.length > 1 || group.variants.length > 1) shared.push(group);
-    else singlePreset.push(group);
+    if (group.pipelines.length > 1 || group.variants.length > 1) shared.push(group);
+    else singlePipeline.push(group);
   }
 
-  const byPreset = new Map();
-  for (const group of singlePreset) {
-    const preset = group.presets[0];
-    if (!byPreset.has(preset)) byPreset.set(preset, []);
-    byPreset.get(preset).push(group);
+  const byPipeline = new Map();
+  for (const group of singlePipeline) {
+    const pipeline = group.pipelines[0];
+    if (!byPipeline.has(pipeline)) byPipeline.set(pipeline, []);
+    byPipeline.get(pipeline).push(group);
   }
-  const presetNames = [...byPreset.keys()].sort((a, b) => a.localeCompare(b));
+  const pipelineNames = [...byPipeline.keys()].sort((a, b) => a.localeCompare(b));
   const unusedGroups = unused.map(agent => makeGroup([agent])).sort((a, b) => a.primary.name.localeCompare(b.primary.name));
 
   if (shared.length > 0) {
     return {
       primary: shared,
-      presetGroups: presetNames.map(preset => ({ preset, groups: byPreset.get(preset) })),
+      pipelineGroups: pipelineNames.map(pipeline => ({ pipeline, groups: byPipeline.get(pipeline) })),
       unused: unusedGroups,
       hasShared: true,
     };
   }
-  if (presetNames.length > 1) {
+  if (pipelineNames.length > 1) {
     return {
       primary: [],
-      presetGroups: presetNames.map(preset => ({ preset, groups: byPreset.get(preset) })),
+      pipelineGroups: pipelineNames.map(pipeline => ({ pipeline, groups: byPipeline.get(pipeline) })),
       unused: unusedGroups,
       hasShared: false,
     };
   }
   return {
-    primary: singlePreset,
-    presetGroups: [],
+    primary: singlePipeline,
+    pipelineGroups: [],
     unused: unusedGroups,
     hasShared: false,
   };

@@ -124,7 +124,7 @@ func TestLoadRejectsInvalidFactories(t *testing.T) {
 		name, want string
 		change     func(map[string]string)
 	}{
-		{"no presets", "no presets", func(files map[string]string) { delete(files, "presets/default.yaml") }},
+		{"no presets", "no pipelines", func(files map[string]string) { delete(files, "presets/default.yaml") }},
 		{"no steps", "at least one step", func(files map[string]string) { files["presets/default.yaml"] = "timeout: 5m\n" }},
 		{"bad step name", "invalid name", func(files map[string]string) {
 			files["presets/default.yaml"] = steps("  - name: Build It\n    run: \"true\"\n")
@@ -168,7 +168,7 @@ func TestLoadRejectsInvalidFactories(t *testing.T) {
 		{"bad cron", "", func(files map[string]string) {
 			files["automations/nightly.md"] = automation("schedule: nope\ntimezone: UTC\nrepo: o/r\npreset: default\n")
 		}},
-		{"no repo", "repo and preset", func(files map[string]string) {
+		{"no repo", "repo and pipeline", func(files map[string]string) {
 			files["automations/nightly.md"] = automation("schedule: \"0 6 * * 1\"\ntimezone: UTC\npreset: default\n")
 		}},
 		{"old agent key", "unknown key agent", func(files map[string]string) {
@@ -184,7 +184,7 @@ func TestLoadRejectsInvalidFactories(t *testing.T) {
 				files["prompts/"+name+".md"] = strings.Repeat("x", 1<<20-1)
 			}
 		}},
-		{"unknown extends base", `extends unknown preset "missing"`, func(files map[string]string) {
+		{"unknown extends base", `extends unknown pipeline "missing"`, func(files map[string]string) {
 			files["presets/neon.yaml"] = "description: Neon.\nextends: missing\n"
 		}},
 		{"self extends cycle", "extends cycle: loop -> loop", func(files map[string]string) {
@@ -205,7 +205,7 @@ func TestLoadRejectsInvalidFactories(t *testing.T) {
 		{"invalid step harness", "step b: harness must be one of agy, claude, codex, pi", func(files map[string]string) {
 			files["presets/default.yaml"] = "description: Bad.\n" + steps("  - name: b\n    run: \"true\"\n    harness: gemini\n")
 		}},
-		{"extends step override not in base", `step typo: not in base preset "default"`, func(files map[string]string) {
+		{"extends step override not in base", `step typo: not in base pipeline "default"`, func(files map[string]string) {
 			files["presets/neon.yaml"] = "description: Neon.\nextends: default\nsteps:\n  - name: typo\n    harness: agy\n"
 		}},
 		{"extends step empty run", "step checkout: give it agent or run", func(files map[string]string) {
@@ -245,7 +245,7 @@ func TestValidateChecksConfigurationReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := factory.Validate("missing", []string{"owner/repo"}); err == nil || !strings.Contains(err.Error(), "default_preset") {
+	if err := factory.Validate("missing", []string{"owner/repo"}); err == nil || !strings.Contains(err.Error(), "default_pipeline") {
 		t.Fatalf("error = %v", err)
 	}
 	if err := factory.Validate("default", []string{"owner/other"}); err == nil || !strings.Contains(err.Error(), "github.repositories") {
@@ -891,7 +891,7 @@ steps:
     before: a
     run: true
 `,
-			want: "only allowed in presets using extends",
+			want: "only allowed in pipelines using extends",
 		},
 		{
 			name:      "after on non-extending preset",
@@ -904,7 +904,7 @@ steps:
     after: a
     run: true
 `,
-			want: "only allowed in presets using extends",
+			want: "only allowed in pipelines using extends",
 		},
 		{
 			name: "before on overridden step",

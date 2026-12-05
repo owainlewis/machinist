@@ -954,3 +954,170 @@ func TestMCPGateListGetApproveDenyAndScope(t *testing.T) {
 		t.Fatalf("list_jobs(waiting) after decisions = %+v", after)
 	}
 }
+
+func TestMCPRunAndCancelJobAudit(t *testing.T) {
+	f := newFixture(t)
+	f.connect(t)
+	var auditBuf bytes.Buffer
+	f.server.auditLog = newAuditLogger(&auditBuf)
+
+	cron, err := triggers.ParseCron("0 9 * * *", "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.server.schedule.Automations = []factory.Automation{
+		{Name: "nightly-deps", Repo: "owner/repo", Preset: "default", Prompt: "Update dependencies", Cron: cron},
+	}
+
+	runToken := f.newScopedToken(t, "mcp-runner", tickets.ScopeRun)
+	auth, err := f.store.Authenticate(t.Context(), runToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auth.ID == "" {
+		t.Fatalf("expected non-empty token ID for %q", auth.Name)
+	}
+
+	// Custom job via run_job records job.started.
+	custom := decodeMCPToolJSON[mcpRunJobResult](t, f.mcpTool(t, runToken, "run_job", map[string]any{
+		"repo":   "owner/repo",
+		"prompt": "Audit custom job",
+		"key":    "mcp-audit-custom-1",
+	}))
+	if !custom.Created {
+		t.Fatalf("expected custom job to be created: %+v", custom)
+	}
+
+	// Idempotent repeat of custom job does not record a duplicate audit entry.
+	repeat := decodeMCPToolJSON[mcpRunJobResult](t, f.mcpTool(t, runToken, "run_job", map[string]any{
+		"repo":   "owner/repo",
+		"prompt": "Audit custom job",
+		"key":    "mcp-audit-custom-1",
+	}))
+	if repeat.Created || repeat.ID != custom.ID {
+		t.Fatalf("expected deduplicated custom job, got %+v", repeat)
+	}
+
+	// Automation run via run_job records job.started.
+	auto := decodeMCPToolJSON[mcpRunJobResult](t, f.mcpTool(t, runToken, "run_job", map[string]any{
+		"automation": "nightly-deps",
+	}))
+	if !auto.Created {
+		t.Fatalf("expected automation job to be created: %+v", auto)
+	}
+
+	// Active automation dedup does not record a duplicate audit entry.
+	autoRepeat := decodeMCPToolJSON[mcpRunJobResult](t, f.mcpTool(t, runToken, "run_job", map[string]any{
+		"automation": "nightly-deps",
+	}))
+	if autoRepeat.Created || autoRepeat.ID != auto.ID {
+		t.Fatalf("expected deduplicated automation job, got %+v", autoRepeat)
+	}
+
+	// Invalid run_job does not record an audit entry.
+	if res := f.mcpTool(t, runToken, "run_job", map[string]any{"repo": "owner/repo"}); !res.IsError {
+		t.Fatalf("expected error for invalid run_job, got %+v", res)
+	}
+
+	// cancel_job records job.cancelled.
+	cancelled := decodeMCPToolJSON[mcpJobDetail](t, f.mcpTool(t, runToken, "cancel_job", map[string]any{
+		"id": custom.ID,
+	}))
+	if cancelled.State != JobCancelled {
+		t.Fatalf("cancelled = %+v", cancelled)
+	}
+
+	// Failed cancel_job calls (already ended / missing) do not record audit entries.
+	if res := f.mcpTool(t, runToken, "cancel_job", map[string]any{"id": custom.ID}); !res.IsError {
+		t.Fatalf("expected error cancelling ended job, got %+v", res)
+	}
+	if res := f.mcpTool(t, runToken, "cancel_job", map[string]any{"id": "t_missing"}); !res.IsError {
+		t.Fatalf("expected error cancelling missing job, got %+v", res)
+	}
+
+	records := parseAuditRecords(t, auditBuf.String())
+	want := []auditRecord{
+		{Audit: true, Action: "job.started", ActorID: auth.ID, ActorName: "mcp-runner", Target: custom.ID, Outcome: "succeeded"},
+		{Audit: true, Action: "job.started", ActorID: auth.ID, ActorName: "mcp-runner", Target: auto.ID, Outcome: "succeeded"},
+		{Audit: true, Action: "job.cancelled", ActorID: auth.ID, ActorName: "mcp-runner", Target: custom.ID, Outcome: "succeeded"},
+	}
+	if len(records) != len(want) {
+		t.Fatalf("audit records = %+v, want %+v\nraw:\n%s", records, want, auditBuf.String())
+	}
+	for i := range want {
+		if records[i] != want[i] {
+			t.Errorf("audit record[%d] = %+v, want %+v", i, records[i], want[i])
+		}
+	}
+}
+
+func TestMCPRerunJobIssueContention(t *testing.T) {
+	f := newFixture(t)
+	f.connect(t)
+	runToken := f.newScopedToken(t, "grokbot", tickets.ScopeRun)
+	ctx := t.Context()
+
+	first, created, err := f.store.CreateTicket(ctx, tickets.NewTicket{
+		Source:      "github",
+		Repo:        "owner/repo",
+		IssueNumber: 77,
+		Title:       "Issue 77 attempt 1",
+		Body:        "Fix issue 77",
+		Agent:       "default",
+		CreatedBy:   "alice",
+		SourceKey:   "github:issue:77:attempt1",
+	})
+	if err != nil || !created {
+		t.Fatalf("create first: created=%v err=%v", created, err)
+	}
+	if _, _, err := f.store.Apply(ctx, first.ID, tickets.StateWorking, tickets.Transition{State: tickets.StateFailed}); err != nil {
+		t.Fatal(err)
+	}
+	second, created, err := f.store.CreateTicket(ctx, tickets.NewTicket{
+		Source:      "github",
+		Repo:        "owner/repo",
+		IssueNumber: 77,
+		Title:       "Issue 77 attempt 2",
+		Body:        "Fix issue 77 again",
+		Agent:       "default",
+		CreatedBy:   "alice",
+		SourceKey:   "github:issue:77:attempt2",
+	})
+	if err != nil || !created || second.ID == first.ID {
+		t.Fatalf("create second: second=%+v created=%v err=%v", second, created, err)
+	}
+
+	beforeEntries, err := f.store.Entries(ctx, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := f.mcpTool(t, runToken, "rerun_job", map[string]any{"job_id": first.ID})
+	if !res.IsError || len(res.Content) == 0 {
+		t.Fatalf("expected MCP tool error, got %+v", res)
+	}
+	msg := res.Content[0].Text
+	if !strings.Contains(msg, "still working") {
+		t.Fatalf("MCP rerun_job error = %q, want clean conflict error mentioning still working", msg)
+	}
+	if strings.Contains(msg, "UNIQUE") || strings.Contains(msg, "constraint failed") || strings.Contains(msg, "SQLSTATE") {
+		t.Fatalf("MCP rerun_job leaked raw SQL error: %q", msg)
+	}
+	got, err := f.store.Ticket(ctx, first.ID)
+	if err != nil || got.State != tickets.StateFailed {
+		t.Fatalf("first ticket state = %q (err=%v), want failed", got.State, err)
+	}
+	afterEntries, err := f.store.Entries(ctx, first.ID)
+	if err != nil || len(afterEntries) != len(beforeEntries) {
+		t.Fatalf("entries len = %d, want %d (err=%v)", len(afterEntries), len(beforeEntries), err)
+	}
+
+	// Once the active ticket ends, MCP rerun_job succeeds.
+	if _, _, err := f.store.Apply(ctx, second.ID, tickets.StateWorking, tickets.Transition{State: tickets.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	reopened := decodeMCPToolJSON[mcpJobDetail](t, f.mcpTool(t, runToken, "rerun_job", map[string]any{"job_id": first.ID}))
+	if reopened.ID != first.ID || reopened.State != JobQueued {
+		t.Fatalf("reopened = %+v, want queued %s", reopened, first.ID)
+	}
+}

@@ -39,11 +39,11 @@ export function agentTitle(agent) {
   return `Agent ${agent.name}, on ${harnessLabel(agent.harness)}, model ${agent.model || "the harness default"}`;
 }
 
-// presetAgents lists each agent a preset runs once, in the order its steps
+// pipelineAgents lists each agent a pipeline runs once, in the order its steps
 // first run them.
-export function presetAgents(preset) {
+export function pipelineAgents(pipeline) {
   const seen = new Map();
-  for (const step of preset?.steps || []) {
+  for (const step of pipeline?.steps || []) {
     for (const agent of step.agents || []) {
       const key = `${agent.name}\u0000${agent.harness}\u0000${agent.model || ""}`;
       if (!seen.has(key)) seen.set(key, agent);

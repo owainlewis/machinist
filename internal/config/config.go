@@ -110,6 +110,7 @@ type Server struct {
 	TrustedProxyHops        int    `yaml:"trusted_proxy_hops"`
 	Database                string `yaml:"database"`
 	Factory                 string `yaml:"factory"`
+	DefaultPipeline         string `yaml:"default_pipeline"`
 	DefaultPreset           string `yaml:"default_preset"`
 	RunTimeout              string `yaml:"run_timeout"`
 	RetentionDays           *int   `yaml:"retention_days"`
@@ -118,6 +119,19 @@ type Server struct {
 	TLSKey                  string `yaml:"tls_key"`
 	runTimeout              time.Duration
 	configDir               string
+}
+
+// EffectiveDefaultPipeline returns the configured default pipeline name,
+// resolving default_pipeline or legacy default_preset and falling back to
+// "default" when neither is set.
+func (s Server) EffectiveDefaultPipeline() string {
+	if value := strings.TrimSpace(s.DefaultPipeline); value != "" {
+		return value
+	}
+	if value := strings.TrimSpace(s.DefaultPreset); value != "" {
+		return value
+	}
+	return defaultPreset
 }
 
 // RunDeadline is the longest one run may last.
@@ -199,7 +213,9 @@ type Linear struct {
 	// AllowedUsers are the Linear user IDs whose assignments start jobs. An
 	// assignment by anyone else is ignored.
 	AllowedUsers []string `yaml:"allowed_users"`
-	// Preset is the preset Linear jobs use. It defaults to server.default_preset.
+	// Pipeline is the pipeline Linear jobs use. It defaults to server.default_pipeline.
+	Pipeline string `yaml:"pipeline"`
+	// Preset is a backwards-compatible alias for Pipeline.
 	Preset string `yaml:"preset"`
 	// Projects maps a Linear project, by name or ID, to the repository its
 	// jobs work in. It wins over the issue's team.
@@ -225,6 +241,15 @@ type Linear struct {
 
 // UsesClientCredentials reports whether Machinist gets its own Linear token.
 func (l Linear) UsesClientCredentials() bool { return l.ClientID != "" }
+
+// EffectivePipeline returns the configured Linear pipeline name, resolving
+// pipeline or legacy preset. Empty means fall back to server.default_pipeline.
+func (l Linear) EffectivePipeline() string {
+	if value := strings.TrimSpace(l.Pipeline); value != "" {
+		return value
+	}
+	return strings.TrimSpace(l.Preset)
+}
 
 // Enabled reports whether Machinist takes work from Linear.
 func (l Linear) Enabled() bool { return len(l.Projects) > 0 || len(l.Teams) > 0 }
@@ -284,7 +309,9 @@ type GitHubIssues struct {
 	// Repositories is an optional subset of github.repositories to watch.
 	// When omitted, all repositories in github.repositories are watched.
 	Repositories []string `yaml:"repositories"`
-	// Preset is the preset GitHub Issues jobs use. Defaults to server.default_preset.
+	// Pipeline is the pipeline GitHub Issues jobs use. Defaults to server.default_pipeline.
+	Pipeline string `yaml:"pipeline"`
+	// Preset is a backwards-compatible alias for Pipeline.
 	Preset string `yaml:"preset"`
 	// PollSeconds is how often Machinist polls GitHub Issues, in seconds. Defaults to 60.
 	PollSeconds int `yaml:"poll_seconds"`
@@ -296,6 +323,15 @@ type GitHubIssues struct {
 
 // Enabled reports whether Machinist takes work from GitHub Issues.
 func (g GitHubIssues) Enabled() bool { return len(g.AllowedUsers) > 0 }
+
+// EffectivePipeline returns the configured GitHub Issues pipeline name,
+// resolving pipeline or legacy preset. Empty means fall back to server.default_pipeline.
+func (g GitHubIssues) EffectivePipeline() string {
+	if value := strings.TrimSpace(g.Pipeline); value != "" {
+		return value
+	}
+	return strings.TrimSpace(g.Preset)
+}
 
 // EffectiveLabel returns the configured trigger label, or the default ("machinist").
 func (g GitHubIssues) EffectiveLabel() string {
@@ -521,9 +557,20 @@ func applyServerDefaults(server Server, getenv func(string) string) (Server, err
 	if server.TrustedProxyHops < 0 || server.TrustedProxyHops > MaxTrustedProxyHops {
 		return Server{}, fmt.Errorf("server.trusted_proxy_hops must be between 0 and %d", MaxTrustedProxyHops)
 	}
-	if server.DefaultPreset == "" {
-		server.DefaultPreset = defaultPreset
+	server.DefaultPipeline = strings.TrimSpace(server.DefaultPipeline)
+	server.DefaultPreset = strings.TrimSpace(server.DefaultPreset)
+	if server.DefaultPipeline != "" && server.DefaultPreset != "" {
+		return Server{}, errors.New("server: cannot set both default_pipeline and default_preset")
 	}
+	effectiveDefault := server.DefaultPipeline
+	if effectiveDefault == "" {
+		effectiveDefault = server.DefaultPreset
+	}
+	if effectiveDefault == "" {
+		effectiveDefault = defaultPreset
+	}
+	server.DefaultPipeline = effectiveDefault
+	server.DefaultPreset = effectiveDefault
 	server.runTimeout = defaultRunTimeout
 	if server.RunTimeout != "" {
 		timeout, err := time.ParseDuration(server.RunTimeout)
@@ -603,6 +650,7 @@ func applyGitHubIssuesDefaults(ghIssues GitHubIssues, github GitHub, getenv func
 		ghIssues.InProgressLabel != "" ||
 		ghIssues.AllowedUsers != nil ||
 		ghIssues.Repositories != nil ||
+		ghIssues.Pipeline != "" ||
 		ghIssues.Preset != "" ||
 		ghIssues.PollSeconds != 0 ||
 		ghIssues.MaxJobsPerHour != 0
@@ -634,7 +682,17 @@ func applyGitHubIssuesDefaults(ghIssues GitHubIssues, github GitHub, getenv func
 	if ghIssues.InProgressLabel != "" && strings.EqualFold(ghIssues.InProgressLabel, ghIssues.Label) {
 		return GitHubIssues{}, errors.New("github_issues: in_progress_label must differ from label")
 	}
+	ghIssues.Pipeline = strings.TrimSpace(ghIssues.Pipeline)
 	ghIssues.Preset = strings.TrimSpace(ghIssues.Preset)
+	if ghIssues.Pipeline != "" && ghIssues.Preset != "" {
+		return GitHubIssues{}, errors.New("github_issues: cannot set both pipeline and preset")
+	}
+	effectivePipeline := ghIssues.Pipeline
+	if effectivePipeline == "" {
+		effectivePipeline = ghIssues.Preset
+	}
+	ghIssues.Pipeline = effectivePipeline
+	ghIssues.Preset = effectivePipeline
 
 	if ghIssues.PollSeconds < 0 {
 		return GitHubIssues{}, fmt.Errorf("github_issues: poll_seconds must be at least %d", minGitHubIssuesPollSeconds)
@@ -698,12 +756,23 @@ func applyGitHubIssuesDefaults(ghIssues GitHubIssues, github GitHub, getenv func
 }
 
 func applyLinearDefaults(linear Linear, getenv func(string) string) (Linear, error) {
+	linear.Pipeline = strings.TrimSpace(linear.Pipeline)
+	linear.Preset = strings.TrimSpace(linear.Preset)
+	if linear.Pipeline != "" && linear.Preset != "" {
+		return Linear{}, errors.New("linear: cannot set both pipeline and preset")
+	}
 	if !linear.Enabled() {
-		if linear.AppUserID != "" || linear.Preset != "" || len(linear.AllowedUsers) > 0 {
+		if linear.AppUserID != "" || linear.Pipeline != "" || linear.Preset != "" || len(linear.AllowedUsers) > 0 {
 			return Linear{}, errors.New("linear: set projects or teams to take work from Linear, or remove the linear section")
 		}
 		return linear, nil
 	}
+	effectivePipeline := linear.Pipeline
+	if effectivePipeline == "" {
+		effectivePipeline = linear.Preset
+	}
+	linear.Pipeline = effectivePipeline
+	linear.Preset = effectivePipeline
 	// The credentials are read here and checked by CheckCredentials when the
 	// control plane starts. Commands that only open the database, such as
 	// token create, run in shells that do not have them.

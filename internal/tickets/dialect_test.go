@@ -69,11 +69,17 @@ func TestDialectRebind(t *testing.T) {
 	}
 
 	sqliteScheduleErr := errors.New("constraint failed: UNIQUE constraint failed: tickets.source (2067)")
+	sqliteIssueErr := errors.New("constraint failed: UNIQUE constraint failed: tickets.repo, tickets.issue_number (2067)")
 	sqliteSourceKeyErr := errors.New("constraint failed: UNIQUE constraint failed: ticket_entries.source_key (2067)")
 	pgScheduleErr := fmt.Errorf("update ticket: %w", &pgconn.PgError{
 		Code:           "23505",
 		TableName:      "tickets",
 		ConstraintName: "one_active_ticket_per_schedule",
+	})
+	pgIssueErr := fmt.Errorf("update ticket: %w", &pgconn.PgError{
+		Code:           "23505",
+		TableName:      "tickets",
+		ConstraintName: "one_active_ticket_per_issue",
 	})
 	pgSourceKeyErr := fmt.Errorf("insert entry: %w", &pgconn.PgError{
 		Code:           "23505",
@@ -85,6 +91,11 @@ func TestDialectRebind(t *testing.T) {
 		TableName:      "tokens",
 		ConstraintName: "one_active_token_per_name",
 	}
+	pgWrongCodeIssueErr := &pgconn.PgError{
+		Code:           "23503",
+		TableName:      "tickets",
+		ConstraintName: "one_active_ticket_per_issue",
+	}
 
 	for _, err := range []error{
 		sqliteScheduleErr,
@@ -94,8 +105,26 @@ func TestDialectRebind(t *testing.T) {
 		if !isScheduleActiveUniqueViolation(err) {
 			t.Fatalf("expected schedule unique violation match for %v", err)
 		}
+		if isIssueActiveUniqueViolation(err) {
+			t.Fatalf("schedule unique violation misclassified as issue: %v", err)
+		}
 		if isSourceKeyUniqueViolation(err) {
 			t.Fatalf("schedule unique violation misclassified as source_key: %v", err)
+		}
+	}
+	for _, err := range []error{
+		sqliteIssueErr,
+		pgIssueErr,
+		errors.New(`ERROR: duplicate key value violates unique constraint "one_active_ticket_per_issue" (SQLSTATE 23505)`),
+	} {
+		if !isIssueActiveUniqueViolation(err) {
+			t.Fatalf("expected issue unique violation match for %v", err)
+		}
+		if isScheduleActiveUniqueViolation(err) {
+			t.Fatalf("issue unique violation misclassified as schedule: %v", err)
+		}
+		if isSourceKeyUniqueViolation(err) {
+			t.Fatalf("issue unique violation misclassified as source_key: %v", err)
 		}
 	}
 	for _, err := range []error{
@@ -109,11 +138,49 @@ func TestDialectRebind(t *testing.T) {
 		if isScheduleActiveUniqueViolation(err) {
 			t.Fatalf("source_key unique violation misclassified as schedule: %v", err)
 		}
+		if isIssueActiveUniqueViolation(err) {
+			t.Fatalf("source_key unique violation misclassified as issue: %v", err)
+		}
 	}
-	for _, err := range []error{nil, errors.New("other error"), pgOtherErr} {
-		if isScheduleActiveUniqueViolation(err) || isSourceKeyUniqueViolation(err) {
+	for _, err := range []error{
+		nil,
+		errors.New("other error"),
+		errors.New("tickets.repo, tickets.issue_number"),
+		errors.New("one_active_ticket_per_issue"),
+		pgOtherErr,
+		pgWrongCodeIssueErr,
+	} {
+		if isScheduleActiveUniqueViolation(err) || isIssueActiveUniqueViolation(err) || isSourceKeyUniqueViolation(err) {
 			t.Fatalf("unexpected constraint match for %v", err)
 		}
+	}
+
+	// Verify real database error produced by violating one_active_ticket_per_issue
+	// is classified as isIssueActiveUniqueViolation without false positives.
+	store := openStore(t)
+	ctx := t.Context()
+	req1 := request("dialect:issue:1")
+	req1.Source = "github"
+	req1.IssueNumber = 19
+	t1, created, err := store.CreateTicket(ctx, req1)
+	if err != nil || !created {
+		t.Fatalf("create t1: created=%v err=%v", created, err)
+	}
+	if _, _, err := store.Apply(ctx, t1.ID, StateWorking, Transition{State: StateFailed}); err != nil {
+		t.Fatal(err)
+	}
+	req2 := request("dialect:issue:2")
+	req2.Source = "github"
+	req2.IssueNumber = 19
+	if _, created, err := store.CreateTicket(ctx, req2); err != nil || !created {
+		t.Fatalf("create t2: created=%v err=%v", created, err)
+	}
+	_, rawErr := store.q().ExecContext(ctx, `UPDATE tickets SET state=? WHERE id=?`, StateWorking, t1.ID)
+	if !isIssueActiveUniqueViolation(rawErr) {
+		t.Fatalf("real one_active_ticket_per_issue error not classified: %v", rawErr)
+	}
+	if isScheduleActiveUniqueViolation(rawErr) || isSourceKeyUniqueViolation(rawErr) {
+		t.Fatalf("real one_active_ticket_per_issue error misclassified: %v", rawErr)
 	}
 }
 

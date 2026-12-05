@@ -1,0 +1,24 @@
+# Cross-model review: extend the single-agent default pipeline with a separate
+# review step on a second model family and a revise step, so the reviewer is not
+# judging its own blind spots.
+#
+# Copy to factory/pipelines/cross-model-review.yaml and run `machinist reload`.
+# Requires the `codex` CLI on your runners (or switch to `harness: agy` with a
+# Gemini model such as `gemini-4-neon-high`).
+description: Implement with the default agent, review with Codex, revise, publish, and run the merge gate.
+extends: default
+
+steps:
+  - name: review
+    after: implement
+    timeout: 15m
+    harness: codex
+    model: gpt-5-codex
+    run: review.sh
+
+  - name: revise
+    after: implement
+    run: revise.sh
+
+  - name: merge
+    run: machinist merge --require-gate

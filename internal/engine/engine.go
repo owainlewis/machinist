@@ -554,6 +554,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		Preset:         preset.Name,
 		Repository:     claim.Ticket.Repo,
 		Branch:         claim.Ticket.Branch(),
+		BaseBranch:     claim.Ticket.BaseBranch,
 		Vars:           map[string]string{"repo": claim.Ticket.Repo, "auto_merge": strconv.FormatBool(cfg.autoMerge)},
 		Inputs:         inputs,
 		Prompt:         tickets.RenderLog(claim.Entries),

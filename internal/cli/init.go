@@ -257,29 +257,65 @@ func ignoreStateDirectory(directory string, output io.Writer) error {
 // installFactory copies the starter factory without replacing the team's files
 // and records the shipped file hashes in factory/manifest.yaml.
 func installFactory(directory string, output io.Writer) error {
-	if err := fs.WalkDir(machinistexamples.Files, starterFactory, func(path string, entry fs.DirEntry, err error) error {
+	factoryDir := filepath.Join(directory, starterFactory)
+	if err := ensureDirectory(factoryDir); err != nil {
+		return err
+	}
+	shipped := factory.Shipped()
+	if err := fs.WalkDir(shipped, ".", func(rel string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() {
-			return ensureDirectory(filepath.Join(directory, filepath.FromSlash(path)))
+			if rel == "." || rel == "pipelines" {
+				// Avoid creating an empty factory/pipelines directory on legacy
+				// factory/presets installations; parent directories are created
+				// when a file is actually installed.
+				return nil
+			}
+			return ensureDirectory(filepath.Join(factoryDir, filepath.FromSlash(rel)))
 		}
-		body, err := machinistexamples.Files.ReadFile(path)
+		// If this is a legacy factory/presets/ installation, keep the existing
+		// preset file instead of creating a conflicting factory/pipelines/ copy.
+		if rest, ok := strings.CutPrefix(rel, "pipelines/"); ok {
+			targetPath := filepath.Join(factoryDir, filepath.FromSlash(rel))
+			if _, statErr := os.Lstat(targetPath); errors.Is(statErr, fs.ErrNotExist) {
+				legacyRel := "presets/" + rest
+				legacyPath := filepath.Join(factoryDir, filepath.FromSlash(legacyRel))
+				if info, legacyErr := os.Lstat(legacyPath); legacyErr == nil {
+					if !info.Mode().IsRegular() {
+						return fmt.Errorf("%s/%s already exists and is not a regular file", starterFactory, legacyRel)
+					}
+					fmt.Fprintf(output, "kept %s/%s\n", starterFactory, legacyRel)
+					return nil
+				} else if !errors.Is(legacyErr, fs.ErrNotExist) {
+					return fmt.Errorf("inspect existing %s/%s: %w", starterFactory, legacyRel, legacyErr)
+				}
+			} else if statErr != nil {
+				return fmt.Errorf("inspect existing %s/%s: %w", starterFactory, rel, statErr)
+			}
+		}
+		parent := filepath.Dir(filepath.Join(factoryDir, filepath.FromSlash(rel)))
+		if err := ensureDirectory(parent); err != nil {
+			return err
+		}
+		body, err := fs.ReadFile(shipped, rel)
 		if err != nil {
-			return fmt.Errorf("read default %s: %w", path, err)
+			return fmt.Errorf("read default %s/%s: %w", starterFactory, rel, err)
 		}
-		if err := installFile(directory, path, body, output); err != nil {
+		installRel := starterFactory + "/" + rel
+		if err := installFile(directory, installRel, body, output); err != nil {
 			return err
 		}
 		// Scripts are executable, so they can be run by hand too.
-		if strings.HasPrefix(path, starterFactory+"/scripts/") {
-			return os.Chmod(filepath.Join(directory, filepath.FromSlash(path)), 0o700)
+		if strings.HasPrefix(rel, "scripts/") {
+			return os.Chmod(filepath.Join(directory, filepath.FromSlash(installRel)), 0o700)
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
-	written, err := factory.InitManifest(filepath.Join(directory, starterFactory))
+	written, err := factory.InitManifest(factoryDir)
 	if err != nil {
 		return err
 	}

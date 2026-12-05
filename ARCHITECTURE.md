@@ -4,16 +4,16 @@ Machinist has one Go control plane with an embedded React UI, and any number of 
 
 ## Words we use
 
-- **Job:** one piece of work with one preset and one branch (`machinist/<job id>`). The Go code
+- **Job:** one piece of work with one pipeline and one branch (`machinist/<job id>`). The Go code
   and database still call a job a `ticket` (for example in `internal/tickets` and `tickets.db`).
 - **Run:** one attempt to execute a job on a runner, from the first step to the last. A job can
   have more than one run when it is retried, rerun, or replied to.
-- **Step:** one shell command or agent inside a preset, run in order during a run.
+- **Step:** one shell command or agent inside a pipeline, run in order during a run.
 - **Runner:** a daemon that asks the control plane for runs and executes their steps.
 
 ## Control plane and UI
 
-The control plane stores jobs, runs, automations, users, tokens, and presets in SQLite or
+The control plane stores jobs, runs, automations, users, tokens, and pipelines in SQLite or
 PostgreSQL (`DATABASE_URL`). It never runs a step. Runners dial out to the control plane, so a
 runner behind a firewall needs no inbound route. On Cloud Run, a database `leader_leases` table
 ensures only one control-plane revision runs periodic background loops during rolling deploys.
@@ -25,12 +25,12 @@ The UI has five top-level sections:
 - **Jobs:** a 4-column board (**Queued**, **Running**, **Review**, **Done**) and a paginated
   list. Auto-merging pull requests waiting on CI stay in **Running** as `Waiting for CI`; jobs
   paused at an approval gate (`waiting`, with a `Gate` badge) and pull requests waiting for a
-  person (`Needs you`) appear in **Review**. Board cards display each job's preset badge.
+  person (`Needs you`) appear in **Review**. Board cards display each job's pipeline badge.
 - **Automations:** saved and scheduled jobs from the database or `factory/automations/`, with
-  optional cron schedules, preset `vars`, `runs_on`, and harness or model overrides.
+  optional cron schedules, pipeline `vars`, `runs_on`, and harness or model overrides.
 - **Runners:** online runners, their labels and harnesses, busy slots, and queue wait times.
 - **Settings:** setup checks, projects, GitHub App, Linear, tokens, team and invites (3-role
-  RBAC: `admin`, `member`, `viewer`, with optional GitHub OAuth), presets and agents, and
+  RBAC: `admin`, `member`, `viewer`, with optional GitHub OAuth), pipelines and agents, and
   account. A new install opens on Settings overview until every required check passes.
 
 A project is a repository Machinist works on: listed in `github.repositories` or added in
@@ -42,7 +42,7 @@ waiting for a person), a **Gate** panel with the gate's message, safe `<pre>` de
 **Approve** / **Deny** controls (for `admin`/`member` roles), parent and direct child job links,
 any merge-gate verdict, and live output for every run. **Run again** adds an entry to the job and
 queues a new run on the same branch (and failed runs with a saved checkpoint can resume from a
-specific step). The **New job** form renders fields for any declared preset inputs and sends
+specific step). The **New job** form renders fields for any declared pipeline inputs and sends
 `POST /machinist/run`. Jobs start from the web app, [run API](docs/run-api.md),
 [MCP](docs/mcp.md) (`POST /mcp`), automations, linked triggers (`trigger:` / `on_merge:`), or
 [Linear](docs/linear.md).
@@ -57,7 +57,7 @@ flowchart LR
     Local[Local runner] -->|poll, heartbeat, events, complete| Queue
     Docker[Docker / gVisor runner] -->|poll, heartbeat, events, complete| Queue
     Kube[Kubernetes runner] -->|poll, heartbeat, events, complete| Queue
-    Local --> Steps[Preset steps in an empty workspace]
+    Local --> Steps[Pipeline steps in an empty workspace]
     Docker --> Container[Hardened container / runsc per run]
     Kube --> Job[gVisor Job per run]
     Steps --> GitHub[GitHub: branch, PR, comments]
@@ -67,7 +67,7 @@ flowchart LR
 
 ## Jobs and runs
 
-A job has one preset, resolved preset `vars` (exposed as `MACHINIST_INPUT_<NAME>`), and one fixed
+A job has one pipeline, resolved pipeline `vars` (exposed as `MACHINIST_INPUT_<NAME>`), and one fixed
 branch, `machinist/<job id>`. A fresh run starts at the first step in an empty workspace. Steps
 run headless without mid-step Q&A; when an agent guesses, it writes each guess to `assumptions.md`,
 and the publish step puts them in the pull request.
@@ -92,13 +92,13 @@ to `cancelled`.
 
 **Linked job triggers (`trigger:` steps and `on_merge:`):** A `trigger:` step runs inside the
 runner without calling back to the control plane (preserving sandbox isolation on Docker and
-Kubernetes runners). The runner attaches triggered presets to its run completion report (whether
+Kubernetes runners). The runner attaches triggered pipelines to its run completion report (whether
 the run finishes or pauses at a gate), and the control plane creates each child job idempotently
 via `sources.Intake` (`source: trigger`, `parent_ticket_id`, and `MACHINIST_PARENT_JOB_ID`).
 Top-level `on_merge:` rules fire once idempotently in the control plane whenever a non-cancelled
 parent job's pull request merges (via auto-merge, human merge, or already-merged at run
 completion), passing the landed merge commit SHA as `MACHINIST_MERGE_SHA`. Load-time validation
-checks target presets, required inputs, and cycles across the combined `trigger` + `on_merge`
+checks target pipelines, required inputs, and cycles across the combined `trigger` + `on_merge`
 graph after `extends` expansion.
 
 The runner turns the steps' outcome into one report. If any step fails, the run fails. If a gate
@@ -107,15 +107,15 @@ its summary. After a completed run, the control plane checks the branch for a pu
 open pull request puts the job in `pr_ready`, and a merged one puts it in `done` (and fires any
 `on_merge` triggers).
 
-`github.auto_merge` reaches every step as `MACHINIST_AUTO_MERGE`. The default preset ends with
-`merge-gate` and `machinist merge --require-gate` (`internal/ship`). That step posts the merge
+`github.auto_merge` reaches every step as `MACHINIST_AUTO_MERGE`. The default pipeline ends with
+`merge-gate` and `machinist merge --without-review --require-gate` (`internal/ship`). That step posts the merge
 gate's verdict on the pull request, saves its `decision`, `risk`, and `reason` on the job,
 hands the pull request to the control plane, and ends right away so the runner does not wait on
 CI.
 
 Every minute, `engine.CheckPRs` checks each watched pull request. It merges only when
-`github.auto_merge` is `true`, `review.json` is `accepted`, `merge-gate.json` approved it as
-`low` risk, and all checks pass. If a check fails or a parallel merge causes a conflict
+`github.auto_merge` is `true`, `merge-gate.json` approved it as `low` risk (plus `review.json`
+`accepted` in pipelines that run a review step without `--without-review`), and all checks pass. If a check fails or a parallel merge causes a conflict
 (`DIRTY` or a conflicting branch update), **PR Steward** queues a fix run on the same branch up
 to `github.steward_retries` times (default `2`), without overwriting human commits or inflating
 human rerun counts. Once steward retries run out (or when set to `0`), a failed check fails the
@@ -123,7 +123,7 @@ job and a conflict stays open for a person. A missing or invalid `review.json` o
 `merge-gate.json` leaves the pull request open. When `notify.webhook` is set, the engine sends
 a Slack-compatible JSON post (with a link from `server.public_url` and, for gates, the static
 `gate.message` — never `gate.details`, prompts, or agent output) when a job pauses at a gate,
-needs a person, or fails. See [Factory files](docs/factory.md#presets).
+needs a person, or fails. See [Factory files](docs/factory.md#pipelines).
 
 | Internal state | Meaning |
 | --- | --- |
@@ -131,11 +131,11 @@ needs a person, or fails. See [Factory files](docs/factory.md#presets).
 | `waiting` | Paused at a human approval gate with a saved checkpoint; runner slot is free until approved, denied, cancelled, or timed out |
 | `pr_ready` | A pull request is open and no run is active |
 | `done` | Finished with no open pull request |
-| `failed` | A step failed, a gate checkpoint could not be saved, an automation hit a gate without a timeout, the preset is gone, or the runner was lost three times |
+| `failed` | A step failed, a gate checkpoint could not be saved, an automation hit a gate without a timeout, the pipeline is gone, or the runner was lost three times |
 | `cancelled` | Someone cancelled or denied the job, or a gate timed out. Its pull request stays open |
 
 A run whose runner is lost is retried up to three times in all. Each run has a deadline from
-the preset's `timeout` or `server.run_timeout`. A step that prints nothing for its
+the pipeline's `timeout` or `server.run_timeout`. A step that prints nothing for its
 `idle_timeout` (15 minutes by default) is stopped so a hung agent frees its slot. Machinist
 records tokens and cost reported by agents, but does not enforce a spend cap. Use your model
 provider's spend limits.
@@ -189,9 +189,9 @@ Each poll reports the runner kind (`local`, `docker`, `docker (runsc)`, or `kube
 slot count, and its harnesses. Runs are queued for the `steps` harness. A local runner checks
 `PATH` at startup for `agy`, `claude`, `codex`, and `pi`. A Docker runner probes its image (or
 uses `docker.harnesses`). The control plane assigns a run only to a runner that has every
-harness the preset's agents need (`Factory.Needs`, `engine.HasAll`). Agents with a custom
-`command` and runs whose preset is gone are not matched. A Kubernetes runner leaves harness
-choice to its image and takes any run. Settings flags presets that no online runner can run.
+harness the pipeline's agents need (`Factory.Needs`, `engine.HasAll`). Agents with a custom
+`command` and runs whose pipeline is gone are not matched. A Kubernetes runner leaves harness
+choice to its image and takes any run. Settings flags pipelines that no online runner can run.
 
 Step output streams to the control plane about once a second across local, Docker, and
 Kubernetes runners. Inside a step, `machinist agent` turns the harness stream into readable
@@ -217,7 +217,7 @@ permissions are what limit a step.
 ## Configuration
 
 Machinist runs from one directory, normally a git repository. `config.yaml`, `runner.yaml`, and
-`factory/` (presets, agents, prompts, scripts, automations) are committed there. `.machinist/`
+`factory/` (pipelines, agents, prompts, scripts, automations; legacy `factory/presets/` is also supported) are committed there. `.machinist/`
 holds the SQLite database, tokens, and workspaces, and git ignores it. Commands read the config
 in the current directory unless `--config` names one, and relative paths resolve from the
 config file's directory. Secrets come from the environment or secret files, never from
@@ -237,7 +237,7 @@ internal/sources       schedules, Linear poller and the single intake path
 internal/ghclient      gh CLI wrapper, with no shell
 internal/githubapp     short-lived, one-repository tokens and bot identity from a GitHub App
 internal/githubauth    process-scoped GitHub credential environment for runners
-internal/factory       loads presets, agents, prompts, scripts, automations and manifests
+internal/factory       loads pipelines (and legacy presets), agents, prompts, scripts, automations and manifests
 internal/controlplane  HTTP routes, GitHub OAuth, 3-role RBAC, leader leases, MCP endpoint, live reload and embedded UI
 internal/agentrunner   runner daemon and local, Docker and Kubernetes executors
 internal/dockerrunner  hardened Docker / gVisor container execution and live event streaming

@@ -16,7 +16,7 @@ file in your repository. It runs Codex on your VM every weekday at 9, and anyone
 - **Any trigger.** The **Run** button, a schedule, assigning a Linear issue, `curl` against
   the run API, or a bot through MCP. Every caller has its own revocable token.
 - **One-off jobs.** The New job form takes a repository and a prompt and runs the defaults.
-- **Any agent.** Claude Code, Codex, OpenCode, Pi or any other command. Each agent has a
+- **Any agent.** Claude Code, Codex, Antigravity, Pi or any other command. Each agent has a
   small adapter script that takes the prompt and runs headless. Machinist is not an agent.
 - **Any host.** A runner is a small daemon on a laptop, a VM or Kubernetes. It asks the
   control plane for work, so it needs no inbound route. Runners carry labels such as `vm`,
@@ -32,20 +32,21 @@ file in your repository. It runs Codex on your VM every weekday at 9, and anyone
 
 ## Design rules
 
-- **Files in git are the source of truth.** `config.yaml`, presets, agents, prompts, and
+- **Files in git are the source of truth.** `config.yaml`, pipelines, agents, prompts, and
   scripts change by pull request. Automations can live in `factory/automations/` or be created
   in the web app.
-- **Ship no example jobs.** Machinist installs one preset, `default`, and no saved jobs.
+- **Ship no example jobs.** Machinist installs one pipeline, `default`, and no saved jobs.
   Each team writes the jobs it uses.
-- **A preset is a straight list of steps.** Steps run in order in one workspace, and the first
-  that fails ends the run. There are no loops, branches or parallel steps inside a preset; a
+- **A pipeline is a straight list of steps.** Steps run in order in one workspace, and the first
+  that fails ends the run. There are no loops, branches or parallel steps inside a pipeline; a
   `gate` step can pause between steps for human approval, and a `trigger` step or `on_merge`
-  rule can start a downstream preset as a linked child job.
-- **Jobs ship themselves.** The default preset has a second agent review the change, opens
-  a pull request, waits for its checks and merges it when the review is clean. A team that
+  rule can start a downstream pipeline as a linked child job.
+- **Jobs ship themselves.** The default pipeline implements the change, opens a pull request,
+  runs a read-only `merge-gate` against your merge policy, waits for CI checks, and merges
+  low-risk changes automatically (opt-in pipelines add a second-agent review step). A team that
   wants a person to merge sets `auto_merge: false`. How it ships is a prompt in the factory that a team edits. Branch
   protection and the GitHub token's permissions are the real limits on a step.
-- **Simple over clever.** Fewer settings, fewer presets, short docs.
+- **Simple over clever.** Fewer settings, fewer pipelines, short docs.
 
 ## What is not in scope
 
@@ -57,24 +58,24 @@ file in your repository. It runs Codex on your VM every weekday at 9, and anyone
 
 Built and merged:
 
-- The run API, presets, local, Docker (hardened defaults + 1-line gVisor `runtime: runsc`) and
+- The run API, pipelines, local, Docker (hardened defaults + 1-line gVisor `runtime: runsc`) and
   Kubernetes runners, schedules, and headless jobs.
 - YAML configuration in the repository, created by `machinist init`, with live reload via
   `machinist reload` (no control-plane restart needed for factory, repository, or Linear edits).
-- One-off jobs with the `default` preset, the **New job** form, and a top-level
+- One-off jobs with the `default` pipeline, the **New job** form, and a top-level
   **Automations** section (file-backed or database-backed, with optional cron schedules and
   one-off prompt, harness, or model overrides).
 - PostgreSQL (`DATABASE_URL`), database-backed `leader_leases`, Cloud Run packaging, GitHub
   OAuth sign-in, database invites, and 3-role RBAC (`admin`, `member`, `viewer`).
 - An **MCP server** (`POST /mcp`) so bots and team assistants can list jobs and automations,
-  run jobs (with optional preset `vars`), follow status and output, approve or deny gates, and
+  run jobs (with optional pipeline `vars`), follow status and output, approve or deny gates, and
   cancel jobs using scoped bearer tokens (`read` and `run`), each revocable on its own.
 - The web app: Dashboard (including waiting gate count), Jobs (4-column board or paginated list
-  with `Waiting for CI`, `Needs you`, `Gate`, preset, and merge-gate risk badges), Automations,
+  with `Waiting for CI`, `Needs you`, `Gate`, pipeline, and merge-gate risk badges), Automations,
   each job's step view (with the Gate panel, parent/child job links, merge-gate verdict, `Held`
   state on `merge`, and **Run again** / rerun from a step), Runners, and Settings (projects,
-  GitHub App, Linear, tokens, team, presets, agents, and account).
-- Preset inputs (`inputs:` exposed as `MACHINIST_INPUT_<NAME>` across the Run API, New job form,
+  GitHub App, Linear, tokens, team, pipelines, agents, and account).
+- Pipeline inputs (`inputs:` exposed as `MACHINIST_INPUT_<NAME>` across the Run API, New job form,
   file and UI automations, MCP, and triggers) and `extends` step placement (`before:` / `after:`).
 - Workspace checkpoints (`run_checkpoints`) for resuming failed runs from a specific step and for
   pausing and resuming cleanly across human approval gates without holding a runner slot.
@@ -84,7 +85,7 @@ Built and merged:
 - Linked job triggers (`trigger:` steps and top-level `on_merge:` passing `MACHINIST_PARENT_JOB_ID`
   and `MACHINIST_MERGE_SHA`) with load-time cycle detection, parent/child job links, and sandbox-safe
   runner handoff across local, Docker, and Kubernetes runners.
-- Runner labels and `runs_on:` routing so jobs (and triggered downstream presets such as deploys)
+- Runner labels and `runs_on:` routing so jobs (and triggered downstream pipelines such as deploys)
   run only on runners advertising the required labels.
 - Live runs across local, Docker, and Kubernetes runners. Each step's agent messages and
   actions stream to the job page as they happen. The board shows the current step and elapsed
@@ -98,11 +99,12 @@ Built and merged:
   (Claude Code, Codex, Pi or Antigravity), its model and its prompt.
 - Harness matching. Runners report which harnesses they have, and a job goes only to a
   runner that has the agents it needs.
-- Jobs that ship themselves: a second agent reviews the change, a read-only `merge-gate`
-  triages blast radius against `factory/prompts/merge-policy.md` or a repository's
-  `.machinist/merge-policy.md` (with observe mode when `github.auto_merge: false`), and
-  **PR Steward** automatically requeues bounded fix/rebase runs (`github.steward_retries`)
-  when CI checks fail or parallel merges introduce a branch conflict.
+- Jobs that ship themselves: the default pipeline implements, opens a pull request, and runs a
+  read-only `merge-gate` that triages blast radius against `factory/prompts/merge-policy.md` or
+  a repository's `.machinist/merge-policy.md` (with observe mode when `github.auto_merge: false`,
+  and opt-in pipelines for second-model review). **PR Steward** automatically requeues bounded
+  fix/rebase runs (`github.steward_retries`) when CI checks fail or parallel merges introduce a
+  branch conflict.
 - Linear. Delegating an issue to the Machinist app starts a job in the repository its project
   or team maps to. Machinist moves the issue as the job goes, and stops the job when the
   issue is unassigned or leaves In Progress.
@@ -115,6 +117,5 @@ Built and merged:
 
 In this order. Each ships on its own.
 
-1.  **An OpenCode harness.**
-2.  **Retry a failed run.** Retry a run that failed with backoff, not only one whose runner
+1.  **Retry a failed run.** Retry a run that failed with backoff, not only one whose runner
     was lost.

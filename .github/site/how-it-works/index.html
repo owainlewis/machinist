@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="How Machinist turns a coding task into a pull request: the steps a job runs, presets and agents in files, and the run API.">
-    <meta name="theme-color" content="#161618">
+    <meta name="description" content="How Machinist turns a coding task into a pull request: the steps a job runs, pipelines and agents in files, and the run API.">
+    <meta name="theme-color" content="#131418">
     <meta name="color-scheme" content="dark">
     <title>How it works | Machinist</title>
     <link rel="canonical" href="https://machinist.sh/how-it-works/">
@@ -32,19 +32,19 @@
 
       <section class="section section-first" id="steps" aria-label="The steps of a job">
         <ol class="steps">
-          <li><span class="step-index">01</span><h3>Task</h3><p>Start a job from the web app, the run API or a Linear issue.</p></li>
+          <li><span class="step-index">01</span><h3>Task</h3><p>Start a job from the web app, GitHub Issues, Linear, MCP, a schedule or the run API.</p></li>
           <li><span class="step-index">02</span><h3>Checkout</h3><p>A runner takes the job. It clones the repository onto a new branch.</p></li>
-          <li><span class="step-index">03</span><h3>Implement</h3><p>An agent makes the change. It adds tests and runs the repository's checks.</p></li>
-          <li><span class="step-index">04</span><h3>Review</h3><p>An agent on a different model reviews the change. A revise step fixes what it finds.</p></li>
-          <li><span class="step-index">05</span><h3>Ship</h3><p>Machinist opens a pull request. It merges when CI passes and the review is clean. A Linear issue moves to Done.</p></li>
+          <li><span class="step-index">03</span><h3>Implement</h3><p>An agent makes the change, adds tests and runs the repository's checks.</p></li>
+          <li><span class="step-index">04</span><h3>Publish and gate</h3><p>Machinist opens a pull request and runs a read-only merge gate against your merge policy.</p></li>
+          <li><span class="step-index">05</span><h3>Ship</h3><p>Low-risk pull requests merge once CI passes. Higher-risk changes wait for a person, and linked issues update automatically.</p></li>
         </ol>
       </section>
 
-      <section class="section split" id="presets" aria-labelledby="presets-title">
+      <section class="section split" id="pipelines" aria-labelledby="pipelines-title">
         <div class="split-copy">
-          <span class="kicker">Presets and agents</span>
-          <h2 id="presets-title">You set the steps in files</h2>
-          <p>A preset is a list of steps in YAML. A step runs a shell script or an agent. An agent is a Markdown file. It holds a prompt. Its header names the harness and the model. One step can use Claude Code and the next can use Codex.</p>
+          <span class="kicker">Pipelines and agents</span>
+          <h2 id="pipelines-title">You set the steps in files</h2>
+          <p>A pipeline is a list of steps in YAML. A step runs a shell script or an agent. An agent is a Markdown file. It holds a prompt. Its header names the harness and the model. One step can use Claude Code and the next can use Codex.</p>
           <ul class="check-list">
             <li>To change the steps, edit a file</li>
             <li>Keep the files in git and review them like code</li>
@@ -54,27 +54,27 @@
         </div>
         <div class="code-stack">
           <div class="code-window">
-            <div class="code-bar"><span>factory/presets/default.yaml</span></div>
-<pre><code><span class="c-key">description</span>: Make the change, review it and ship it.
+            <div class="code-bar"><span>factory/pipelines/default.yaml</span></div>
+<pre><code><span class="c-key">description</span>: Implement, open a pull request, and run the merge gate.
 <span class="c-key">steps</span>:
   - <span class="c-key">name</span>: checkout
     <span class="c-key">run</span>: checkout.sh
   - <span class="c-key">name</span>: implement
     <span class="c-key">agent</span>: implement
-  - <span class="c-key">name</span>: review
-    <span class="c-key">agent</span>: review
-  - <span class="c-key">name</span>: revise
-    <span class="c-key">agent</span>: revise
   - <span class="c-key">name</span>: publish
-    <span class="c-key">agent</span>: publish</code></pre>
+    <span class="c-key">run</span>: publish.sh
+  - <span class="c-key">name</span>: merge-gate
+    <span class="c-key">run</span>: merge-gate.sh
+  - <span class="c-key">name</span>: merge
+    <span class="c-key">run</span>: machinist merge --without-review --require-gate</code></pre>
           </div>
           <div class="code-window code-window-offset">
-            <div class="code-bar"><span>factory/agents/review.md</span></div>
+            <div class="code-bar"><span>factory/agents/implement.md</span></div>
 <pre><code><span class="c-dim">---</span>
-<span class="c-key">harness</span>: codex
+<span class="c-key">harness</span>: claude
 <span class="c-dim">---</span>
-Review the change on this branch.
-List each problem you find.</code></pre>
+Implement the task on this branch.
+Add tests and run the repository's checks.</code></pre>
           </div>
         </div>
       </section>
@@ -85,12 +85,12 @@ List each problem you find.</code></pre>
           <h2 id="features-title">What Machinist does</h2>
         </div>
         <div class="feature-grid">
-          <article><h3>Runs on your machines</h3><p>A runner is a small program. It asks the control plane for work. Run it on a Mac, a VM or Kubernetes. It needs no open inbound port.</p></article>
-          <article><h3>Choose the harness and model</h3><p>Use Claude Code, Codex, Antigravity or Pi. Choose a model for each step.</p></article>
-          <article><h3>Review by a second model</h3><p>A different model reviews each change before it ships. The revise step fixes what the review finds.</p></article>
-          <article><h3>Auto-merge you can turn off</h3><p>By default, a pull request merges when its checks pass. Set <code>github.auto_merge: false</code> to merge each one yourself.</p></article>
-          <article><h3>Linear</h3><p>Assign a Linear issue to Machinist to start a job. When the pull request merges, the issue moves to Done.</p></article>
-          <article><h3>Dashboard</h3><p>See each job, its status and the output of each step. See the success rate and token use. Cost shows when the harness reports it.</p></article>
+          <article><h3>Runs on your machines</h3><p>A runner is a small program that asks the control plane for work. Run it on a Mac, a VM, Docker (with optional gVisor) or Kubernetes, and host the control plane on a VM or Cloud Run.</p></article>
+          <article><h3>Choose the harness and model</h3><p>Use Claude Code, Codex, Antigravity or Pi. Choose a model for each step, or opt in to a cross-model review pipeline.</p></article>
+          <article><h3>Merge gate and PR Steward</h3><p>A read-only merge gate judges blast radius against your merge policy. Set <code>github.auto_merge: false</code> for observe mode, and let PR Steward fix failing CI or branch conflicts automatically.</p></article>
+          <article><h3>Gates and chained pipelines</h3><p>Pause between steps for human approval with a <code>gate:</code> step, or chain downstream deploy jobs with <code>trigger:</code> and <code>on_merge:</code>.</p></article>
+          <article><h3>GitHub Issues, Linear and MCP</h3><p>Start jobs by labeling a GitHub issue, assigning a Linear issue, running an automation on a schedule, or calling the built-in MCP server.</p></article>
+          <article><h3>Dashboard</h3><p>See each job, its status, live step output and merge-gate verdict. Track time to merge, success rate, token use and spend by model.</p></article>
         </div>
       </section>
 

@@ -85,7 +85,7 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		want string
 	}{
 		{"checkout", "cannot resume from step"},
-		{"nonexistent", "is not in preset"},
+		{"nonexistent", "is not in pipeline"},
 		{"publish", "after failed step"},
 	} {
 		resp, body := f.call(t, http.MethodPost, rerunPath, f.token, map[string]string{"from_step": tc.step})

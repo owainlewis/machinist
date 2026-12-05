@@ -164,15 +164,15 @@ linear:
 		t.Fatalf("unexpected restart_needed: %v", res.RestartNeeded)
 	}
 	for _, want := range []string{
-		"server.default_preset: default -> fast",
+		"server.default_pipeline: default -> fast",
 		"server.run_timeout: 30m0s -> 45m0s",
 		"github.handle: machinist-bot -> new-bot",
 		"github.auto_merge: true -> false",
 		"github.steward_retries: 2 -> 4",
 		"github.repositories: added owner/beta; removed owner/alpha",
 		"linear: enabled",
-		"preset added: fast",
-		"preset updated: default",
+		"pipeline added: fast",
+		"pipeline updated: default",
 		"agent added: review",
 		"agent updated: implement",
 		"prompt updated: rules.md",
@@ -235,7 +235,7 @@ github:
 	if status != http.StatusOK {
 		t.Fatalf("second reload failed: %d %q", status, errMsg)
 	}
-	for _, want := range []string{"linear: disabled", "preset removed: legacy", "automation removed: nightly"} {
+	for _, want := range []string{"linear: disabled", "pipeline removed: legacy", "automation removed: nightly"} {
 		if !slices.Contains(res.Changed, want) {
 			t.Fatalf("changed = %q, missing %q", res.Changed, want)
 		}
@@ -524,7 +524,7 @@ github:
 	// A new job requesting the removed "legacy" preset is rejected.
 	if _, _, err := rf.server.intake.Run(t.Context(), sources.RunRequest{
 		Key: "job-5", Preset: "legacy", Vars: map[string]string{"repo": "owner/alpha"}, Prompt: "Should fail",
-	}, "alice"); err == nil || !strings.Contains(err.Error(), `preset "legacy" does not exist`) {
+	}, "alice"); err == nil || !strings.Contains(err.Error(), `pipeline "legacy" does not exist`) {
 		t.Fatalf("expected missing preset error, got %v", err)
 	}
 }
@@ -1044,7 +1044,7 @@ func TestReloadDetectsRunsOnChanges(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("runs_on reload failed: %d %q", status, errMsg)
 	}
-	for _, want := range []string{"preset updated: default", "automation updated: nightly"} {
+	for _, want := range []string{"pipeline updated: default", "automation updated: nightly"} {
 		if !slices.Contains(res.Changed, want) {
 			t.Fatalf("changed = %q, missing %q", res.Changed, want)
 		}
@@ -1074,7 +1074,7 @@ func TestReloadDetectsPresetInputsAndAutomationVarsChanges(t *testing.T) {
 	writeFile(t, autoPath, "---\nschedule: \"0 9 * * *\"\ntimezone: UTC\nrepo: owner/alpha\npreset: deploy\nvars:\n  env: staging\n---\nDeploy nightly.\n")
 
 	status, res, errMsg := rf.postReload(t, rf.token)
-	if status != http.StatusOK || !slices.Contains(res.Changed, "preset added: deploy") || !slices.Contains(res.Changed, "automation added: deploy-nightly") {
+	if status != http.StatusOK || !slices.Contains(res.Changed, "pipeline added: deploy") || !slices.Contains(res.Changed, "automation added: deploy-nightly") {
 		t.Fatalf("initial reload = %d %+v err=%q", status, res, errMsg)
 	}
 
@@ -1088,7 +1088,7 @@ func TestReloadDetectsPresetInputsAndAutomationVarsChanges(t *testing.T) {
 	writeFile(t, deployPath, "description: Deploy.\ninputs:\n  env:\n    description: Target env\n    default: prod\nsteps:\n  - name: deploy\n    run: echo deploy\n")
 	writeFile(t, autoPath, "---\nschedule: \"0 9 * * *\"\ntimezone: UTC\nrepo: owner/alpha\npreset: deploy\nvars:\n  env: prod\n---\nDeploy nightly.\n")
 	status, res, errMsg = rf.postReload(t, rf.token)
-	if status != http.StatusOK || !slices.Contains(res.Changed, "preset updated: deploy") || !slices.Contains(res.Changed, "automation updated: deploy-nightly") {
+	if status != http.StatusOK || !slices.Contains(res.Changed, "pipeline updated: deploy") || !slices.Contains(res.Changed, "automation updated: deploy-nightly") {
 		t.Fatalf("updated reload = %d %+v err=%q", status, res, errMsg)
 	}
 
@@ -1103,5 +1103,67 @@ func TestReloadDetectsPresetInputsAndAutomationVarsChanges(t *testing.T) {
 	status, _, errMsg = rf.postReload(t, rf.token)
 	if status != http.StatusBadRequest || !strings.Contains(errMsg, "required inputs (target)") {
 		t.Fatalf("reload default_preset with required input = %d %q", status, errMsg)
+	}
+}
+
+func TestReloadDetectsAutomationBaseBranchChanges(t *testing.T) {
+	rf := newReloadFixture(t)
+	autoPath := filepath.Join(rf.factoryDir, "automations", "nightly.md")
+
+	writeFile(t, autoPath, "---\nschedule: \"0 9 * * *\"\ntimezone: UTC\nrepo: owner/alpha\npreset: default\n---\nRun nightly checks.\n")
+	status, res, errMsg := rf.postReload(t, rf.token)
+	if status != http.StatusOK || !slices.Equal(res.Changed, []string{"automation added: nightly"}) {
+		t.Fatalf("initial reload = %d %+v err=%q", status, res, errMsg)
+	}
+
+	// No-op reload reports no changes.
+	status, res, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusOK || len(res.Changed) != 0 {
+		t.Fatalf("no-op reload = %d %+v err=%q", status, res, errMsg)
+	}
+
+	// Adding base_branch reports automation updated.
+	writeFile(t, autoPath, "---\nschedule: \"0 9 * * *\"\ntimezone: UTC\nrepo: owner/alpha\nbase_branch: release/1.2\npreset: default\n---\nRun nightly checks.\n")
+	status, res, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusOK || !slices.Equal(res.Changed, []string{"automation updated: nightly"}) {
+		t.Fatalf("add base_branch reload = %d %+v err=%q, want [automation updated: nightly]", status, res, errMsg)
+	}
+	resp, body := rf.call(t, http.MethodGet, "/api/v1/automations", rf.token, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"base_branch":"release/1.2"`) {
+		t.Fatalf("automations after add = %d %s", resp.StatusCode, body)
+	}
+
+	// Reloading again with identical base_branch reports no changes.
+	status, res, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusOK || len(res.Changed) != 0 {
+		t.Fatalf("no-op reload after add = %d %+v err=%q", status, res, errMsg)
+	}
+
+	// Modifying base_branch reports automation updated.
+	writeFile(t, autoPath, "---\nschedule: \"0 9 * * *\"\ntimezone: UTC\nrepo: owner/alpha\nbase_branch: develop\npreset: default\n---\nRun nightly checks.\n")
+	status, res, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusOK || !slices.Equal(res.Changed, []string{"automation updated: nightly"}) {
+		t.Fatalf("modify base_branch reload = %d %+v err=%q, want [automation updated: nightly]", status, res, errMsg)
+	}
+	resp, body = rf.call(t, http.MethodGet, "/api/v1/automations", rf.token, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"base_branch":"develop"`) {
+		t.Fatalf("automations after modify = %d %s", resp.StatusCode, body)
+	}
+
+	// Removing base_branch reports automation updated.
+	writeFile(t, autoPath, "---\nschedule: \"0 9 * * *\"\ntimezone: UTC\nrepo: owner/alpha\npreset: default\n---\nRun nightly checks.\n")
+	status, res, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusOK || !slices.Equal(res.Changed, []string{"automation updated: nightly"}) {
+		t.Fatalf("clear base_branch reload = %d %+v err=%q, want [automation updated: nightly]", status, res, errMsg)
+	}
+	resp, body = rf.call(t, http.MethodGet, "/api/v1/automations", rf.token, nil)
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(body), `"base_branch"`) {
+		t.Fatalf("automations after clear = %d %s", resp.StatusCode, body)
+	}
+
+	// Reloading again with cleared base_branch reports no changes.
+	status, res, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusOK || len(res.Changed) != 0 {
+		t.Fatalf("no-op reload after clear = %d %+v err=%q", status, res, errMsg)
 	}
 }

@@ -275,7 +275,7 @@ export function mergeGateRiskParts(mergeGate) {
   ].join(" · ");
 }
 
-// The steps a factory's presets name. Each keeps its color whatever the range,
+// The steps a factory's pipelines name. Each keeps its color whatever the range,
 // so a step never changes color when another is run more.
 const knownSteps = ["implement", "review", "revise", "publish"];
 const stepColors = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)"];

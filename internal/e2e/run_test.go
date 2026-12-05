@@ -160,14 +160,14 @@ echo '{"type":"result","subtype":"success","num_turns":2,"duration_ms":1000,"tot
 `
 }
 
-// shippedFactory copies the presets that ship in examples/factory.
+// shippedFactory copies the starter factory that ships in examples/factory.
 func shippedFactory(t *testing.T, directory string) {
 	t.Helper()
 	files, err := fs.Sub(machinistexamples.Files, "factory")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, shipped := range []string{"agents", "presets", "prompts", "scripts"} {
+	for _, shipped := range []string{"agents", "pipelines", "prompts", "scripts"} {
 		err = fs.WalkDir(files, shipped, func(name string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {
 				return err
@@ -328,11 +328,35 @@ func (s *system) call(t *testing.T, method, path string, body any) (int, []byte)
 
 func (s *system) createTicket(t *testing.T) tickets.Ticket {
 	t.Helper()
-	ticket, created, err := s.store.CreateTicket(t.Context(), tickets.NewTicket{Source: "api", Repo: "owner/repo", Title: "Add a thing", Body: "THE REQUEST", Agent: "default", CreatedBy: "alice", SourceKey: "api:1"})
+	return s.createTicketWithPipeline(t, "default")
+}
+
+func (s *system) createTicketWithPipeline(t *testing.T, pipeline string) tickets.Ticket {
+	t.Helper()
+	ticket, created, err := s.store.CreateTicket(t.Context(), tickets.NewTicket{Source: "api", Repo: "owner/repo", Title: "Add a thing", Body: "THE REQUEST", Agent: pipeline, CreatedBy: "alice", SourceKey: "api:1"})
 	if err != nil || !created {
 		t.Fatalf("created = %v, err = %v", created, err)
 	}
 	return ticket
+}
+
+// installReviewPipeline adds an opt-in pipeline extending default with the
+// shipped review and revise steps and a review-enforcing merge step.
+func installReviewPipeline(t *testing.T, directory string) {
+	t.Helper()
+	writeFile(t, filepath.Join(directory, "pipelines/with-review.yaml"), `description: Default steps with review and revise.
+extends: default
+steps:
+  - name: review
+    after: implement
+    timeout: 15m
+    run: review.sh
+  - name: revise
+    after: implement
+    run: revise.sh
+  - name: merge
+    run: machinist merge --require-gate
+`, 0o600)
 }
 
 // waitForState waits until a ticket is in the wanted state. It waits as long
@@ -412,8 +436,11 @@ func TestRunOpensAPullRequestInOneGo(t *testing.T) {
 	if run.Status != tickets.RunSucceeded || run.Runner != "runner-1" || run.Harness != protocol.StepsHarness {
 		t.Fatalf("run = %+v", run)
 	}
-	if got := stepStates(run); got != "checkout=succeeded implement=succeeded review=succeeded revise=succeeded publish=succeeded merge-gate=succeeded merge=succeeded" {
+	if got := stepStates(run); got != "checkout=succeeded implement=succeeded publish=succeeded merge-gate=succeeded merge=succeeded" {
 		t.Fatalf("steps = %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(s.output, "reviews")); !os.IsNotExist(err) {
+		t.Fatalf("default pipeline ran a separate review agent (reviews file err = %v)", err)
 	}
 	// Each agent step records the agent, harness and model that ran it.
 	if agents := run.Stages[1].Agents; len(agents) != 1 || agents[0] != (protocol.Agent{Name: "implement", Harness: "claude"}) {
@@ -486,21 +513,26 @@ func stepStates(run tickets.Run) string {
 	return strings.Join(states, " ")
 }
 
-// A job merges its own pull request only when auto-merge is on and the review
-// is clean. Otherwise the pull request stays open for a person.
+// A job merges its own pull request only when auto-merge is on and (for
+// review-enabled pipelines) the review is clean. Otherwise the pull request
+// stays open for a person.
 func TestPullRequestStaysOpenWithoutAutoMergeOrACleanReview(t *testing.T) {
 	for _, test := range []struct {
-		name, github, verdict string
+		name, github, verdict, pipeline string
 	}{
-		{"auto-merge off", "  auto_merge: false\n", ""},
-		{"review needs a person", "", "human_decision_needed"},
+		{"auto-merge off", "  auto_merge: false\n", "", "default"},
+		{"review needs a person", "", "human_decision_needed", "with-review"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			s := startWith(t, options{claude: claudeScript, github: test.github})
+			opts := options{claude: claudeScript, github: test.github}
+			if test.pipeline == "with-review" {
+				opts.factory = installReviewPipeline
+			}
+			s := startWith(t, opts)
 			if test.verdict != "" {
 				writeFile(t, filepath.Join(s.output, "verdict"), test.verdict, 0o600)
 			}
-			ticket := s.createTicket(t)
+			ticket := s.createTicketWithPipeline(t, test.pipeline)
 			s.waitForState(t, ticket.ID, tickets.StatePRReady)
 			if merged := s.github.Merged(); len(merged) != 0 {
 				t.Fatalf("merged = %v", merged)
@@ -517,28 +549,33 @@ func TestPullRequestStaysOpenWithoutAutoMergeOrACleanReview(t *testing.T) {
 	}
 }
 
-// A review that asks for a revision gets a fresh review after the fixes, and
+// In an opt-in review pipeline, a clean review runs no revise agent, and a
+// review that asks for a revision gets a fresh review after the fixes, where
 // only that review's verdict decides the merge. The reviser marking its own
 // fixes addressed is not enough.
 func TestARevisedChangeMergesOnlyAfterAFreshReview(t *testing.T) {
 	for _, test := range []struct {
 		name, verdicts string
+		wantReviews    int
+		wantRevised    bool
 		merged         bool
 	}{
-		{"accepted on the second look", "revision_needed\naccepted\n", true},
-		{"still needs changes", "revision_needed\nrevision_needed\n", false},
+		{"accepted on the first look", "accepted\n", 1, false, true},
+		{"accepted on the second look", "revision_needed\naccepted\n", 3, true, true},
+		{"still needs changes", "revision_needed\nrevision_needed\n", 3, true, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			s := startWith(t, options{claude: claudeScript})
+			s := startWith(t, options{claude: claudeScript, factory: installReviewPipeline})
 			writeFile(t, filepath.Join(s.output, "verdicts"), test.verdicts, 0o600)
-			ticket := s.createTicket(t)
+			ticket := s.createTicketWithPipeline(t, "with-review")
 			want := tickets.StatePRReady
 			if test.merged {
 				want = tickets.StateDone
 			}
 			s.waitForState(t, ticket.ID, want)
-			if reviews := strings.Fields(s.read(t, "reviews")); len(reviews) != 3 || reviews[1] != "revised" {
-				t.Fatalf("reviews = %v, want review, revise, review", reviews)
+			reviews := strings.Fields(s.read(t, "reviews"))
+			if len(reviews) != test.wantReviews || (test.wantRevised && reviews[1] != "revised") {
+				t.Fatalf("reviews = %v, want %d entries (revised=%v)", reviews, test.wantReviews, test.wantRevised)
 			}
 			if merged := len(s.github.Merged()) == 1; merged != test.merged {
 				t.Fatalf("merged = %v, want %v", s.github.Merged(), test.merged)
@@ -547,22 +584,18 @@ func TestARevisedChangeMergesOnlyAfterAFreshReview(t *testing.T) {
 	}
 }
 
-// A clean review runs no revise agent, and a failed check fails the job
-// without merging when PR Steward is disabled. The control plane sees the
-// failure after the run ended.
+// A failed check fails the job without merging when PR Steward is disabled.
+// The control plane sees the failure after the run ended.
 func TestAFailedCheckFailsTheJob(t *testing.T) {
 	s := startWith(t, options{claude: claudeScript, github: "  steward_retries: 0\n"})
 	s.github.SetChecks([]map[string]string{{"name": "test", "bucket": "fail", "link": "https://ci.example.test/2"}})
 	ticket := s.createTicket(t)
 	s.waitForState(t, ticket.ID, tickets.StateFailed)
-	if reviews := strings.Fields(s.read(t, "reviews")); len(reviews) != 1 {
-		t.Fatalf("reviews = %v, want one review and no revise", reviews)
-	}
 	if merged := s.github.Merged(); len(merged) != 0 {
 		t.Fatalf("merged = %v", merged)
 	}
 	runs, err := s.store.Runs(t.Context(), ticket.ID)
-	if err != nil || len(runs) != 1 || stepStates(runs[0]) != "checkout=succeeded implement=succeeded review=succeeded revise=succeeded publish=succeeded merge-gate=succeeded merge=succeeded" {
+	if err != nil || len(runs) != 1 || stepStates(runs[0]) != "checkout=succeeded implement=succeeded publish=succeeded merge-gate=succeeded merge=succeeded" {
 		t.Fatalf("runs = %+v, err = %v", runs, err)
 	}
 	if message, err := s.store.LatestMessage(t.Context(), ticket.ID); err != nil || message != `Left open: check "test" failed: https://ci.example.test/2. https://github.com/owner/repo/pull/7` {
@@ -658,7 +691,7 @@ func TestARejectedPushFailsTheJob(t *testing.T) {
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("runs = %+v, err = %v", runs, err)
 	}
-	if got := stepStates(runs[0]); got != "checkout=succeeded implement=succeeded review=succeeded revise=succeeded publish=failed merge-gate="+protocol.StageSkipped+" merge="+protocol.StageSkipped {
+	if got := stepStates(runs[0]); got != "checkout=succeeded implement=succeeded publish=failed merge-gate="+protocol.StageSkipped+" merge="+protocol.StageSkipped {
 		t.Fatalf("steps = %s", got)
 	}
 	entries, err := s.store.Entries(t.Context(), ticket.ID)
@@ -704,7 +737,7 @@ func TestAJobThatNeedsNoChangeIsDoneWithoutAPullRequest(t *testing.T) {
 	if err != nil || len(runs) != 1 || runs[0].Report == nil || runs[0].Report.Summary != "The work needed no change." {
 		t.Fatalf("runs = %+v, err = %v", runs, err)
 	}
-	if got := stepStates(runs[0]); got != "checkout=succeeded implement=succeeded review=succeeded revise=succeeded publish=succeeded merge-gate=succeeded merge=succeeded" {
+	if got := stepStates(runs[0]); got != "checkout=succeeded implement=succeeded publish=succeeded merge-gate=succeeded merge=succeeded" {
 		t.Fatalf("steps = %s", got)
 	}
 	if view := s.job(t, ticket.ID); view.PRNumber != 0 {

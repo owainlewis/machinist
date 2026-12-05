@@ -138,6 +138,14 @@ type Preset struct {
 	// request merges.
 	OnMerge []TriggerSpec
 	Steps   []runner.Step
+
+	// inheritedNonEmpty records optional inputs on this preset that are
+	// inherited (directly or across a chained trigger/on_merge graph) to
+	// satisfy a downstream preset's required input, mapped to the downstream
+	// preset name that requires it. Such inputs may be omitted (using their
+	// non-empty default) but cannot be given an empty string value.
+	inheritedNonEmpty map[string]string
+	nonEmptyComputed  bool
 }
 
 // RequiredInputs returns the sorted names of inputs that have no default.
@@ -152,9 +160,16 @@ func (p Preset) RequiredInputs() []string {
 	return required
 }
 
+type emptyInheritedVar struct {
+	name   string
+	target string
+}
+
 // ResolveVars validates provided preset input vars (excluding built-in repo)
 // against p.Inputs, checks value limits, rejects unknown or missing required
-// inputs, and applies defaults. It returns nil when the preset declares no inputs.
+// inputs (as well as empty values for optional inputs inherited to satisfy a
+// downstream trigger or on_merge required input), and applies defaults. It
+// returns nil when the preset declares no inputs.
 func (p Preset) ResolveVars(provided map[string]string) (map[string]string, error) {
 	var unknown []string
 	for name := range provided {
@@ -175,6 +190,7 @@ func (p Preset) ResolveVars(provided map[string]string) (map[string]string, erro
 		return nil, nil
 	}
 	var missing []string
+	var emptyInherited []emptyInheritedVar
 	resolved := make(map[string]string, len(p.Inputs))
 	for _, name := range slices.Sorted(maps.Keys(p.Inputs)) {
 		spec := p.Inputs[name]
@@ -184,6 +200,12 @@ func (p Preset) ResolveVars(provided map[string]string) (map[string]string, erro
 				missing = append(missing, name)
 				continue
 			}
+			if value == "" {
+				if target, nonEmpty := p.inheritedNonEmpty[name]; nonEmpty {
+					emptyInherited = append(emptyInherited, emptyInheritedVar{name: name, target: target})
+					continue
+				}
+			}
 			resolved[name] = value
 			continue
 		}
@@ -191,10 +213,35 @@ func (p Preset) ResolveVars(provided map[string]string) (map[string]string, erro
 			missing = append(missing, name)
 			continue
 		}
-		resolved[name] = *spec.Default
+		def := *spec.Default
+		if def == "" {
+			if target, nonEmpty := p.inheritedNonEmpty[name]; nonEmpty {
+				emptyInherited = append(emptyInherited, emptyInheritedVar{name: name, target: target})
+				continue
+			}
+		}
+		resolved[name] = def
 	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("missing required vars: %s", strings.Join(missing, ", "))
+	}
+	if len(emptyInherited) > 0 {
+		if len(emptyInherited) == 1 {
+			e := emptyInherited[0]
+			if e.target != "" {
+				return nil, fmt.Errorf("var %q must not be empty (required by downstream pipeline %q)", e.name, e.target)
+			}
+			return nil, fmt.Errorf("var %q must not be empty", e.name)
+		}
+		parts := make([]string, len(emptyInherited))
+		for i, e := range emptyInherited {
+			if e.target != "" {
+				parts[i] = fmt.Sprintf("%q (required by downstream pipeline %q)", e.name, e.target)
+			} else {
+				parts[i] = fmt.Sprintf("%q", e.name)
+			}
+		}
+		return nil, fmt.Errorf("vars must not be empty: %s", strings.Join(parts, ", "))
 	}
 	return resolved, nil
 }
@@ -242,6 +289,9 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 	// preset model onto a step whose model was cleared by a harness switch.
 	overridden.Harness, overridden.Model = "", ""
 	overridden.OnMerge = cloneTriggerSpecs(p.OnMerge)
+	if len(p.inheritedNonEmpty) > 0 {
+		overridden.inheritedNonEmpty = maps.Clone(p.inheritedNonEmpty)
+	}
 	overridden.Steps = make([]runner.Step, len(p.Steps))
 	for index, step := range p.Steps {
 		effective := p.EffectiveStep(step)
@@ -254,15 +304,16 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 }
 
 type Automation struct {
-	Name    string
-	Repo    string
-	Preset  string
-	Harness string
-	Model   string
-	RunsOn  []string
-	Vars    map[string]string
-	Prompt  string
-	Cron    *triggers.Cron
+	Name       string
+	Repo       string
+	BaseBranch string
+	Preset     string
+	Harness    string
+	Model      string
+	RunsOn     []string
+	Vars       map[string]string
+	Prompt     string
+	Cron       *triggers.Cron
 }
 
 type Factory struct {
@@ -294,26 +345,36 @@ func Load(directory string) (*Factory, error) {
 	}); err != nil {
 		return nil, fmt.Errorf("agent: %w", err)
 	}
-	if old, _ := filepath.Glob(filepath.Join(directory, "presets", "*.toml")); len(old) > 0 {
-		return nil, fmt.Errorf("preset: %s is TOML, and Machinist now reads YAML. Rewrite it as %s", old[0], strings.TrimSuffix(old[0], ".toml")+".yaml")
+	for _, subdir := range []string{"pipelines", "presets"} {
+		if old, _ := filepath.Glob(filepath.Join(directory, subdir, "*.toml")); len(old) > 0 {
+			return nil, fmt.Errorf("pipeline: %s is TOML, and Machinist now reads YAML. Rewrite it as %s", old[0], strings.TrimSuffix(old[0], ".toml")+".yaml")
+		}
 	}
 	rawPresets := map[string]rawPreset{}
-	if err := eachFile(filepath.Join(directory, "presets"), "*.yaml", func(name, body string) error {
-		preset, err := parsePreset(name, body, factory.Agents)
-		if err != nil {
-			return err
+	pipelineSources := map[string]string{}
+	for _, subdir := range []string{"pipelines", "presets"} {
+		if err := eachFile(filepath.Join(directory, subdir), "*.yaml", func(name, body string) error {
+			relPath := subdir + "/" + name + ".yaml"
+			if prev, exists := pipelineSources[name]; exists {
+				return fmt.Errorf("duplicate pipeline %q defined in both %s and %s", name, prev, relPath)
+			}
+			preset, err := parsePreset(name, body, factory.Agents)
+			if err != nil {
+				return err
+			}
+			rawPresets[name] = preset
+			pipelineSources[name] = relPath
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("pipeline: %w", err)
 		}
-		rawPresets[name] = preset
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("preset: %w", err)
 	}
 	if len(rawPresets) == 0 {
-		return nil, fmt.Errorf("factory %s has no presets", directory)
+		return nil, fmt.Errorf("factory %s has no pipelines", directory)
 	}
 	presets, err := resolvePresets(rawPresets)
 	if err != nil {
-		return nil, fmt.Errorf("preset: %w", err)
+		return nil, fmt.Errorf("pipeline: %w", err)
 	}
 	factory.Presets = presets
 	files, err := loadFiles(directory)
@@ -367,10 +428,97 @@ func loadFiles(directory string) (map[string]string, error) {
 	return files, nil
 }
 
-// Preset finds a preset by name.
+// Preset finds a pipeline by name.
 func (f *Factory) Preset(name string) (Preset, bool) {
+	if f == nil {
+		return Preset{}, false
+	}
 	preset, ok := f.Presets[name]
-	return preset, ok
+	if !ok {
+		return Preset{}, false
+	}
+	if !preset.nonEmptyComputed && len(preset.Inputs) > 0 && hasTriggers(preset) {
+		preset.inheritedNonEmpty = f.computeInheritedNonEmpty(name)
+		preset.nonEmptyComputed = true
+	}
+	return preset, true
+}
+
+// Pipeline finds a pipeline by name.
+func (f *Factory) Pipeline(name string) (Preset, bool) {
+	return f.Preset(name)
+}
+
+func hasTriggers(p Preset) bool {
+	if len(p.OnMerge) > 0 {
+		return true
+	}
+	for _, step := range p.Steps {
+		if step.Trigger != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// computeInheritedNonEmpty computes inheritedNonEmpty for a preset on a Factory
+// constructed directly in Go rather than via Load. It reads f.Presets without
+// mutating it so concurrent Preset calls remain race-free.
+func (f *Factory) computeInheritedNonEmpty(name string) map[string]string {
+	memo := make(map[string]map[string]string)
+	visiting := make(map[string]bool)
+	var nonEmptyFor func(presetName string) map[string]string
+	nonEmptyFor = func(presetName string) map[string]string {
+		if cached, ok := memo[presetName]; ok {
+			return cached
+		}
+		if visiting[presetName] {
+			return nil
+		}
+		preset, ok := f.Presets[presetName]
+		if !ok {
+			return nil
+		}
+		visiting[presetName] = true
+		required := make(map[string]string)
+		targetLabel := preset.Name
+		if targetLabel == "" {
+			targetLabel = presetName
+		}
+		for _, req := range preset.RequiredInputs() {
+			required[req] = targetLabel
+		}
+		for _, edge := range presetTriggerEdges(preset) {
+			targetNonEmpty := nonEmptyFor(edge.target)
+			for _, req := range slices.Sorted(maps.Keys(targetNonEmpty)) {
+				if _, provided := edge.vars[req]; provided {
+					continue
+				}
+				if _, inherited := preset.Inputs[req]; !inherited {
+					continue
+				}
+				if _, exists := required[req]; !exists {
+					required[req] = targetNonEmpty[req]
+				}
+			}
+		}
+		visiting[presetName] = false
+		memo[presetName] = required
+		return required
+	}
+
+	preset := f.Presets[name]
+	required := nonEmptyFor(name)
+	var inherited map[string]string
+	for _, req := range slices.Sorted(maps.Keys(required)) {
+		if in, ok := preset.Inputs[req]; ok && !in.Required() {
+			if inherited == nil {
+				inherited = make(map[string]string)
+			}
+			inherited[req] = required[req]
+		}
+	}
+	return inherited
 }
 
 func parseDuration(field, value string) (time.Duration, error) {
@@ -504,6 +652,7 @@ type rawTriggerYAML struct {
 }
 
 func unmarshalTriggerMapping(value *yaml.Node, fieldName string) (preset string, hasPreset bool, vars map[string]string, hasVars bool, err error) {
+	var hasPipelineKey, hasPresetKey bool
 	for i := 0; i < len(value.Content); i += 2 {
 		keyNode := value.Content[i]
 		valNode := value.Content[i+1]
@@ -511,14 +660,31 @@ func unmarshalTriggerMapping(value *yaml.Node, fieldName string) (preset string,
 			return "", false, nil, false, fmt.Errorf("line %d: %s key must be a string", keyNode.Line, fieldName)
 		}
 		switch keyNode.Value {
-		case "preset":
-			if hasPreset {
+		case "pipeline":
+			if hasPipelineKey {
 				return "", false, nil, false, fmt.Errorf("line %d: duplicate %s key %q", keyNode.Line, fieldName, keyNode.Value)
+			}
+			if hasPresetKey {
+				return "", false, nil, false, fmt.Errorf("line %d: %s cannot set both pipeline and preset", keyNode.Line, fieldName)
+			}
+			if valNode.Kind != yaml.ScalarNode || valNode.Tag != "!!str" {
+				return "", false, nil, false, fmt.Errorf("line %d: %s pipeline must be a string", valNode.Line, fieldName)
+			}
+			preset = valNode.Value
+			hasPipelineKey = true
+			hasPreset = true
+		case "preset":
+			if hasPresetKey {
+				return "", false, nil, false, fmt.Errorf("line %d: duplicate %s key %q", keyNode.Line, fieldName, keyNode.Value)
+			}
+			if hasPipelineKey {
+				return "", false, nil, false, fmt.Errorf("line %d: %s cannot set both pipeline and preset", keyNode.Line, fieldName)
 			}
 			if valNode.Kind != yaml.ScalarNode || valNode.Tag != "!!str" {
 				return "", false, nil, false, fmt.Errorf("line %d: %s preset must be a string", valNode.Line, fieldName)
 			}
 			preset = valNode.Value
+			hasPresetKey = true
 			hasPreset = true
 		case "vars":
 			if hasVars {
@@ -561,7 +727,7 @@ func (t *rawTriggerYAML) UnmarshalYAML(value *yaml.Node) error {
 	switch value.Kind {
 	case yaml.ScalarNode:
 		if value.Tag != "!!str" {
-			return fmt.Errorf("line %d: trigger must be a preset name or mapping", value.Line)
+			return fmt.Errorf("line %d: trigger must be a pipeline name or mapping", value.Line)
 		}
 		t.preset = value.Value
 		t.hasPreset = true
@@ -577,7 +743,7 @@ func (t *rawTriggerYAML) UnmarshalYAML(value *yaml.Node) error {
 		t.hasVars = hasVars
 		return nil
 	default:
-		return fmt.Errorf("line %d: trigger must be a preset name or mapping", value.Line)
+		return fmt.Errorf("line %d: trigger must be a pipeline name or mapping", value.Line)
 	}
 }
 
@@ -595,7 +761,7 @@ func parseOnMerge(value *yaml.Node) ([]TriggerSpec, bool, error) {
 		}
 		preset = strings.TrimSpace(preset)
 		if preset == "" {
-			return TriggerSpec{}, fmt.Errorf("line %d: on_merge preset is required", node.Line)
+			return TriggerSpec{}, fmt.Errorf("line %d: on_merge pipeline is required", node.Line)
 		}
 		var copiedVars map[string]string
 		if len(vars) > 0 {
@@ -747,7 +913,7 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		hasOnMerge:  hasOnMerge,
 	}
 	if preset.extends == "" && len(settings.Steps) == 0 {
-		return rawPreset{}, errors.New("a preset needs at least one step")
+		return rawPreset{}, errors.New("a pipeline needs at least one step")
 	}
 	names := map[string]bool{}
 	for index, step := range settings.Steps {
@@ -765,7 +931,7 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 			return rawPreset{}, fmt.Errorf("step %s: give it before or after, not both", step.Name)
 		}
 		if (step.Before != "" || step.After != "") && preset.extends == "" {
-			return rawPreset{}, fmt.Errorf("step %s: before and after are only allowed in presets using extends", step.Name)
+			return rawPreset{}, fmt.Errorf("step %s: before and after are only allowed in pipelines using extends", step.Name)
 		}
 		run := step.Run
 		hasCommand := false
@@ -854,7 +1020,7 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		})
 	}
 	if preset.extends == "" && preset.description == "" {
-		return rawPreset{}, errors.New("add a description: one sentence on what a job on this preset does")
+		return rawPreset{}, errors.New("add a description: one sentence on what a job on this pipeline does")
 	}
 	return preset, nil
 }
@@ -878,7 +1044,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			return current, nil
 		}
 		if _, ok := raw[current.extends]; !ok {
-			return rawPreset{}, fmt.Errorf("%s: extends unknown preset %q", name, current.extends)
+			return rawPreset{}, fmt.Errorf("%s: extends unknown pipeline %q", name, current.extends)
 		}
 		base, err := resolve(current.extends, append(chain, name))
 		if err != nil {
@@ -1061,7 +1227,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				continue
 			}
 			if !override.hasCommand && override.gate == nil && override.trigger == nil {
-				return rawPreset{}, fmt.Errorf("%s: step %s: not in base preset %q; give it agent, run, gate, or trigger to add a new step", name, override.name, current.extends)
+				return rawPreset{}, fmt.Errorf("%s: step %s: not in base pipeline %q; give it agent, run, gate, or trigger to add a new step", name, override.name, current.extends)
 			}
 			inserted := override
 			if inserted.gate != nil {
@@ -1073,13 +1239,13 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			switch {
 			case override.before != "":
 				if !baseStepNames[override.before] {
-					return rawPreset{}, fmt.Errorf("%s: step %s: before references unknown step %q in base preset %q", name, override.name, override.before, current.extends)
+					return rawPreset{}, fmt.Errorf("%s: step %s: before references unknown step %q in base pipeline %q", name, override.name, override.before, current.extends)
 				}
 				insertAt := findStep(override.before)
 				merged.steps = slices.Insert(merged.steps, insertAt, inserted)
 			case override.after != "":
 				if !baseStepNames[override.after] {
-					return rawPreset{}, fmt.Errorf("%s: step %s: after references unknown step %q in base preset %q", name, override.name, override.after, current.extends)
+					return rawPreset{}, fmt.Errorf("%s: step %s: after references unknown step %q in base pipeline %q", name, override.name, override.after, current.extends)
 				}
 				insertAt := findStep(override.after) + 1 + afterOffsets[override.after]
 				merged.steps = slices.Insert(merged.steps, insertAt, inserted)
@@ -1148,7 +1314,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			if step.trigger != nil {
 				targetPreset := strings.TrimSpace(step.trigger.preset)
 				if targetPreset == "" {
-					return nil, fmt.Errorf("%s: step %s: trigger preset is required", name, step.name)
+					return nil, fmt.Errorf("%s: step %s: trigger pipeline is required", name, step.name)
 				}
 				var triggerVars map[string]string
 				if len(step.trigger.vars) > 0 {
@@ -1192,59 +1358,82 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 	return presets, nil
 }
 
+type triggerEdge struct {
+	label     string
+	varSource string
+	target    string
+	vars      map[string]string
+}
+
+func presetTriggerEdges(p Preset) []triggerEdge {
+	var edges []triggerEdge
+	for _, step := range p.Steps {
+		if step.Trigger == nil {
+			continue
+		}
+		edges = append(edges, triggerEdge{
+			label:     "step " + step.Name + ": trigger",
+			varSource: "trigger",
+			target:    step.Trigger.Preset,
+			vars:      step.Trigger.Vars,
+		})
+	}
+	for idx, spec := range p.OnMerge {
+		label := "on_merge"
+		if len(p.OnMerge) > 1 {
+			label = fmt.Sprintf("on_merge[%d]", idx)
+		}
+		edges = append(edges, triggerEdge{
+			label:     label,
+			varSource: "on_merge",
+			target:    spec.Preset,
+			vars:      spec.Vars,
+		})
+	}
+	return edges
+}
+
 // validateTriggers checks every trigger step and on_merge entry after extends
 // resolution: target presets exist, trigger vars match declared child inputs
 // (without repo) and satisfy value limits, every required child input is
-// provided via trigger vars or a same-named input on the parent preset, and the
-// combined trigger + on_merge graph is acyclic.
+// provided via non-empty trigger vars or a same-named non-empty input on the
+// parent preset (including across chained trigger/on_merge graphs), and the
+// combined trigger + on_merge graph is acyclic. It also records inherited
+// non-empty input constraints on each preset so ResolveVars rejects empty
+// overrides up front.
 func validateTriggers(presets map[string]Preset, names []string) error {
-	validateTarget := func(parent Preset, label, varSource, targetName string, vars map[string]string) error {
-		target, ok := presets[targetName]
-		if !ok {
-			return fmt.Errorf("%s: %s references unknown preset %q", parent.Name, label, targetName)
-		}
-		for _, varName := range slices.Sorted(maps.Keys(vars)) {
-			if varName == ReservedInputRepo {
-				return fmt.Errorf("%s: %s var %q is reserved", parent.Name, label, varName)
-			}
-			if _, declared := target.Inputs[varName]; !declared {
-				return fmt.Errorf("%s: %s var %q is not an input of preset %q", parent.Name, label, varName, target.Name)
-			}
-			if err := ValidateInputValue(varName, vars[varName]); err != nil {
-				return fmt.Errorf("%s: %s %w", parent.Name, label, err)
-			}
-		}
-		for _, req := range target.RequiredInputs() {
-			if val, provided := vars[req]; provided {
-				if val == "" {
-					return fmt.Errorf("%s: %s preset %q requires non-empty input %q", parent.Name, label, target.Name, req)
-				}
-				continue
-			}
-			if _, inherited := parent.Inputs[req]; !inherited {
-				return fmt.Errorf("%s: %s preset %q requires input %q, which is not provided in %s.vars or declared on preset %q", parent.Name, label, target.Name, req, varSource, parent.Name)
-			}
-		}
-		return nil
-	}
-
 	for _, name := range names {
 		preset := presets[name]
-		for _, step := range preset.Steps {
-			if step.Trigger == nil {
-				continue
+		for _, edge := range presetTriggerEdges(preset) {
+			target, ok := presets[edge.target]
+			if !ok {
+				return fmt.Errorf("%s: %s references unknown pipeline %q", preset.Name, edge.label, edge.target)
 			}
-			if err := validateTarget(preset, "step "+step.Name+": trigger", "trigger", step.Trigger.Preset, step.Trigger.Vars); err != nil {
-				return err
+			for _, varName := range slices.Sorted(maps.Keys(edge.vars)) {
+				if varName == ReservedInputRepo {
+					return fmt.Errorf("%s: %s var %q is reserved", preset.Name, edge.label, varName)
+				}
+				if _, declared := target.Inputs[varName]; !declared {
+					return fmt.Errorf("%s: %s var %q is not an input of pipeline %q", preset.Name, edge.label, varName, target.Name)
+				}
+				if err := ValidateInputValue(varName, edge.vars[varName]); err != nil {
+					return fmt.Errorf("%s: %s %w", preset.Name, edge.label, err)
+				}
 			}
-		}
-		for idx, spec := range preset.OnMerge {
-			label := "on_merge"
-			if len(preset.OnMerge) > 1 {
-				label = fmt.Sprintf("on_merge[%d]", idx)
-			}
-			if err := validateTarget(preset, label, "on_merge", spec.Preset, spec.Vars); err != nil {
-				return err
+			for _, req := range target.RequiredInputs() {
+				if val, provided := edge.vars[req]; provided {
+					if val == "" {
+						return fmt.Errorf("%s: %s pipeline %q requires non-empty input %q", preset.Name, edge.label, target.Name, req)
+					}
+					continue
+				}
+				parentIn, inherited := preset.Inputs[req]
+				if !inherited {
+					return fmt.Errorf("%s: %s pipeline %q requires input %q, which is not provided in %s.vars or declared on pipeline %q", preset.Name, edge.label, target.Name, req, edge.varSource, preset.Name)
+				}
+				if parentIn.Default != nil && *parentIn.Default == "" {
+					return fmt.Errorf("%s: %s pipeline %q requires non-empty input %q, but pipeline %q declares input %q with an empty default", preset.Name, edge.label, target.Name, req, preset.Name, req)
+				}
 			}
 		}
 	}
@@ -1255,37 +1444,25 @@ func validateTriggers(presets map[string]Preset, names []string) error {
 		visited   = 2
 	)
 	state := make(map[string]int, len(presets))
+	postOrder := make([]string, 0, len(names))
 	var visit func(name string, path []string) error
 	visit = func(name string, path []string) error {
 		state[name] = visiting
 		nextPath := append(path, name)
-		checkTarget := func(target string) error {
-			switch state[target] {
+		for _, edge := range presetTriggerEdges(presets[name]) {
+			switch state[edge.target] {
 			case visiting:
-				idx := slices.Index(nextPath, target)
-				cycle := strings.Join(append(append([]string(nil), nextPath[idx:]...), target), " -> ")
+				idx := slices.Index(nextPath, edge.target)
+				cycle := strings.Join(append(append([]string(nil), nextPath[idx:]...), edge.target), " -> ")
 				return fmt.Errorf("trigger cycle: %s", cycle)
 			case unvisited:
-				if err := visit(target, nextPath); err != nil {
+				if err := visit(edge.target, nextPath); err != nil {
 					return err
 				}
 			}
-			return nil
-		}
-		for _, step := range presets[name].Steps {
-			if step.Trigger == nil {
-				continue
-			}
-			if err := checkTarget(step.Trigger.Preset); err != nil {
-				return err
-			}
-		}
-		for _, spec := range presets[name].OnMerge {
-			if err := checkTarget(spec.Preset); err != nil {
-				return err
-			}
 		}
 		state[name] = visited
+		postOrder = append(postOrder, name)
 		return nil
 	}
 	for _, name := range names {
@@ -1295,22 +1472,79 @@ func validateTriggers(presets map[string]Preset, names []string) error {
 			}
 		}
 	}
+
+	// Propagate non-empty input constraints bottom-up along the acyclic trigger
+	// graph so chained inheritance (A -> B -> C) rejects empty defaults or empty
+	// vars overrides and marks optional parent inputs that cannot accept "".
+	nonEmpty := make(map[string]map[string]string, len(presets))
+	for _, name := range postOrder {
+		preset := presets[name]
+		required := make(map[string]string)
+		for _, req := range preset.RequiredInputs() {
+			required[req] = preset.Name
+		}
+		var inheritedNonEmpty map[string]string
+		for _, edge := range presetTriggerEdges(preset) {
+			target := presets[edge.target]
+			targetNonEmpty := nonEmpty[edge.target]
+			for _, req := range slices.Sorted(maps.Keys(targetNonEmpty)) {
+				downstream := targetNonEmpty[req]
+				if val, provided := edge.vars[req]; provided {
+					if val == "" {
+						if downstream == target.Name {
+							return fmt.Errorf("%s: %s pipeline %q requires non-empty input %q", preset.Name, edge.label, target.Name, req)
+						}
+						return fmt.Errorf("%s: %s pipeline %q requires non-empty input %q (inherited by downstream pipeline %q)", preset.Name, edge.label, target.Name, req, downstream)
+					}
+					continue
+				}
+				parentIn, inherited := preset.Inputs[req]
+				if !inherited {
+					continue
+				}
+				if parentIn.Default != nil && *parentIn.Default == "" {
+					if downstream == target.Name {
+						return fmt.Errorf("%s: %s pipeline %q requires non-empty input %q, but pipeline %q declares input %q with an empty default", preset.Name, edge.label, target.Name, req, preset.Name, req)
+					}
+					return fmt.Errorf("%s: %s pipeline %q requires non-empty input %q (inherited by downstream pipeline %q), but pipeline %q declares input %q with an empty default", preset.Name, edge.label, target.Name, req, downstream, preset.Name, req)
+				}
+				if _, exists := required[req]; !exists {
+					required[req] = downstream
+				}
+				if !parentIn.Required() {
+					if inheritedNonEmpty == nil {
+						inheritedNonEmpty = make(map[string]string)
+					}
+					if _, exists := inheritedNonEmpty[req]; !exists {
+						inheritedNonEmpty[req] = downstream
+					}
+				}
+			}
+		}
+		nonEmpty[name] = required
+		preset.inheritedNonEmpty = inheritedNonEmpty
+		preset.nonEmptyComputed = true
+		presets[name] = preset
+	}
 	return nil
 }
 
 // Validate checks what depends on the control plane's own configuration.
-func (f *Factory) Validate(defaultPreset string, repositories []string) error {
-	def, ok := f.Presets[defaultPreset]
+func (f *Factory) Validate(defaultPipeline string, repositories []string) error {
+	def, ok := f.Preset(defaultPipeline)
 	if !ok {
-		return fmt.Errorf("default_preset %q is not in the factory", defaultPreset)
+		return fmt.Errorf("default_pipeline %q is not in the factory", defaultPipeline)
 	}
 	if required := def.RequiredInputs(); len(required) > 0 {
-		return fmt.Errorf("default_preset %q declares required inputs (%s) and cannot be used as default_preset", defaultPreset, strings.Join(required, ", "))
+		return fmt.Errorf("default_pipeline %q declares required inputs (%s) and cannot be used as default_pipeline", defaultPipeline, strings.Join(required, ", "))
+	}
+	if _, err := def.ResolveVars(nil); err != nil {
+		return fmt.Errorf("default_pipeline %q: %w", defaultPipeline, err)
 	}
 	for _, automation := range f.Automations {
-		preset, ok := f.Presets[automation.Preset]
+		preset, ok := f.Preset(automation.Preset)
 		if !ok {
-			return fmt.Errorf("automation %s: preset %q is not in the factory", automation.Name, automation.Preset)
+			return fmt.Errorf("automation %s: pipeline %q is not in the factory", automation.Name, automation.Preset)
 		}
 		if !slices.Contains(repositories, automation.Repo) {
 			return fmt.Errorf("automation %s: repository %q is not in github.repositories", automation.Name, automation.Repo)
@@ -1371,20 +1605,34 @@ func parseAutomation(name, body string) (Automation, error) {
 		return Automation{}, errors.New("front matter is not closed with ---")
 	}
 	var settings struct {
-		Schedule string            `yaml:"schedule"`
-		Timezone string            `yaml:"timezone"`
-		Repo     string            `yaml:"repo"`
-		Preset   string            `yaml:"preset"`
-		Harness  string            `yaml:"harness"`
-		Model    string            `yaml:"model"`
-		RunsOn   []string          `yaml:"runs_on"`
-		Vars     map[string]string `yaml:"vars"`
+		Schedule   string            `yaml:"schedule"`
+		Timezone   string            `yaml:"timezone"`
+		Repo       string            `yaml:"repo"`
+		BaseBranch string            `yaml:"base_branch"`
+		Pipeline   *string           `yaml:"pipeline"`
+		Preset     *string           `yaml:"preset"`
+		Harness    string            `yaml:"harness"`
+		Model      string            `yaml:"model"`
+		RunsOn     []string          `yaml:"runs_on"`
+		Vars       map[string]string `yaml:"vars"`
 	}
 	if err := config.DecodeStrict(name, []byte(front), &settings); err != nil {
 		return Automation{}, err
 	}
-	if settings.Repo == "" || settings.Preset == "" {
-		return Automation{}, errors.New("repo and preset are required")
+	if settings.Pipeline != nil && settings.Preset != nil {
+		return Automation{}, errors.New("cannot set both pipeline and preset")
+	}
+	var pipeline string
+	if settings.Pipeline != nil {
+		pipeline = strings.TrimSpace(*settings.Pipeline)
+	} else if settings.Preset != nil {
+		pipeline = strings.TrimSpace(*settings.Preset)
+	}
+	if settings.Repo == "" || pipeline == "" {
+		return Automation{}, errors.New("repo and pipeline are required")
+	}
+	if err := protocol.ValidateBaseBranch(settings.BaseBranch); err != nil {
+		return Automation{}, err
 	}
 	if err := ValidateHarnessOverride(strings.TrimSpace(settings.Harness)); err != nil {
 		return Automation{}, err
@@ -1413,14 +1661,15 @@ func parseAutomation(name, body string) (Automation, error) {
 		vars = maps.Clone(settings.Vars)
 	}
 	return Automation{
-		Name:    name,
-		Repo:    settings.Repo,
-		Preset:  settings.Preset,
-		Harness: strings.TrimSpace(settings.Harness),
-		Model:   strings.TrimSpace(settings.Model),
-		RunsOn:  runsOn,
-		Vars:    vars,
-		Prompt:  strings.TrimSpace(prompt),
-		Cron:    cron,
+		Name:       name,
+		Repo:       settings.Repo,
+		BaseBranch: settings.BaseBranch,
+		Preset:     pipeline,
+		Harness:    strings.TrimSpace(settings.Harness),
+		Model:      strings.TrimSpace(settings.Model),
+		RunsOn:     runsOn,
+		Vars:       vars,
+		Prompt:     strings.TrimSpace(prompt),
+		Cron:       cron,
 	}, nil
 }

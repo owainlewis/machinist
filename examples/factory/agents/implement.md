@@ -15,6 +15,8 @@ The prompt is the job's log: the request first, then any replies. When there
 are replies, the newest is what to do now, on top of the work already on this
 branch.
 
+- Before editing, inspect the relevant code and outline a concise plan: the
+  files to change, the approach, and how you will test it.
 - For a bug, first write a test that fails because of the bug, then fix it and
   watch the test pass.
 - Every change in behaviour gets a test. Changes that need none: docs, comments,
@@ -25,6 +27,9 @@ branch.
   checker. Fix what they find.
 - Never say a check passed unless you ran it and saw it pass. If you could not
   run one, say so in assumptions.md.
+- Before finishing, review your own diff (`git diff "${MACHINIST_BASE_REF:-origin/HEAD}...HEAD"`) for
+  bugs, edge cases, unintended edits, and missing tests, and fix anything you
+  find.
 - Commit as you go, with clear messages.
 
 Never push, open a pull request or merge. The next step does that.

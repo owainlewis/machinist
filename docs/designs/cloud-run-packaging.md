@@ -1,11 +1,11 @@
 # Spec 3: Cloud Run Packaging, Runtime Hardening & Production Guide
 
 *   **Author:** Owain Lewis
-*   **Status:** Approved (Goldfish-reviewed)
+*   **Status:** Implemented
 *   **Date:** 2026-11-26
 *   **Issue:** ENG-215
 *   **Parent architecture:** [Production Cloud Run & PostgreSQL](production-cloud-run.md)
-*   **Prerequisites:** [Spec 1: Identity and Access Control](identity-and-access.md) *(completed)*, [Spec 2: PostgreSQL Storage Backend](postgresql-storage.md)
+*   **Prerequisites:** [Spec 1: Identity and Access Control](identity-and-access.md) *(completed)*, [Spec 2: PostgreSQL Storage Backend](postgresql-storage.md) *(completed)*
 
 --------------------------------------------------------------------------------
 

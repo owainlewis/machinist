@@ -176,7 +176,7 @@ steps:
 				files: baseFiles(map[string]string{
 					"presets/default.yaml": "description: Bad.\nsteps:\n  - name: a\n    trigger: does-not-exist\n",
 				}),
-				want: `trigger references unknown preset "does-not-exist"`,
+				want: `trigger references unknown pipeline "does-not-exist"`,
 			},
 			{
 				name: "missing required child input",
@@ -197,7 +197,7 @@ steps:
 				files: baseFiles(map[string]string{
 					"presets/default.yaml": "description: Bad.\nsteps:\n  - name: a\n    trigger:\n      preset: target\n      vars:\n        environment: prod\n        bogus: val\n",
 				}),
-				want: `trigger var "bogus" is not an input of preset "target"`,
+				want: `trigger var "bogus" is not an input of pipeline "target"`,
 			},
 			{
 				name: "reserved repo in trigger vars",
@@ -243,6 +243,53 @@ steps:
 					"presets/b.yaml":     "description: B.\nsteps:\n  - name: go-child\n    trigger: child\n",
 				},
 				want: "trigger cycle: b -> child -> b",
+			},
+			{
+				name: "empty parent default inherited by trigger step",
+				files: baseFiles(map[string]string{
+					"presets/default.yaml": "description: Bad.\ninputs:\n  environment:\n    default: \"\"\nsteps:\n  - name: kick\n    trigger: target\n",
+				}),
+				want: `requires non-empty input "environment"`,
+			},
+			{
+				name: "empty parent default inherited by trigger step via extends input override",
+				files: baseFiles(map[string]string{
+					"presets/base.yaml":  "description: Base.\ninputs:\n  environment:\n    default: staging\nsteps:\n  - name: kick\n    trigger: target\n",
+					"presets/child.yaml": "extends: base\ninputs:\n  environment:\n    default: \"\"\n",
+				}),
+				want: `requires non-empty input "environment"`,
+			},
+			{
+				name: "empty parent default inherited by trigger step added via extends",
+				files: baseFiles(map[string]string{
+					"presets/base.yaml":  "description: Base.\ninputs:\n  environment:\n    default: \"\"\nsteps:\n  - name: work\n    run: true\n",
+					"presets/child.yaml": "extends: base\nsteps:\n  - name: kick\n    trigger: target\n",
+				}),
+				want: `requires non-empty input "environment"`,
+			},
+			{
+				name: "empty parent default inherited after extends clears trigger vars",
+				files: baseFiles(map[string]string{
+					"presets/base.yaml":  "description: Base.\ninputs:\n  environment:\n    default: \"\"\nsteps:\n  - name: kick\n    trigger:\n      preset: target\n      vars:\n        environment: prod\n",
+					"presets/child.yaml": "extends: base\nsteps:\n  - name: kick\n    trigger:\n      vars: null\n",
+				}),
+				want: `requires non-empty input "environment"`,
+			},
+			{
+				name: "chained trigger graph with empty parent default",
+				files: baseFiles(map[string]string{
+					"presets/middle.yaml": "description: Middle.\ninputs:\n  environment:\n    default: staging\nsteps:\n  - name: to-target\n    trigger: target\n",
+					"presets/entry.yaml":  "description: Entry.\ninputs:\n  environment:\n    default: \"\"\nsteps:\n  - name: to-middle\n    trigger: middle\n",
+				}),
+				want: `requires non-empty input "environment"`,
+			},
+			{
+				name: "chained trigger graph with explicit empty vars override",
+				files: baseFiles(map[string]string{
+					"presets/middle.yaml": "description: Middle.\ninputs:\n  environment:\n    default: staging\nsteps:\n  - name: to-target\n    trigger: target\n",
+					"presets/entry.yaml":  "description: Entry.\nsteps:\n  - name: to-middle\n    trigger:\n      preset: middle\n      vars:\n        environment: \"\"\n",
+				}),
+				want: `requires non-empty input "environment"`,
 			},
 		}
 
@@ -410,7 +457,7 @@ steps:
 				files: baseFiles(map[string]string{
 					"presets/default.yaml": "description: Bad.\non_merge:\n  vars:\n    environment: prod\nsteps:\n  - name: a\n    run: true\n",
 				}),
-				want: "on_merge preset is required",
+				want: "on_merge pipeline is required",
 			},
 			{
 				name: "unknown key inside on_merge mapping",
@@ -424,7 +471,7 @@ steps:
 				files: baseFiles(map[string]string{
 					"presets/default.yaml": "description: Bad.\non_merge:\n  preset: does-not-exist\nsteps:\n  - name: a\n    run: true\n",
 				}),
-				want: `on_merge references unknown preset "does-not-exist"`,
+				want: `on_merge references unknown pipeline "does-not-exist"`,
 			},
 			{
 				name: "missing required input",
@@ -445,7 +492,7 @@ steps:
 				files: baseFiles(map[string]string{
 					"presets/default.yaml": "description: Bad.\non_merge:\n  preset: target\n  vars:\n    environment: prod\n    bogus: val\nsteps:\n  - name: a\n    run: true\n",
 				}),
-				want: `on_merge var "bogus" is not an input of preset "target"`,
+				want: `on_merge var "bogus" is not an input of pipeline "target"`,
 			},
 			{
 				name: "reserved repo in on_merge vars",
@@ -486,6 +533,44 @@ steps:
 				},
 				want: "trigger cycle: b -> child -> b",
 			},
+			{
+				name: "empty parent default inherited by single on_merge",
+				files: baseFiles(map[string]string{
+					"presets/default.yaml": "description: Bad.\ninputs:\n  environment:\n    default: \"\"\non_merge:\n  preset: target\nsteps:\n  - name: work\n    run: true\n",
+				}),
+				want: `requires non-empty input "environment"`,
+			},
+			{
+				name: "empty parent default inherited by list on_merge entry",
+				files: baseFiles(map[string]string{
+					"presets/default.yaml": "description: Bad.\ninputs:\n  environment:\n    default: \"\"\non_merge:\n  - preset: target\n    vars:\n      environment: staging\n  - preset: target\nsteps:\n  - name: work\n    run: true\n",
+				}),
+				want: `on_merge[1] pipeline "target" requires non-empty input "environment"`,
+			},
+			{
+				name: "empty parent default inherited by on_merge via extends",
+				files: baseFiles(map[string]string{
+					"presets/base.yaml":  "description: Base.\ninputs:\n  environment:\n    default: staging\non_merge:\n  preset: target\nsteps:\n  - name: work\n    run: true\n",
+					"presets/child.yaml": "extends: base\ninputs:\n  environment:\n    default: \"\"\n",
+				}),
+				want: `requires non-empty input "environment"`,
+			},
+			{
+				name: "chained trigger to on_merge graph with empty parent default",
+				files: baseFiles(map[string]string{
+					"presets/middle.yaml": "description: Middle.\ninputs:\n  environment:\n    default: staging\non_merge:\n  preset: target\nsteps:\n  - name: work\n    run: true\n",
+					"presets/entry.yaml":  "description: Entry.\ninputs:\n  environment:\n    default: \"\"\nsteps:\n  - name: kick\n    trigger: middle\n",
+				}),
+				want: `requires non-empty input "environment"`,
+			},
+			{
+				name: "chained on_merge to trigger graph with empty parent default",
+				files: baseFiles(map[string]string{
+					"presets/middle.yaml": "description: Middle.\ninputs:\n  environment:\n    default: staging\nsteps:\n  - name: kick\n    trigger: target\n",
+					"presets/entry.yaml":  "description: Entry.\ninputs:\n  environment:\n    default: \"\"\non_merge:\n  preset: middle\nsteps:\n  - name: work\n    run: true\n",
+				}),
+				want: `requires non-empty input "environment"`,
+			},
 		}
 
 		for _, tc := range cases {
@@ -497,4 +582,165 @@ steps:
 			})
 		}
 	})
+}
+
+func TestInheritedRequiredInputsResolveVarsAndValidCases(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"presets/deploy.yaml": `description: Deploy target.
+inputs:
+  environment:
+    description: Required target environment
+  notes:
+    description: Optional notes
+    default: ""
+steps:
+  - name: deploy
+    run: true
+`,
+		"presets/middle.yaml": `description: Middle preset inheriting environment to deploy.
+inputs:
+  environment:
+    default: staging
+  notes:
+    default: ""
+on_merge:
+  preset: deploy
+steps:
+  - name: work
+    run: true
+`,
+		"presets/default.yaml": `description: Default preset with trigger and optional non-empty default.
+inputs:
+  environment:
+    default: staging
+  notes:
+    default: ""
+steps:
+  - name: build
+    run: true
+  - name: kick
+    trigger: deploy
+`,
+		"presets/entry-chained.yaml": `description: Chained entry inheriting environment through middle to deploy.
+inputs:
+  environment:
+    default: dev
+steps:
+  - name: kick
+    trigger: middle
+`,
+		"presets/entry-uses-middle-default.yaml": `description: Entry without environment relies on middle non-empty default.
+steps:
+  - name: kick
+    trigger: middle
+`,
+		"presets/explicit-override.yaml": `description: Empty default is allowed when explicit trigger vars satisfy required input.
+inputs:
+  environment:
+    default: ""
+steps:
+  - name: kick
+    trigger:
+      preset: deploy
+      vars:
+        environment: production
+`,
+		"presets/child-extends.yaml": `extends: default
+`,
+		"presets/child-cleared.yaml": `extends: middle
+on_merge: []
+inputs:
+  environment:
+    default: ""
+`,
+	})
+
+	loaded, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	// default has no directly required inputs, so it remains a valid default_preset.
+	if err := loaded.Validate("default", []string{"owner/repo"}); err != nil {
+		t.Fatalf("Validate(default) unexpected error: %v", err)
+	}
+
+	// Default resolution (omitting environment) succeeds with the non-empty default.
+	for _, presetName := range []string{"default", "middle", "entry-chained", "child-extends"} {
+		preset, ok := loaded.Preset(presetName)
+		if !ok {
+			t.Fatalf("Preset(%q) not found", presetName)
+		}
+		if len(preset.RequiredInputs()) != 0 {
+			t.Fatalf("%s.RequiredInputs() = %v, want empty", presetName, preset.RequiredInputs())
+		}
+		resolved, err := preset.ResolveVars(nil)
+		if err != nil {
+			t.Fatalf("%s.ResolveVars(nil) unexpected err = %v", presetName, err)
+		}
+		if resolved["environment"] == "" {
+			t.Fatalf("%s.ResolveVars(nil) resolved empty environment", presetName)
+		}
+		// Non-empty explicit override succeeds.
+		resolved, err = preset.ResolveVars(map[string]string{"environment": "production"})
+		if err != nil || resolved["environment"] != "production" {
+			t.Fatalf("%s.ResolveVars(production) = %v, %v", presetName, resolved, err)
+		}
+		// Explicit empty string for inherited required input is rejected.
+		if _, err := preset.ResolveVars(map[string]string{"environment": ""}); err == nil || !strings.Contains(err.Error(), "must not be empty") {
+			t.Fatalf("%s.ResolveVars(environment=\"\") err = %v, want must not be empty", presetName, err)
+		}
+	}
+
+	// Optional input with default: "" that is NOT required downstream still accepts "".
+	def, _ := loaded.Preset("default")
+	resolved, err := def.ResolveVars(map[string]string{"notes": ""})
+	if err != nil || resolved["environment"] != "staging" || resolved["notes"] != "" {
+		t.Fatalf("default.ResolveVars(notes=\"\") = %v, %v", resolved, err)
+	}
+
+	// Explicit trigger vars override decouples parent input from downstream requirement.
+	explicit, _ := loaded.Preset("explicit-override")
+	if resolved, err := explicit.ResolveVars(map[string]string{"environment": ""}); err != nil || resolved["environment"] != "" {
+		t.Fatalf("explicit-override.ResolveVars(environment=\"\") = %v, %v", resolved, err)
+	}
+
+	// Clearing on_merge via extends removes the inherited non-empty requirement.
+	cleared, _ := loaded.Preset("child-cleared")
+	if resolved, err := cleared.ResolveVars(map[string]string{"environment": ""}); err != nil || resolved["environment"] != "" {
+		t.Fatalf("child-cleared.ResolveVars(environment=\"\") = %v, %v", resolved, err)
+	}
+
+	// File automation setting empty string for an inherited required input is rejected by Validate.
+	autoDir := writeFiles(t, map[string]string{
+		"presets/deploy.yaml":  "description: Deploy.\ninputs:\n  environment:\n    description: Env\n  region:\n    description: Region\nsteps:\n  - name: deploy\n    run: true\n",
+		"presets/default.yaml": "description: Default.\ninputs:\n  environment:\n    default: staging\n  region:\n    default: us-east-1\nsteps:\n  - name: kick\n    trigger: deploy\n",
+		"automations/bad.md":   "---\nrepo: owner/repo\npreset: default\nvars:\n  environment: \"\"\n  region: \"\"\n---\nRun deploy.\n",
+	})
+	autoLoaded, err := Load(autoDir)
+	if err != nil {
+		t.Fatalf("Load(autoDir) unexpected error: %v", err)
+	}
+	if err := autoLoaded.Validate("default", []string{"owner/repo"}); err == nil || !strings.Contains(err.Error(), "vars must not be empty") || !strings.Contains(err.Error(), "environment") || !strings.Contains(err.Error(), "region") {
+		t.Fatalf("Validate(autoDir) err = %v, want vars must not be empty for environment and region", err)
+	}
+
+	// Child preset overriding an empty base default to non-empty while adding a trigger is valid,
+	// and the base preset without triggers continues to allow empty values.
+	overrideDir := writeFiles(t, map[string]string{
+		"presets/deploy.yaml": "description: Deploy.\ninputs:\n  environment:\n    description: Env\nsteps:\n  - name: deploy\n    run: true\n",
+		"presets/base.yaml":   "description: Base.\ninputs:\n  environment:\n    default: \"\"\nsteps:\n  - name: work\n    run: true\n",
+		"presets/child.yaml":  "extends: base\ninputs:\n  environment:\n    default: staging\nsteps:\n  - name: kick\n    trigger: deploy\n",
+	})
+	overrideLoaded, err := Load(overrideDir)
+	if err != nil {
+		t.Fatalf("Load(overrideDir) unexpected error: %v", err)
+	}
+	basePreset, _ := overrideLoaded.Preset("base")
+	if resolved, err := basePreset.ResolveVars(map[string]string{"environment": ""}); err != nil || resolved["environment"] != "" {
+		t.Fatalf("base.ResolveVars(environment=\"\") = %v, %v", resolved, err)
+	}
+	childPreset, _ := overrideLoaded.Preset("child")
+	if _, err := childPreset.ResolveVars(map[string]string{"environment": ""}); err == nil || !strings.Contains(err.Error(), "must not be empty") {
+		t.Fatalf("child.ResolveVars(environment=\"\") err = %v, want must not be empty", err)
+	}
 }

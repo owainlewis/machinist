@@ -10,8 +10,8 @@ Start with the [quick start](../README.md#quick-start).
 | [MCP](mcp.md) | Let a bot run and watch jobs over Model Context Protocol |
 | [GitHub Issues](github-issues.md) | Start a job by labeling a GitHub issue |
 | [Linear](linear.md) | Start a job by assigning a Linear issue to Machinist |
-| [Factory files](factory.md) | Write presets, configure gates, triggers, merge gate and PR Steward, and add automations |
-| [Preset recipes](presets.md) | Copy-paste presets for cross-model review, approval gates, deploys, inputs and observe mode |
+| [Factory files](factory.md) | Write pipelines, configure gates, triggers, merge gate and PR Steward, and add automations |
+| [Pipeline recipes](pipelines.md) | Copy-paste pipelines for cross-model review, approval gates, deploys, inputs and observe mode |
 | [Merge policies](merge-policies.md) | Configure risk-based auto-merge and starter policies |
 
 ## Run it
@@ -34,13 +34,13 @@ Start with the [quick start](../README.md#quick-start).
 | --- | --- |
 | [Development](development.md) | Build, test and contribute |
 | [Vision](../VISION.md) | See what Machinist is for, where it is, and what comes next |
-| [Design](designs/generic-runner.md) | Read the design: one API, presets of steps, runners |
+| [Design](designs/generic-runner.md) | Read the design: one API, pipelines of steps, runners |
 | [Identity & access control](designs/identity-and-access.md) | Read Spec 1 (v1): GitHub OAuth, DB invites, 3-role RBAC, and public hardening |
 | [PostgreSQL storage](designs/postgresql-storage.md) | Read Spec 2: PostgreSQL backend, lock-free claiming, migrations, and leader leases |
 | [Cloud Run packaging](designs/cloud-run-packaging.md) | Read Spec 3: Cloud Run runtime, baked-config container image, and Secret Manager deploy |
 | [Production Cloud Run & auth](designs/production-cloud-run.md) | Read the parent architecture for Cloud Run, PostgreSQL, baked config, and public auth |
 | [Job sources](designs/issue-sources.md) | See where jobs come from and how a new tracker plugs in |
-| [Gates, inputs & triggers](designs/gates-and-triggers.md) | Read the engineering spec for human approval gates, preset inputs, and linked job triggers |
+| [Gates, inputs & triggers](designs/gates-and-triggers.md) | Read the engineering spec for human approval gates, pipeline inputs, and linked job triggers |
+| [Egress & credential proxy](designs/egress-credential-proxy.md) | Read the design for a host-side egress and credential-injection proxy for Docker runners |
 | [Earlier design](designs/machinist-redesign.md) | Read the GitHub-first design the code still follows |
 | [Examples](../examples/README.md) | See the files `machinist init` installs |
-| [Issue triage demo](issue-triage-demo.md) | See a standalone GitHub Actions demo |

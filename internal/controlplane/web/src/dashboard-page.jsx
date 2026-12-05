@@ -194,7 +194,7 @@ function ExecutionSection({ current }) {
   </section>;
 }
 
-// GroupTable counts jobs by one thing, such as preset. name draws a group's
+// GroupTable counts jobs by one thing, such as pipeline. name draws a group's
 // name, for groups that are more than text.
 function GroupTable({ id, title, groups = [], name = group => group.name }) {
   return <section className="panel group-table" aria-labelledby={id}>
@@ -303,7 +303,7 @@ function OverviewTab({ current }) {
         note={!steps.length && <p className="chart-note">No steps ran in this range</p>} />
     </div>
     <div className="chart-row">
-      <GroupTable id="presets-table" title="By preset" groups={current.presets} />
+      <GroupTable id="pipelines-table" title="By pipeline" groups={current.pipelines || current.presets} />
       <GroupTable id="repos-table" title="By repository" groups={current.repos} />
     </div>
     <GroupTable id="sources-table" title="By source" groups={current.sources} name={group => <Source source={group.name} />} />
@@ -454,7 +454,7 @@ function SpendingTab({ current }) {
     </section>
     <div className="chart-row">
       <SpendGroupTable id="spend-repos-table" title="Spend by repository" groups={current.repos} />
-      <SpendGroupTable id="spend-presets-table" title="Spend by preset" groups={current.presets} />
+      <SpendGroupTable id="spend-pipelines-table" title="Spend by pipeline" groups={current.pipelines || current.presets} />
     </div>
   </>;
 }

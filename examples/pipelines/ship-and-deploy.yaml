@@ -1,0 +1,13 @@
+# Ship and deploy: run the default coding and merge-gate workflow, then
+# automatically trigger the `staged-deploy` pipeline as a linked child job once
+# the pull request merges.
+#
+# Copy both ship-and-deploy.yaml and staged-deploy.yaml to factory/pipelines/ and
+# run `machinist reload`.
+description: Run the default coding workflow and trigger staged-deploy automatically once the pull request merges.
+extends: default
+
+on_merge:
+  pipeline: staged-deploy
+  vars:
+    environment: staging

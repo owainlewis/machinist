@@ -124,14 +124,16 @@ var mcpTools = []mcpTool{
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"automation": map[string]any{"type": "string", "description": "Name of an automation to run now. Mutually exclusive with repo/prompt."},
-				"repo":       map[string]any{"type": "string", "description": "Connected repository (owner/name) for a custom job."},
-				"prompt":     map[string]any{"type": "string", "description": "Work instructions for a custom job."},
-				"preset":     map[string]any{"type": "string", "description": "Optional factory preset name for a custom job (defaults to the configured default preset)."},
-				"vars":       map[string]any{"type": "object", "description": "Optional preset input values for a custom job (string key-value map).", "additionalProperties": map[string]any{"type": "string"}},
-				"harness":    map[string]any{"type": "string", "description": "Optional agent harness override (agy, claude, codex, or pi)."},
-				"model":      map[string]any{"type": "string", "description": "Optional model override."},
-				"key":        map[string]any{"type": "string", "description": "Optional idempotency key (at most 200 bytes) for a custom job. Reusing the same key returns the existing job."},
+				"automation":  map[string]any{"type": "string", "description": "Name of an automation to run now. Mutually exclusive with repo/prompt."},
+				"repo":        map[string]any{"type": "string", "description": "Connected repository (owner/name) for a custom job."},
+				"base_branch": map[string]any{"type": "string", "description": "Optional target base branch (e.g. develop or release/1.2) to fork from and target with the pull request. Defaults to the repository's default branch."},
+				"prompt":      map[string]any{"type": "string", "description": "Work instructions for a custom job."},
+				"pipeline":    map[string]any{"type": "string", "description": "Optional factory pipeline name for a custom job (defaults to the configured default pipeline)."},
+				"preset":      map[string]any{"type": "string", "description": "Legacy alias for pipeline."},
+				"vars":        map[string]any{"type": "object", "description": "Optional pipeline input values for a custom job (string key-value map).", "additionalProperties": map[string]any{"type": "string"}},
+				"harness":     map[string]any{"type": "string", "description": "Optional agent harness override (agy, claude, codex, or pi)."},
+				"model":       map[string]any{"type": "string", "description": "Optional model override."},
+				"key":         map[string]any{"type": "string", "description": "Optional idempotency key (at most 200 bytes) for a custom job. Reusing the same key returns the existing job."},
 			},
 			"additionalProperties": false,
 		},
@@ -425,13 +427,13 @@ func (s *Server) handleMCPToolCall(r *http.Request, auth tickets.TokenAuth, requ
 	case "list_automations":
 		result, err = s.mcpListAutomations(ctx, args)
 	case "run_job":
-		result, err = s.mcpRunJob(ctx, auth, args)
+		result, err = s.mcpRunJob(r, auth, args)
 	case "get_job":
 		result, err = s.mcpGetJob(ctx, args)
 	case "get_job_output":
 		result, err = s.mcpGetJobOutput(ctx, args)
 	case "cancel_job":
-		result, err = s.mcpCancelJob(ctx, auth, args)
+		result, err = s.mcpCancelJob(r, auth, args)
 	case "approve_job":
 		result, err = s.mcpApproveJob(r, auth, args)
 	case "deny_job":
@@ -536,6 +538,8 @@ type mcpJobSummary struct {
 	ID          string        `json:"id"`
 	Title       string        `json:"title"`
 	Repo        string        `json:"repo"`
+	BaseBranch  string        `json:"base_branch,omitempty"`
+	Pipeline    string        `json:"pipeline"`
 	Preset      string        `json:"preset"`
 	Harness     string        `json:"harness,omitempty"`
 	Model       string        `json:"model,omitempty"`
@@ -565,6 +569,8 @@ type mcpJobDetail struct {
 	ID            string            `json:"id"`
 	Title         string            `json:"title"`
 	Repo          string            `json:"repo"`
+	BaseBranch    string            `json:"base_branch,omitempty"`
+	Pipeline      string            `json:"pipeline"`
 	Preset        string            `json:"preset"`
 	Harness       string            `json:"harness,omitempty"`
 	Model         string            `json:"model,omitempty"`
@@ -609,15 +615,17 @@ type mcpAutomationJob struct {
 }
 
 type mcpAutomation struct {
-	Name     string            `json:"name"`
-	Repo     string            `json:"repo"`
-	Preset   string            `json:"preset"`
-	Harness  string            `json:"harness,omitempty"`
-	Model    string            `json:"model,omitempty"`
-	Schedule string            `json:"schedule"`
-	Timezone string            `json:"timezone"`
-	NextDue  *time.Time        `json:"next_due,omitempty"`
-	LastJob  *mcpAutomationJob `json:"last_job,omitempty"`
+	Name       string            `json:"name"`
+	Repo       string            `json:"repo"`
+	BaseBranch string            `json:"base_branch,omitempty"`
+	Pipeline   string            `json:"pipeline"`
+	Preset     string            `json:"preset"`
+	Harness    string            `json:"harness,omitempty"`
+	Model      string            `json:"model,omitempty"`
+	Schedule   string            `json:"schedule"`
+	Timezone   string            `json:"timezone"`
+	NextDue    *time.Time        `json:"next_due,omitempty"`
+	LastJob    *mcpAutomationJob `json:"last_job,omitempty"`
 }
 
 type mcpStepOutput struct {
@@ -727,6 +735,8 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 			ID:          ticket.ID,
 			Title:       ticket.Title,
 			Repo:        ticket.Repo,
+			BaseBranch:  ticket.BaseBranch,
+			Pipeline:    ticket.Agent,
 			Preset:      ticket.Agent,
 			Harness:     ticket.Harness,
 			Model:       ticket.Model,
@@ -764,14 +774,16 @@ func (s *Server) mcpListAutomations(ctx context.Context, raw []byte) (any, error
 	automations := make([]mcpAutomation, 0, len(statuses))
 	for _, status := range statuses {
 		item := mcpAutomation{
-			Name:     status.Name,
-			Repo:     status.Repo,
-			Preset:   status.Agent,
-			Harness:  status.Harness,
-			Model:    status.Model,
-			Schedule: status.Schedule,
-			Timezone: status.Timezone,
-			NextDue:  status.NextDue,
+			Name:       status.Name,
+			Repo:       status.Repo,
+			BaseBranch: status.BaseBranch,
+			Pipeline:   status.Agent,
+			Preset:     status.Agent,
+			Harness:    status.Harness,
+			Model:      status.Model,
+			Schedule:   status.Schedule,
+			Timezone:   status.Timezone,
+			NextDue:    status.NextDue,
 		}
 		if status.LastTicket != nil {
 			runs, err := s.store.Runs(ctx, status.LastTicket.ID)
@@ -802,11 +814,13 @@ func newMCPKey() (string, error) {
 	return "mcp-" + hex.EncodeToString(buf), nil
 }
 
-func (s *Server) mcpRunJob(ctx context.Context, auth tickets.TokenAuth, raw []byte) (any, error) {
+func (s *Server) mcpRunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
 	var args struct {
 		Automation string            `json:"automation"`
 		Repo       string            `json:"repo"`
+		BaseBranch string            `json:"base_branch"`
 		Prompt     string            `json:"prompt"`
+		Pipeline   string            `json:"pipeline"`
 		Preset     string            `json:"preset"`
 		Vars       map[string]string `json:"vars"`
 		Harness    string            `json:"harness"`
@@ -816,22 +830,32 @@ func (s *Server) mcpRunJob(ctx context.Context, auth tickets.TokenAuth, raw []by
 	if err := decodeMCPArgs(raw, &args); err != nil {
 		return nil, err
 	}
+	if err := protocol.ValidateBaseBranch(args.BaseBranch); err != nil {
+		return nil, err
+	}
 	automation := strings.TrimSpace(args.Automation)
 	repo := strings.TrimSpace(args.Repo)
 	prompt := strings.TrimSpace(args.Prompt)
-	preset := strings.TrimSpace(args.Preset)
+	pipeline, err := sources.ResolvePipelineAlias(args.Pipeline, args.Preset)
+	if err != nil {
+		return nil, err
+	}
 	harnessName := strings.TrimSpace(args.Harness)
 	model := strings.TrimSpace(args.Model)
 	key := strings.TrimSpace(args.Key)
 
+	ctx := r.Context()
 	var ticket tickets.Ticket
 	var created bool
-	var err error
 	if automation != "" {
-		if repo != "" || prompt != "" || preset != "" || key != "" || len(args.Vars) > 0 {
+		if repo != "" || prompt != "" || pipeline != "" || key != "" || len(args.Vars) > 0 {
 			return nil, errors.New("specify either automation, or repo and prompt, not both")
 		}
 		var overrides sources.RunOverrides
+		if args.BaseBranch != "" {
+			overrides.BaseBranch = args.BaseBranch
+			overrides.OverrideBaseBranch = true
+		}
 		if harnessName != "" {
 			if err := factory.ValidateHarnessOverride(harnessName); err != nil {
 				return nil, err
@@ -866,17 +890,22 @@ func (s *Server) mcpRunJob(ctx context.Context, auth tickets.TokenAuth, raw []by
 		maps.Copy(vars, args.Vars)
 		vars["repo"] = repo
 		ticket, created, err = s.intake.Run(ctx, sources.RunRequest{
-			Key:     key,
-			Preset:  preset,
-			Vars:    vars,
-			Prompt:  prompt,
-			Harness: harnessName,
-			Model:   model,
-			Origin:  tickets.OriginMCP,
+			Key:        key,
+			Pipeline:   pipeline,
+			BaseBranch: args.BaseBranch,
+			Vars:       vars,
+			Prompt:     prompt,
+			Harness:    harnessName,
+			Model:      model,
+			Origin:     tickets.OriginMCP,
 		}, auth.Name)
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	if created {
+		s.audit(r, "job.started", auth.ID, auth.Name, ticket.ID, "succeeded")
 	}
 
 	detail, err := s.mcpJobDetail(ctx, ticket)
@@ -907,7 +936,7 @@ func (s *Server) mcpGetJob(ctx context.Context, raw []byte) (any, error) {
 	return s.mcpJobDetail(ctx, ticket)
 }
 
-func (s *Server) mcpCancelJob(ctx context.Context, auth tickets.TokenAuth, raw []byte) (any, error) {
+func (s *Server) mcpCancelJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
 	var args struct {
 		ID string `json:"id"`
 	}
@@ -918,6 +947,7 @@ func (s *Server) mcpCancelJob(ctx context.Context, auth tickets.TokenAuth, raw [
 	if id == "" {
 		return nil, errors.New("id is required")
 	}
+	ctx := r.Context()
 	ticket, err := s.store.Cancel(ctx, id, auth.Name)
 	if errors.Is(err, tickets.ErrNotFound) {
 		return nil, fmt.Errorf("job %q not found", id)
@@ -931,6 +961,7 @@ func (s *Server) mcpCancelJob(ctx context.Context, auth tickets.TokenAuth, raw [
 	if s.engine != nil {
 		s.engine.UnpinThrough(ticket.ID, ticket.UpdatedAt)
 	}
+	s.audit(r, "job.cancelled", auth.ID, auth.Name, ticket.ID, "succeeded")
 	return s.mcpJobDetail(ctx, ticket)
 }
 
@@ -1053,6 +1084,8 @@ func (s *Server) mcpJobDetail(ctx context.Context, ticket tickets.Ticket) (mcpJo
 		ID:            ticket.ID,
 		Title:         ticket.Title,
 		Repo:          ticket.Repo,
+		BaseBranch:    ticket.BaseBranch,
+		Pipeline:      ticket.Agent,
 		Preset:        ticket.Agent,
 		Harness:       ticket.Harness,
 		Model:         ticket.Model,

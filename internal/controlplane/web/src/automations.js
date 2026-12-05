@@ -6,7 +6,8 @@ export const automationExample = `---
 schedule: "0 9 * * 1-5"   # optional; omit for manual-only
 timezone: UTC
 repo: owner/name
-preset: default
+pipeline: default
+base_branch: develop      # optional; defaults to repository default branch
 harness: codex            # optional; agy, claude, codex or pi
 model: gpt-5-codex        # optional
 ---
@@ -77,10 +78,13 @@ function varsEqual(a, b) {
 
 export function isRunEdited(current, saved, declared = []) {
   if (!current || typeof current !== "object") return isPromptEdited(current, saved);
+  const currentPipeline = String(current.pipeline ?? current.preset ?? "").trim();
+  const savedPipeline = String(saved?.pipeline ?? saved?.preset ?? saved?.agent ?? "").trim();
   const baseChanged = (
     String(current.prompt ?? "").trim() !== String(saved?.prompt ?? "").trim() ||
     String(current.repo ?? "").trim() !== String(saved?.repo ?? "").trim() ||
-    String(current.preset ?? "").trim() !== String(saved?.agent ?? saved?.preset ?? "").trim() ||
+    String(current.base_branch ?? "").trim() !== String(saved?.base_branch ?? "").trim() ||
+    currentPipeline !== savedPipeline ||
     String(current.harness ?? "").trim() !== String(saved?.harness ?? "").trim() ||
     String(current.model ?? "").trim() !== String(saved?.model ?? "").trim()
   );
@@ -102,25 +106,27 @@ export function canRunAutomation(prompt, vars = {}, declared = []) {
   return true;
 }
 
-export function canSaveAutomation(form, { requireName = true, presetInputs: declared = [] } = {}) {
+export function canSaveAutomation(form, { requireName = true, pipelineInputs: declared, presetInputs: legacyDeclared } = {}) {
+  const inputs = declared ?? legacyDeclared ?? [];
   const name = String(form?.name ?? "").trim();
   const repo = String(form?.repo ?? "").trim();
-  const preset = String(form?.preset ?? "").trim();
+  const pipeline = String(form?.pipeline ?? form?.preset ?? "").trim();
   const prompt = String(form?.prompt ?? "").trim();
   if (requireName && !name) return false;
-  if (!repo || !preset || !prompt) return false;
-  for (const item of declared) {
+  if (!repo || !pipeline || !prompt) return false;
+  for (const item of inputs) {
     if (item.required && !String(form?.vars?.[item.name] ?? "").trim()) return false;
   }
   return true;
 }
 
-export function automationPayload(form, { includeName = true, presetInputs: declared } = {}) {
+export function automationPayload(form, { includeName = true, pipelineInputs: declared, presetInputs: legacyDeclared } = {}) {
+  const inputs = declared ?? legacyDeclared;
   const schedule = String(form?.schedule ?? "").trim();
   const timezone = schedule ? (String(form?.timezone ?? "").trim() || "UTC") : "";
   const body = {
     repo: String(form?.repo ?? "").trim(),
-    preset: String(form?.preset ?? "").trim(),
+    pipeline: String(form?.pipeline ?? form?.preset ?? "").trim(),
     prompt: String(form?.prompt ?? "").trim(),
     harness: String(form?.harness ?? "").trim(),
     model: String(form?.model ?? "").trim(),
@@ -128,11 +134,13 @@ export function automationPayload(form, { includeName = true, presetInputs: decl
     timezone,
   };
   if (includeName) body.name = String(form?.name ?? "").trim();
+  const baseBranch = String(form?.base_branch ?? "").trim();
+  if (baseBranch) body.base_branch = baseBranch;
   const runsOn = Array.isArray(form?.runs_on)
     ? form.runs_on.map(item => String(item ?? "").trim()).filter(Boolean)
     : [];
   if (runsOn.length > 0) body.runs_on = runsOn;
-  const vars = normalizeVars(form?.vars, declared);
+  const vars = normalizeVars(form?.vars, inputs);
   if (Object.keys(vars).length > 0) body.vars = vars;
   return body;
 }
@@ -150,9 +158,11 @@ export function runAutomationBody(current, saved, declared = []) {
   if (prompt !== String(saved?.prompt ?? "").trim()) body.prompt = prompt;
   const repo = String(current.repo ?? "").trim();
   if (repo && repo !== String(saved?.repo ?? "").trim()) body.repo = repo;
-  const preset = String(current.preset ?? "").trim();
-  const savedPreset = String(saved?.agent ?? saved?.preset ?? "").trim();
-  if (preset && preset !== savedPreset) body.preset = preset;
+  const baseBranch = String(current.base_branch ?? "").trim();
+  if (baseBranch !== String(saved?.base_branch ?? "").trim()) body.base_branch = baseBranch;
+  const pipeline = String(current.pipeline ?? current.preset ?? "").trim();
+  const savedPipeline = String(saved?.pipeline ?? saved?.preset ?? saved?.agent ?? "").trim();
+  if (pipeline && pipeline !== savedPipeline) body.pipeline = pipeline;
   const harness = String(current.harness ?? "").trim();
   if (harness !== String(saved?.harness ?? "").trim()) body.harness = harness;
   const model = String(current.model ?? "").trim();
@@ -160,7 +170,7 @@ export function runAutomationBody(current, saved, declared = []) {
   if (declared.length > 0) {
     const nextVars = normalizeVars(current.vars, declared);
     const savedVars = normalizeVars(saved?.vars, declared);
-    if (body.preset || !varsEqual(nextVars, savedVars)) body.vars = nextVars;
+    if (body.pipeline || !varsEqual(nextVars, savedVars)) body.vars = nextVars;
   } else if (current.vars !== undefined) {
     const nextVars = normalizeVars(current.vars);
     const savedVars = normalizeVars(saved?.vars);

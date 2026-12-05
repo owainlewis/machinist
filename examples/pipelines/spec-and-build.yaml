@@ -1,0 +1,22 @@
+# Spec with human approval gate: draft a design spec before writing code, pause
+# for a person to approve it (freeing the runner slot while waiting), then run
+# the default implement, publish, merge-gate, and merge steps.
+#
+# Copy this file to factory/pipelines/spec-and-build.yaml and copy
+# examples/pipelines/agents/spec.md to factory/agents/spec.md, then run
+# `machinist reload`.
+description: Draft a spec and wait for human approval before implementing and opening a pull request.
+extends: default
+
+steps:
+  - name: spec
+    before: implement
+    timeout: 15m
+    agent: spec
+
+  - name: approve-spec
+    before: implement
+    gate:
+      message: Approve this spec to start implementation?
+      details: spec.md
+      timeout: 72h

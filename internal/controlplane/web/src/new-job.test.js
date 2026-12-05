@@ -3,46 +3,54 @@ import test from "node:test";
 import React, { act } from "react";
 import { JSDOM } from "jsdom";
 import { createServer } from "vite";
-import { canStart, harnessOptionLabel, hasOnlineRunner, initialInputValues, initialPreset, keyFor, modelPlaceholder, newJobKey, presetInputs, runRequest, supportedHarnesses, titleOf } from "./new-job.js";
+import { canStart, harnessOptionLabel, hasOnlineRunner, initialInputValues, initialPipeline, keyFor, modelPlaceholder, newJobKey, pipelineInputs, runRequest, supportedHarnesses, titleOf } from "./new-job.js";
 
 test("a new job is a run API request with a key of its own", () => {
   assert.equal(newJobKey(() => "abc"), "ui-abc");
   assert.notEqual(newJobKey(), newJobKey());
   assert.match(newJobKey(), /^ui-[0-9a-f]{32}$/);
   assert.deepEqual(
-    runRequest({ key: "ui-1", preset: "coding", repo: "owner/repo", prompt: "  Fix it \n" }),
-    { key: "ui-1", preset: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it" },
+    runRequest({ key: "ui-1", pipeline: "coding", repo: "owner/repo", prompt: "  Fix it \n" }),
+    { key: "ui-1", pipeline: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it" },
   );
   assert.deepEqual(
-    runRequest({ key: "ui-2", preset: "coding", repo: "owner/repo", prompt: "Fix it", harness: "  ", model: "  " }),
-    { key: "ui-2", preset: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it" },
+    runRequest({ key: "ui-2", pipeline: "coding", repo: "owner/repo", prompt: "Fix it", harness: "  ", model: "  " }),
+    { key: "ui-2", pipeline: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it" },
   );
   assert.deepEqual(
-    runRequest({ key: "ui-3", preset: "coding", repo: "owner/repo", prompt: "Fix it", harness: " codex ", model: " gpt-5-codex " }),
-    { key: "ui-3", preset: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it", harness: "codex", model: "gpt-5-codex" },
+    runRequest({ key: "ui-3", pipeline: "coding", repo: "owner/repo", prompt: "Fix it", harness: " codex ", model: " gpt-5-codex " }),
+    { key: "ui-3", pipeline: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it", harness: "codex", model: "gpt-5-codex" },
   );
   assert.deepEqual(
-    runRequest({ key: "ui-4", preset: "coding", repo: "owner/repo", prompt: "Fix it", harness: "claude", model: "" }),
-    { key: "ui-4", preset: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it", harness: "claude" },
+    runRequest({ key: "ui-4", pipeline: "coding", repo: "owner/repo", prompt: "Fix it", harness: "claude", model: "" }),
+    { key: "ui-4", pipeline: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it", harness: "claude" },
   );
   assert.deepEqual(
-    runRequest({ key: "ui-5", preset: "coding", repo: "owner/repo", prompt: "Fix it", harness: "", model: "opus" }),
-    { key: "ui-5", preset: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it", model: "opus" },
+    runRequest({ key: "ui-5", pipeline: "coding", repo: "owner/repo", prompt: "Fix it", harness: "", model: "opus" }),
+    { key: "ui-5", pipeline: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it", model: "opus" },
+  );
+  assert.deepEqual(
+    runRequest({ key: "ui-6", pipeline: "coding", repo: "owner/repo", baseBranch: "  release/1.2  ", prompt: "Fix it" }),
+    { key: "ui-6", pipeline: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it", base_branch: "release/1.2" },
+  );
+  assert.deepEqual(
+    runRequest({ key: "ui-7", pipeline: "coding", repo: "owner/repo", baseBranch: "   ", prompt: "Fix it" }),
+    { key: "ui-7", pipeline: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it" },
   );
 });
 
-test("a job needs a preset, a repository and a prompt", () => {
-  assert.equal(canStart({ preset: "coding", repo: "owner/repo", prompt: "Fix it" }), true);
-  for (const missing of [{ preset: "" }, { repo: "" }, { prompt: "   \n" }]) {
-    assert.equal(canStart({ preset: "coding", repo: "owner/repo", prompt: "Fix it", ...missing }), false);
+test("a job needs a pipeline, a repository and a prompt", () => {
+  assert.equal(canStart({ pipeline: "coding", repo: "owner/repo", prompt: "Fix it" }), true);
+  for (const missing of [{ pipeline: "" }, { repo: "" }, { prompt: "   \n" }]) {
+    assert.equal(canStart({ pipeline: "coding", repo: "owner/repo", prompt: "Fix it", ...missing }), false);
   }
 });
 
-test("the default preset is chosen first when it exists", () => {
-  const presets = [{ name: "coding" }, { name: "spec" }];
-  assert.equal(initialPreset(presets, "spec"), "spec");
-  assert.equal(initialPreset(presets, "ghost"), "coding");
-  assert.equal(initialPreset([], "coding"), "");
+test("the default pipeline is chosen first when it exists", () => {
+  const pipelines = [{ name: "coding" }, { name: "spec" }];
+  assert.equal(initialPipeline(pipelines, "spec"), "spec");
+  assert.equal(initialPipeline(pipelines, "ghost"), "coding");
+  assert.equal(initialPipeline([], "coding"), "");
 });
 
 test("the title is the prompt's first line, cut like the server cuts it", () => {
@@ -65,9 +73,12 @@ test("a retry of the same fields keeps its key and an edit gets a new one", () =
   assert.equal(keyFor(withHarness, { repo: "owner/repo", prompt: "Fix it", harness: " codex ", model: "" }, make), withHarness);
   const withModel = keyFor(withHarness, { repo: "owner/repo", prompt: "Fix it", harness: "codex", model: "gpt-5-codex" }, make);
   assert.equal(withModel.key, "ui-4");
+  const withBase = keyFor(withModel, { repo: "owner/repo", prompt: "Fix it", harness: "codex", model: "gpt-5-codex", base_branch: "develop" }, make);
+  assert.equal(withBase.key, "ui-5");
+  assert.equal(keyFor(withBase, { repo: "owner/repo", prompt: "Fix it", harness: "codex", model: "gpt-5-codex", base_branch: " develop " }, make), withBase);
 });
 
-test("presetInputs, initialInputValues, canStart and runRequest handle declared preset inputs", () => {
+test("pipelineInputs, initialInputValues, canStart and runRequest handle declared pipeline inputs", () => {
   const deploy = {
     name: "deploy",
     inputs: {
@@ -76,18 +87,18 @@ test("presetInputs, initialInputValues, canStart and runRequest handle declared 
       notes: { description: "Optional notes", default: "" },
     },
   };
-  const declared = presetInputs(deploy);
+  const declared = pipelineInputs(deploy);
   assert.deepEqual(declared, [
     { name: "environment", description: "Target environment", default: undefined, required: true },
     { name: "notes", description: "Optional notes", default: "", required: false },
     { name: "region", description: "AWS region", default: "us-east-1", required: false },
   ]);
   assert.deepEqual(initialInputValues(deploy), { environment: "", notes: "", region: "us-east-1" });
-  assert.equal(canStart({ preset: "deploy", repo: "owner/repo", prompt: "Deploy", inputs: { environment: "", region: "us-east-1" }, presetInputs: declared }), false);
-  assert.equal(canStart({ preset: "deploy", repo: "owner/repo", prompt: "Deploy", inputs: { environment: "staging", region: "us-east-1" }, presetInputs: declared }), true);
+  assert.equal(canStart({ pipeline: "deploy", repo: "owner/repo", prompt: "Deploy", inputs: { environment: "", region: "us-east-1" }, pipelineInputs: declared }), false);
+  assert.equal(canStart({ pipeline: "deploy", repo: "owner/repo", prompt: "Deploy", inputs: { environment: "staging", region: "us-east-1" }, pipelineInputs: declared }), true);
   assert.deepEqual(
-    runRequest({ key: "ui-1", preset: "deploy", repo: "owner/repo", prompt: "Deploy", inputs: { environment: "staging", notes: "", region: "eu-west-1" }, presetInputs: declared }),
-    { key: "ui-1", preset: "deploy", vars: { repo: "owner/repo", environment: "staging", notes: "", region: "eu-west-1" }, prompt: "Deploy" },
+    runRequest({ key: "ui-1", pipeline: "deploy", repo: "owner/repo", prompt: "Deploy", inputs: { environment: "staging", notes: "", region: "eu-west-1" }, pipelineInputs: declared }),
+    { key: "ui-1", pipeline: "deploy", vars: { repo: "owner/repo", environment: "staging", notes: "", region: "eu-west-1" }, prompt: "Deploy" },
   );
 });
 
@@ -97,7 +108,7 @@ test("harness labels show online status and model placeholders match the selecte
   assert.equal(harnessOptionLabel("claude", new Set(["claude"])), "Claude Code");
   assert.equal(harnessOptionLabel("codex", new Set(["claude"])), "Codex (no online runner)");
 
-  assert.equal(modelPlaceholder(""), "Preset / harness default");
+  assert.equal(modelPlaceholder(""), "Pipeline / harness default");
   assert.match(modelPlaceholder("claude"), /sonnet|opus/);
   assert.match(modelPlaceholder("codex"), /gpt-5-codex/);
   assert.match(modelPlaceholder("agy"), /gemini/);
@@ -129,17 +140,17 @@ function setupDOM() {
   };
 }
 
-test("NewJobPage renders declared preset inputs, enforces required fields, and posts them in vars", { timeout: 30000 }, async context => {
+test("NewJobPage renders declared pipeline inputs, enforces required fields, and posts them in vars", { timeout: 30000 }, async context => {
   const { dom, cleanup } = setupDOM();
   const posted = [];
   globalThis.fetch = async (url, options = {}) => {
-    if (url === "/api/v1/presets") {
+    if (url === "/api/v1/pipelines") {
       return {
         ok: true,
         status: 200,
         json: async () => ({
           default: "default",
-          presets: [
+          pipelines: [
             { name: "default", description: "Default.", steps: [{ name: "work", agents: [] }] },
             {
               name: "deploy",
@@ -176,14 +187,15 @@ test("NewJobPage renders declared preset inputs, enforces required fields, and p
   });
   const { NewJobPage } = await server.ssrLoadModule("/src/new-job-page.jsx");
   await act(async () => root.render(React.createElement(NewJobPage, { onSignedOut() {} })));
-  await eventually(() => assert.ok(document.querySelector("#new-job-preset")));
+  await eventually(() => assert.ok(document.querySelector("#new-job-pipeline")));
 
-  // Default preset declares no inputs.
+  // Default pipeline declares no inputs.
   assert.equal(document.querySelector(".preset-inputs"), null);
 
-  // Switch to deploy preset: inputs render with default pre-filled and required marked.
-  await choose("#new-job-preset", "deploy");
+  // Switch to deploy pipeline: inputs render with default pre-filled and required marked.
+  await choose("#new-job-pipeline", "deploy");
   assert.ok(document.querySelector(".preset-inputs"));
+  assert.equal(document.querySelector(".preset-inputs legend").textContent, "Pipeline inputs");
   assert.equal(document.querySelector("#new-job-input-region").value, "us-east-1");
   assert.equal(document.querySelector("#new-job-input-environment").required, true);
   assert.equal(document.querySelector("#new-job-input-region").required, false);
@@ -197,6 +209,7 @@ test("NewJobPage renders declared preset inputs, enforces required fields, and p
 
   await act(async () => submitBtn().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   await eventually(() => assert.equal(posted.length, 1));
+  assert.equal(posted[0].pipeline, "deploy");
   assert.deepEqual(posted[0].vars, { repo: "owner/repo", environment: "staging", region: "us-east-1" });
 });
 
@@ -205,7 +218,7 @@ test("NewJobPage lets you pick an optional harness and model and clears model wh
   const submitted = [];
   const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
   globalThis.fetch = async (url, options = {}) => {
-    if (url === "/api/v1/presets") return reply(200, { default: "coding", presets: [{ name: "coding", description: "Implement.", steps: [] }] });
+    if (url === "/api/v1/pipelines") return reply(200, { default: "coding", pipelines: [{ name: "coding", description: "Implement.", steps: [] }] });
     if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/repo"] });
     if (url === "/api/v1/runners") return reply(200, {
       runners: [
@@ -234,7 +247,7 @@ test("NewJobPage lets you pick an optional harness and model and clears model wh
   await eventually(() => assert.ok(document.querySelector("#new-job-harness")));
   const harnessOptions = [...document.querySelectorAll("#new-job-harness option")].map(opt => opt.textContent);
   assert.deepEqual(harnessOptions, [
-    "Preset default",
+    "Pipeline default",
     "Antigravity (no online runner)",
     "Claude Code",
     "Codex (no online runner)",
@@ -242,7 +255,7 @@ test("NewJobPage lets you pick an optional harness and model and clears model wh
   ]);
 
   const modelInput = () => document.querySelector("#new-job-model");
-  assert.equal(modelInput().placeholder, "Preset / harness default");
+  assert.equal(modelInput().placeholder, "Pipeline / harness default");
 
   await choose("#new-job-harness", "claude");
   assert.match(modelInput().placeholder, /sonnet|opus/);
@@ -260,7 +273,7 @@ test("NewJobPage lets you pick an optional harness and model and clears model wh
   await eventually(() => assert.equal(submitted.length, 1));
   assert.deepEqual(
     { ...submitted[0], key: undefined },
-    { key: undefined, preset: "coding", vars: { repo: "owner/repo" }, prompt: "Add tests for harness selection", harness: "codex", model: "gpt-5-codex" },
+    { key: undefined, pipeline: "coding", vars: { repo: "owner/repo" }, prompt: "Add tests for harness selection", harness: "codex", model: "gpt-5-codex" },
   );
 });
 
@@ -268,7 +281,7 @@ test("NewJobPage still loads when /api/v1/runners fails", { timeout: 30000 }, as
   const { cleanup } = setupDOM();
   const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
   globalThis.fetch = async url => {
-    if (url === "/api/v1/presets") return reply(200, { default: "coding", presets: [{ name: "coding", description: "Implement.", steps: [] }] });
+    if (url === "/api/v1/pipelines") return reply(200, { default: "coding", presets: [{ name: "coding", description: "Implement.", steps: [] }] });
     if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/repo"] });
     if (url === "/api/v1/runners") return reply(500, { error: "runners unavailable" });
     throw new Error(`unexpected ${url}`);
@@ -286,7 +299,7 @@ test("NewJobPage still loads when /api/v1/runners fails", { timeout: 30000 }, as
 
   await eventually(() => assert.ok(document.querySelector("#new-job-harness")));
   const harnessOptions = [...document.querySelectorAll("#new-job-harness option")].map(opt => opt.textContent);
-  assert.deepEqual(harnessOptions, ["Preset default", "Antigravity", "Claude Code", "Codex", "Pi"]);
+  assert.deepEqual(harnessOptions, ["Pipeline default", "Antigravity", "Claude Code", "Codex", "Pi"]);
   assert.equal(document.querySelector(".page-warning"), null, "runners fetch error must not show false 0-runner warning");
 });
 
@@ -296,7 +309,7 @@ test("NewJobPage replaces form with role-aware empty state when 0 repos exist, a
   let repositories = [];
   let runners = [];
   globalThis.fetch = async url => {
-    if (url === "/api/v1/presets") return reply(200, { default: "coding", presets: [{ name: "coding", description: "Implement.", steps: [] }] });
+    if (url === "/api/v1/pipelines") return reply(200, { default: "coding", pipelines: [{ name: "coding", description: "Implement.", steps: [] }] });
     if (url === "/api/v1/repositories") return reply(200, { repositories });
     if (url === "/api/v1/runners") return reply(200, { runners, queue: { waiting: 0 } });
     throw new Error(`unexpected ${url}`);
@@ -334,7 +347,7 @@ test("NewJobPage replaces form with role-aware empty state when 0 repos exist, a
   assert.match(warning.textContent, /No runners are online/);
   assert.ok(warning.querySelector('a[href="#/runners"]'), "warning links to #/runners");
   const staleHarnessOptions = [...document.querySelectorAll("#new-job-harness option")].map(opt => opt.textContent);
-  assert.deepEqual(staleHarnessOptions, ["Preset default", "Antigravity", "Claude Code", "Codex", "Pi"], "stale offline runner must not populate onlineHarnesses");
+  assert.deepEqual(staleHarnessOptions, ["Pipeline default", "Antigravity", "Claude Code", "Codex", "Pi"], "stale offline runner must not populate onlineHarnesses");
   await type("#new-job-prompt", "Queue even while offline");
   assert.equal(document.querySelector('form.new-job button[type="submit"]').disabled, false, "0-runner warning is non-blocking");
 
