@@ -26,36 +26,37 @@
     <main id="top">
       <section class="hero page-hero" aria-labelledby="page-title">
         <span class="kicker">How it works</span>
-        <h1 id="page-title">From a task to a merged pull request</h1>
-        <p class="lede">Each task is a job. A job runs the same steps every time, on a runner you control. It does not stop to ask questions. If an agent has to guess, it says so in the pull request.</p>
+        <h1 id="page-title">From task to merged pull request</h1>
+        <p class="lede">Every job runs a deterministic sequence of steps on a runner you control. Steps execute headless without mid-step Q&amp;A; when an agent has to make an assumption, it records it in the pull request.</p>
       </section>
 
       <section class="section section-first" id="steps" aria-label="The steps of a job">
         <ol class="steps">
-          <li><span class="step-index">01</span><h3>Task</h3><p>Start a job from the web app, GitHub Issues, Linear, MCP, a schedule or the run API.</p></li>
-          <li><span class="step-index">02</span><h3>Checkout</h3><p>A runner takes the job. It clones the repository onto a new branch.</p></li>
-          <li><span class="step-index">03</span><h3>Implement</h3><p>An agent makes the change, adds tests and runs the repository's checks.</p></li>
-          <li><span class="step-index">04</span><h3>Publish and gate</h3><p>Machinist opens a pull request and runs a read-only merge gate against your merge policy.</p></li>
-          <li><span class="step-index">05</span><h3>Ship</h3><p>Low-risk pull requests merge once CI passes. Higher-risk changes wait for a person, and linked issues update automatically.</p></li>
+          <li><span class="step-index">01</span><h3>Task</h3><p>Start a job from the web app, GitHub Issues, Linear, MCP, a schedule, or the run API.</p></li>
+          <li><span class="step-index">02</span><h3>Checkout</h3><p>A matching runner claims the job and clones the repository onto an isolated branch.</p></li>
+          <li><span class="step-index">03</span><h3>Implement</h3><p>The agent implements the change, adds tests, and runs the repository's own verification suite.</p></li>
+          <li><span class="step-index">04</span><h3>Publish &amp; gate</h3><p>Machinist opens a pull request and runs a read-only merge gate against your merge policy.</p></li>
+          <li><span class="step-index">05</span><h3>Ship</h3><p>Low-risk pull requests merge after CI passes. Higher-risk changes hold for review, and linked issues update.</p></li>
         </ol>
       </section>
 
       <section class="section split" id="pipelines" aria-labelledby="pipelines-title">
         <div class="split-copy">
           <span class="kicker">Pipelines and agents</span>
-          <h2 id="pipelines-title">You set the steps in files</h2>
-          <p>A pipeline is a list of steps in YAML. A step runs a shell script or an agent. An agent is a Markdown file. It holds a prompt. Its header names the harness and the model. One step can use Claude Code and the next can use Codex.</p>
-          <ul class="check-list">
-            <li>To change the steps, edit a file</li>
-            <li>Keep the files in git and review them like code</li>
-            <li>A failed shell step stops the job</li>
+          <h2 id="pipelines-title">Declarative workflows in git</h2>
+          <p>Pipelines are ordered YAML step lists combining shell scripts and agents. Each agent is a Markdown file with front matter specifying its harness and model, so different steps can use different models without touching code.</p>
+          <ul class="spec-list">
+            <li>Edit pipeline and agent files directly in your repository</li>
+            <li>Review workflow and merge-policy changes via pull request</li>
+            <li>Fail closed: any failing shell check halts the run immediately</li>
+            <li>Resume failed or gated jobs from workspace checkpoints</li>
           </ul>
-          <a class="text-link" href="https://github.com/owainlewis/machinist/blob/main/docs/factory.md">Read about factory files <span aria-hidden="true">→</span></a>
+          <a class="text-link" href="https://github.com/owainlewis/machinist/blob/main/docs/factory.md">Read the factory file guide <span aria-hidden="true">→</span></a>
         </div>
         <div class="code-stack">
           <div class="code-window">
-            <div class="code-bar"><span>factory/pipelines/default.yaml</span></div>
-<pre><code><span class="c-key">description</span>: Implement, open a pull request, and run the merge gate.
+            <div class="code-bar"><span>factory/pipelines/default.yaml</span><span>YAML</span></div>
+<pre><code><span class="c-key">description</span>: Implement, open a PR, and run the merge gate.
 <span class="c-key">steps</span>:
   - <span class="c-key">name</span>: checkout
     <span class="c-key">run</span>: checkout.sh
@@ -68,51 +69,76 @@
   - <span class="c-key">name</span>: merge
     <span class="c-key">run</span>: machinist merge --without-review --require-gate</code></pre>
           </div>
-          <div class="code-window code-window-offset">
-            <div class="code-bar"><span>factory/agents/implement.md</span></div>
+          <div class="code-window">
+            <div class="code-bar"><span>factory/agents/implement.md</span><span>Markdown</span></div>
 <pre><code><span class="c-dim">---</span>
 <span class="c-key">harness</span>: claude
 <span class="c-dim">---</span>
 Implement the task on this branch.
-Add tests and run the repository's checks.</code></pre>
+Add tests and run the repository's checks before finishing.</code></pre>
           </div>
         </div>
       </section>
 
       <section class="section" aria-labelledby="features-title">
         <div class="section-head">
-          <span class="kicker">Features</span>
-          <h2 id="features-title">What Machinist does</h2>
+          <span class="kicker">Capabilities</span>
+          <h2 id="features-title">Built for real repositories</h2>
         </div>
         <div class="feature-grid">
-          <article><h3>Runs on your machines</h3><p>A runner is a small program that asks the control plane for work. Run it on a Mac, a VM, Docker (with optional gVisor) or Kubernetes, and host the control plane on a VM or Cloud Run.</p></article>
-          <article><h3>Choose the harness and model</h3><p>Use Claude Code, Codex, Antigravity or Pi. Choose a model for each step, or opt in to a cross-model review pipeline.</p></article>
-          <article><h3>Merge gate and PR Steward</h3><p>A read-only merge gate judges blast radius against your merge policy. Set <code>github.auto_merge: false</code> for observe mode, and let PR Steward fix failing CI or branch conflicts automatically.</p></article>
-          <article><h3>Gates and chained pipelines</h3><p>Pause between steps for human approval with a <code>gate:</code> step, or chain downstream deploy jobs with <code>trigger:</code> and <code>on_merge:</code>.</p></article>
-          <article><h3>GitHub Issues, Linear and MCP</h3><p>Start jobs by labeling a GitHub issue, assigning a Linear issue, running an automation on a schedule, or calling the built-in MCP server.</p></article>
-          <article><h3>Dashboard</h3><p>See each job, its status, live step output and merge-gate verdict. Track time to merge, success rate, token use and spend by model.</p></article>
+          <article>
+            <span class="cell-meta">Execution</span>
+            <h3>Runs on your machines</h3>
+            <p>Runners poll outbound from a Mac, Linux VM, hardened Docker container with optional gVisor, or Kubernetes. Host the control plane on a VM or Cloud Run.</p>
+          </article>
+          <article>
+            <span class="cell-meta">Harnesses</span>
+            <h3>Any harness, any model</h3>
+            <p>Use Claude Code, Codex, Antigravity, or Pi. Assign models per step, or opt in to a cross-model review pipeline recipe.</p>
+          </article>
+          <article>
+            <span class="cell-meta">Delivery</span>
+            <h3>Merge gate &amp; PR Steward</h3>
+            <p>A read-only merge gate evaluates blast radius against your policy. Set <code>github.auto_merge: false</code> for observe mode; PR Steward repairs failing CI and conflicts.</p>
+          </article>
+          <article>
+            <span class="cell-meta">Control flow</span>
+            <h3>Gates &amp; chained pipelines</h3>
+            <p>Pause between steps for human approval with a <code>gate:</code> step, or chain downstream deploy pipelines with <code>trigger:</code> and <code>on_merge:</code>.</p>
+          </article>
+          <article>
+            <span class="cell-meta">Intake</span>
+            <h3>GitHub Issues, Linear &amp; MCP</h3>
+            <p>Start jobs by labeling a GitHub issue, assigning a Linear issue, running a cron schedule, or calling the built-in MCP server with scoped tokens.</p>
+          </article>
+          <article>
+            <span class="cell-meta">Observability</span>
+            <h3>Live runs &amp; spend tracking</h3>
+            <p>Stream step output as it happens, inspect merge-gate verdicts, and track time to merge, success rates, token counts, and cost by model.</p>
+          </article>
         </div>
       </section>
 
       <section class="section api" aria-labelledby="api-title">
         <div class="section-head">
           <span class="kicker">Run API</span>
-          <h2 id="api-title">Start a job with one request</h2>
-          <p>Send a POST request to start a job. A tracker, a cron job or a webhook can do this. Each request has a key. If you send the same key twice, Machinist starts one job.</p>
+          <h2 id="api-title">Trigger jobs over HTTP</h2>
+          <p>Any tracker, cron job, or webhook can start a job with a single idempotent POST request. Sending the same key twice deduplicates cleanly to one job.</p>
         </div>
-        <div class="code-window code-window-wide">
-          <div class="code-bar"><span>Terminal</span></div>
+        <div class="code-window">
+          <div class="code-bar"><span>POST /machinist/run</span><span>HTTP</span></div>
 <pre><code><span class="c-dim">$</span> curl -X POST https://machinist.example.com/machinist/run \
     -H "Authorization: Bearer $TOKEN" \
     -d '{"key":"fix-1","vars":{"repo":"acme/web"},"prompt":"Fix the toast position"}'</code></pre>
         </div>
       </section>
 
-      <section class="final-cta">
-        <span class="brand-mark brand-mark-large" aria-hidden="true"><svg viewBox="0 0 64 64" aria-hidden="true"><rect x="14" y="16" width="26" height="8" rx="4" fill="#fff" fill-opacity=".45"/><rect x="19" y="28" width="26" height="8" rx="4" fill="#fff" fill-opacity=".72"/><rect x="24" y="40" width="26" height="8" rx="4" fill="#fff"/></svg></span>
-        <h2>Machinist is open source</h2>
-        <p>It uses the MIT License. You run it on your own machines.</p>
-        <div class="hero-actions">
+      <section class="final-cta" aria-labelledby="cta-title">
+        <div class="final-cta-copy">
+          <h2 id="cta-title">Machinist is open source</h2>
+          <p>MIT licensed, distributed as a single Go binary, and built to run entirely on machines you control.</p>
+        </div>
+        <div class="final-cta-actions">
           <a class="button button-light" href="/get-started/">Get started</a>
           <a class="button button-ghost" href="https://github.com/owainlewis/machinist/tree/main/docs">Read the docs</a>
         </div>
