@@ -41,8 +41,9 @@ file in your repository. It runs Codex on your VM every weekday at 9, and anyone
   that fails ends the run. There are no loops, branches or parallel steps inside a pipeline; a
   `gate` step can pause between steps for human approval, and a `trigger` step or `on_merge`
   rule can start a downstream pipeline as a linked child job.
-- **Jobs ship themselves.** The default pipeline has a second agent review the change, opens
-  a pull request, waits for its checks and merges it when the review is clean. A team that
+- **Jobs ship themselves.** The default pipeline implements the change, opens a pull request,
+  runs a read-only `merge-gate` against your merge policy, waits for CI checks, and merges
+  low-risk changes automatically (opt-in pipelines add a second-agent review step). A team that
   wants a person to merge sets `auto_merge: false`. How it ships is a prompt in the factory that a team edits. Branch
   protection and the GitHub token's permissions are the real limits on a step.
 - **Simple over clever.** Fewer settings, fewer pipelines, short docs.
@@ -98,11 +99,12 @@ Built and merged:
   (Claude Code, Codex, Pi or Antigravity), its model and its prompt.
 - Harness matching. Runners report which harnesses they have, and a job goes only to a
   runner that has the agents it needs.
-- Jobs that ship themselves: a second agent reviews the change, a read-only `merge-gate`
-  triages blast radius against `factory/prompts/merge-policy.md` or a repository's
-  `.machinist/merge-policy.md` (with observe mode when `github.auto_merge: false`), and
-  **PR Steward** automatically requeues bounded fix/rebase runs (`github.steward_retries`)
-  when CI checks fail or parallel merges introduce a branch conflict.
+- Jobs that ship themselves: the default pipeline implements, opens a pull request, and runs a
+  read-only `merge-gate` that triages blast radius against `factory/prompts/merge-policy.md` or
+  a repository's `.machinist/merge-policy.md` (with observe mode when `github.auto_merge: false`,
+  and opt-in pipelines for second-model review). **PR Steward** automatically requeues bounded
+  fix/rebase runs (`github.steward_retries`) when CI checks fail or parallel merges introduce a
+  branch conflict.
 - Linear. Delegating an issue to the Machinist app starts a job in the repository its project
   or team maps to. Machinist moves the issue as the job goes, and stops the job when the
   issue is unassigned or leaves In Progress.

@@ -4,18 +4,18 @@
 /* The same tokens as the web app: dark only, near-black greys, one indigo accent. */
 :root {
   color-scheme: dark;
-  --background: #161618;
-  --surface: #1d1d20;
-  --sidebar: #111113;
-  --muted: #26262b;
-  --border: #2f2f35;
-  --foreground: #ececef;
-  --muted-foreground: #a1a1aa;
-  --faint: #85858f;
-  --primary: #4c6ef5;
-  --info: #8aa5ff;
-  --success: #5bc489;
-  --review: #b9a0ff;
+  --background: #131418;
+  --surface: #181a1f;
+  --sidebar: #0e0f12;
+  --muted: #21232b;
+  --border: #292b33;
+  --foreground: #edeef2;
+  --muted-foreground: #999ca8;
+  --faint: #787b89;
+  --primary: #5e6ad2;
+  --info: #7e96ff;
+  --success: #4cc38a;
+  --review: #b298ff;
 
   font-family: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
   font-feature-settings: "cv11", "ss01";

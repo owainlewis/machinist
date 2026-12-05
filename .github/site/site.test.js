@@ -97,8 +97,8 @@ test('setup snippets match the quick start in the README', async () => {
   const copied = [...source.matchAll(/data-copy="([^"]+)"/g)].map(([, value]) => value.replaceAll('&amp;', '&').replaceAll('&quot;', '"'));
   assert.deepEqual(copied, [
     'curl -fsSL https://machinist.sh/install.sh | sh',
-    'machinist init',
-    'gh api user --jq .login',
+    'machinist init --repo owner/name --handle "$(gh api user --jq .login)" --login',
+    'machinist token create "$USER"',
     'GH_TOKEN=$(gh auth token) machinist start',
   ]);
   assert.doesNotMatch(source, /\bGo\b|\bgo build\b/);
@@ -157,7 +157,7 @@ test('public identity matches the web app: Inter, indigo and the stacked-runs ma
   const mark = await read('./favicon.svg');
   const socialCard = await read('./social-card.svg');
 
-  for (const token of ['--background: #161618', '--surface: #1d1d20', '--border: #2f2f35', '--primary: #4c6ef5']) {
+  for (const token of ['--background: #131418', '--surface: #181a1f', '--border: #292b33', '--primary: #5e6ad2']) {
     assert.ok(app.includes(token), `web app still uses ${token}`);
     assert.ok(styles.includes(token), `site uses ${token}`);
   }
