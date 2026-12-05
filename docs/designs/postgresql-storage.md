@@ -1,7 +1,7 @@
 # Spec 2: PostgreSQL Storage Backend & Multi-Revision Concurrency
 
 *   **Author:** Owain Lewis
-*   **Status:** Approved (Goldfish-reviewed)
+*   **Status:** Implemented
 *   **Date:** 2026-11-26
 *   **Issue:** ENG-214
 *   **Parent architecture:** [Production Cloud Run & PostgreSQL](production-cloud-run.md)

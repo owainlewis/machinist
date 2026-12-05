@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="Run Machinist on your computer in four steps: install it, initialize a factory, configure it and start the control plane and a runner.">
-    <meta name="theme-color" content="#161618">
+    <meta name="theme-color" content="#131418">
     <meta name="color-scheme" content="dark">
     <title>Get started | Machinist</title>
     <link rel="canonical" href="https://machinist.sh/get-started/">
@@ -27,7 +27,7 @@
       <section class="hero page-hero" aria-labelledby="page-title">
         <span class="kicker">Get started</span>
         <h1 id="page-title">Run Machinist on your computer</h1>
-        <p class="lede">Set up the control plane and a runner on your own machine in four steps. You need Git, the GitHub CLI and Claude Code. Sign in to the GitHub CLI and Claude Code first. You do not need a Machinist account.</p>
+        <p class="lede">Set up the control plane and a runner on your own machine in four steps. You need Git, the GitHub CLI and Claude Code (to use Codex, Pi or Antigravity instead, set <code>harness</code> in <code>factory/agents/*.md</code>). Sign in first. You do not need a Machinist account.</p>
       </section>
 
       <section class="section section-first" id="start" aria-label="Setup steps">
@@ -37,15 +37,15 @@
             <button class="copy-command" type="button" data-copy="curl -fsSL https://machinist.sh/install.sh | sh" aria-label="Copy install command"><code>curl -fsSL https://machinist.sh/install.sh | sh</code><span aria-live="polite">Copy</span></button>
           </li>
           <li>
-            <div><span class="step-index">02</span><h3>Initialize</h3><p>Make a new directory and keep it in git. Run this there. It writes the config, a runner and the starter steps.</p></div>
-            <button class="copy-command" type="button" data-copy="machinist init" aria-label="Copy initialize command"><code>machinist init</code><span aria-live="polite">Copy</span></button>
+            <div><span class="step-index">02</span><h3>Initialize</h3><p>Make a new directory and keep it in git. Replace <code>owner/name</code> with your repository and run this to write the config, a runner and the starter pipeline.</p></div>
+            <button class="copy-command" type="button" data-copy="machinist init --repo owner/name --handle &quot;$(gh api user --jq .login)&quot; --login" aria-label="Copy initialize command"><code>machinist init --repo owner/name --handle "$(gh api user --jq .login)" --login</code><span aria-live="polite">Copy</span></button>
           </li>
           <li>
-            <div><span class="step-index">03</span><h3>Configure</h3><p>In <code>config.yaml</code>, set <code>github.handle</code> to your GitHub login and list the repositories jobs may work on. In <code>runner.yaml</code>, set <code>env: []</code> and turn on <code>login: true</code>.</p></div>
-            <button class="copy-command" type="button" data-copy="gh api user --jq .login" aria-label="Copy command that prints your GitHub login"><code>gh api user --jq .login</code><span aria-live="polite">Copy</span></button>
+            <div><span class="step-index">03</span><h3>Create a token</h3><p>Create an operator token so you can sign in to the web app and call the run API.</p></div>
+            <button class="copy-command" type="button" data-copy="machinist token create &quot;$USER&quot;" aria-label="Copy command that creates an operator token"><code>machinist token create "$USER"</code><span aria-live="polite">Copy</span></button>
           </li>
           <li>
-            <div><span class="step-index">04</span><h3>Start</h3><p>Start the control plane. In a second terminal, run <code>GH_TOKEN=$(gh auth token) machinist runner start</code>. Make a token with <code>machinist token create "$USER"</code>. Sign in to the web app and select New job.</p></div>
+            <div><span class="step-index">04</span><h3>Start</h3><p>Start the control plane. In a second terminal, run <code>GH_TOKEN=$(gh auth token) machinist runner start</code>. Sign in to the web app with your token and select New job.</p></div>
             <button class="copy-command" type="button" data-copy="GH_TOKEN=$(gh auth token) machinist start" aria-label="Copy start command"><code>GH_TOKEN=$(gh auth token) machinist start</code><span aria-live="polite">Copy</span></button>
           </li>
         </ol>
@@ -56,12 +56,12 @@
         <div class="section-head">
           <span class="kicker">Next</span>
           <h2 id="next-title">Run it for a team</h2>
-          <p>When it works on your computer, move it to a server. Runners can sit on a VM or in Kubernetes.</p>
+          <p>When it works on your computer, move the control plane to a VM or Cloud Run, and attach runners on VMs, Docker or Kubernetes.</p>
         </div>
         <div class="feature-grid link-grid">
           <a href="https://github.com/owainlewis/machinist/blob/main/docs/vm-deployment.md"><h3>Run on a VM</h3><p>Run the control plane and a runner as services on one Linux server.</p><span class="text-link">Read the VM guide <span aria-hidden="true">→</span></span></a>
-          <a href="https://github.com/owainlewis/machinist/blob/main/docs/runners.md"><h3>Add runners</h3><p>Add runners on more machines, or in a Kubernetes cluster.</p><span class="text-link">Read about runners <span aria-hidden="true">→</span></span></a>
-          <a href="https://github.com/owainlewis/machinist/blob/main/docs/credentials.md"><h3>Credentials</h3><p>Give agents the keys they need, and nothing more.</p><span class="text-link">Read about credentials <span aria-hidden="true">→</span></span></a>
+          <a href="https://github.com/owainlewis/machinist/blob/main/docs/cloud-run.md"><h3>Run on Cloud Run</h3><p>Host the control plane on Cloud Run with PostgreSQL and GitHub OAuth.</p><span class="text-link">Read the Cloud Run guide <span aria-hidden="true">→</span></span></a>
+          <a href="https://github.com/owainlewis/machinist/blob/main/docs/runners.md"><h3>Add runners</h3><p>Attach local, Docker (with optional gVisor), or Kubernetes runners.</p><span class="text-link">Read about runners <span aria-hidden="true">→</span></span></a>
         </div>
       </section>
     </main>

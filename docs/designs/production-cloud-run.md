@@ -1,12 +1,12 @@
 # Production Team Deployment: Cloud Run, PostgreSQL, and Public Auth
 
 *   **Author:** Owain Lewis
-*   **Status:** Proposed
+*   **Status:** Implemented
 *   **Date:** 2026-11-26
 *   **Issues:** ENG-213, ENG-216, ENG-178
 *   **Detailed Auth & Access Spec (Single Source of Truth):** [Spec 1: Identity and Access Control](identity-and-access.md) *(implemented)*
-*   **Detailed PostgreSQL Storage Spec:** [Spec 2: PostgreSQL Storage Backend](postgresql-storage.md)
-*   **Detailed Cloud Run Packaging Spec:** [Spec 3: Cloud Run Packaging & Production Guide](cloud-run-packaging.md)
+*   **Detailed PostgreSQL Storage Spec:** [Spec 2: PostgreSQL Storage Backend](postgresql-storage.md) *(implemented)*
+*   **Detailed Cloud Run Packaging Spec:** [Spec 3: Cloud Run Packaging & Production Guide](cloud-run-packaging.md) *(implemented)*
 
 --------------------------------------------------------------------------------
 

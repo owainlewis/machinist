@@ -1,7 +1,7 @@
 # Spec 1: Identity and Access Control (Focused v1)
 
 *   **Author:** Owain Lewis
-*   **Status:** Proposed
+*   **Status:** Implemented
 *   **Date:** 2026-11-26
 *   **Issues:** ENG-216, ENG-178
 *   **Parent architecture:** [Production Cloud Run & PostgreSQL](production-cloud-run.md)
