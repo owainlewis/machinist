@@ -29,6 +29,14 @@ test("a new job is a run API request with a key of its own", () => {
     runRequest({ key: "ui-5", pipeline: "coding", repo: "owner/repo", prompt: "Fix it", harness: "", model: "opus" }),
     { key: "ui-5", pipeline: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it", model: "opus" },
   );
+  assert.deepEqual(
+    runRequest({ key: "ui-6", pipeline: "coding", repo: "owner/repo", baseBranch: "  release/1.2  ", prompt: "Fix it" }),
+    { key: "ui-6", pipeline: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it", base_branch: "release/1.2" },
+  );
+  assert.deepEqual(
+    runRequest({ key: "ui-7", pipeline: "coding", repo: "owner/repo", baseBranch: "   ", prompt: "Fix it" }),
+    { key: "ui-7", pipeline: "coding", vars: { repo: "owner/repo" }, prompt: "Fix it" },
+  );
 });
 
 test("a job needs a pipeline, a repository and a prompt", () => {
@@ -65,6 +73,9 @@ test("a retry of the same fields keeps its key and an edit gets a new one", () =
   assert.equal(keyFor(withHarness, { repo: "owner/repo", prompt: "Fix it", harness: " codex ", model: "" }, make), withHarness);
   const withModel = keyFor(withHarness, { repo: "owner/repo", prompt: "Fix it", harness: "codex", model: "gpt-5-codex" }, make);
   assert.equal(withModel.key, "ui-4");
+  const withBase = keyFor(withModel, { repo: "owner/repo", prompt: "Fix it", harness: "codex", model: "gpt-5-codex", base_branch: "develop" }, make);
+  assert.equal(withBase.key, "ui-5");
+  assert.equal(keyFor(withBase, { repo: "owner/repo", prompt: "Fix it", harness: "codex", model: "gpt-5-codex", base_branch: " develop " }, make), withBase);
 });
 
 test("pipelineInputs, initialInputValues, canStart and runRequest handle declared pipeline inputs", () => {

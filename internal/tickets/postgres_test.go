@@ -508,11 +508,17 @@ func TestPostgresMigrationV9AddsParentAndMergeSHAColumns(t *testing.T) {
 }
 
 func TestPostgresMigrationV10AddsPendingTriggersTable(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 10 {
-		t.Fatalf("latest postgres migration = v%d, want v10", last.version)
+	var v10 *postgresMigration
+	for i := range postgresMigrations {
+		if postgresMigrations[i].version == 10 {
+			v10 = &postgresMigrations[i]
+			break
+		}
 	}
-	joined := strings.Join(last.statements, "\n")
+	if v10 == nil {
+		t.Fatal("missing postgres migration v10")
+	}
+	joined := strings.Join(v10.statements, "\n")
 	for _, want := range []string{
 		`CREATE TABLE IF NOT EXISTS pending_triggers`,
 		`id BIGSERIAL PRIMARY KEY`,
@@ -522,6 +528,22 @@ func TestPostgresMigrationV10AddsPendingTriggersTable(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v10 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV11AddsBaseBranchColumns(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 11 {
+		t.Fatalf("latest postgres migration = v%d, want v11", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS base_branch TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE automations ADD COLUMN IF NOT EXISTS base_branch TEXT NOT NULL DEFAULT ''`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v11 migration missing %q:\n%s", want, joined)
 		}
 	}
 }
@@ -698,4 +720,93 @@ func TestConcurrentScheduleContentionInAddInputAndStewardRequeue(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestConcurrentIssueContentionInRerunAndReply(t *testing.T) {
+	ctx := t.Context()
+
+	for _, mode := range []string{"Rerun", "Reply"} {
+		t.Run(mode+" vs CreateTicket", func(t *testing.T) {
+			store := openStore(t)
+			for i := range 10 {
+				issueNum := 500 + i
+				firstReq := request(fmt.Sprintf("race:issue:%s:first:%d", mode, i))
+				firstReq.Source = "github"
+				firstReq.IssueNumber = issueNum
+				first, created, err := store.CreateTicket(ctx, firstReq)
+				if err != nil || !created {
+					t.Fatalf("iter %d: create first: created=%v err=%v", i, created, err)
+				}
+				if _, _, err := store.Apply(ctx, first.ID, StateWorking, Transition{State: StateFailed}); err != nil {
+					t.Fatal(err)
+				}
+
+				beforeEntries, err := store.Entries(ctx, first.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				replyKey := fmt.Sprintf("race:issue:%s:reply:%d", mode, i)
+
+				var wg sync.WaitGroup
+				var reopenErr error
+				var second Ticket
+				var secondCreated bool
+				var secondErr error
+
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					if mode == "Rerun" {
+						_, reopenErr = store.Rerun(ctx, first.ID, "alice")
+					} else {
+						_, reopenErr = store.Reply(ctx, first.ID, "alice", []Comment{{Body: "Try again", Key: replyKey}})
+					}
+				}()
+				go func() {
+					defer wg.Done()
+					secondReq := request(fmt.Sprintf("race:issue:%s:second:%d", mode, i))
+					secondReq.Source = "github"
+					secondReq.IssueNumber = issueNum
+					second, secondCreated, secondErr = store.CreateTicket(ctx, secondReq)
+				}()
+				wg.Wait()
+
+				if secondErr != nil {
+					t.Fatalf("iter %d: CreateTicket err = %v", i, secondErr)
+				}
+				switch {
+				case reopenErr == nil:
+					if secondCreated {
+						t.Fatalf("iter %d: both %s and CreateTicket made an active ticket for issue %d", i, mode, issueNum)
+					}
+					if second.ID != first.ID {
+						t.Fatalf("iter %d: CreateTicket returned %s, want %s", i, second.ID, first.ID)
+					}
+				case errors.Is(reopenErr, ErrStillWorking):
+					if !secondCreated || second.ID == first.ID {
+						t.Fatalf("iter %d: %s got ErrStillWorking without second ticket created (second=%+v created=%v)", i, mode, second, secondCreated)
+					}
+					gotFirst, err := store.Ticket(ctx, first.ID)
+					if err != nil || gotFirst.State != StateFailed {
+						t.Fatalf("iter %d: first ticket after ErrStillWorking = (%+v, %v), want failed", i, gotFirst, err)
+					}
+					afterEntries, err := store.Entries(ctx, first.ID)
+					if err != nil || len(afterEntries) != len(beforeEntries) {
+						t.Fatalf("iter %d: entries len = %d, want %d (err=%v)", i, len(afterEntries), len(beforeEntries), err)
+					}
+					var touches int
+					if err := store.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM human_touches WHERE ticket_id=?`, first.ID).Scan(&touches); err != nil || touches != 0 {
+						t.Fatalf("iter %d: human_touches = %d, err = %v, want 0", i, touches, err)
+					}
+					if mode == "Reply" {
+						if _, err := store.TicketBySourceKey(ctx, replyKey); !errors.Is(err, ErrNotFound) {
+							t.Fatalf("iter %d: fresh Reply key recorded despite ErrStillWorking: err=%v", i, err)
+						}
+					}
+				default:
+					t.Fatalf("iter %d: unexpected %s err = %v", i, mode, reopenErr)
+				}
+			}
+		})
+	}
 }

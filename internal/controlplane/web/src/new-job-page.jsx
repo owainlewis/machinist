@@ -82,6 +82,7 @@ export function NewJobPage({ role = "admin", onSignedOut }) {
   const [options, setOptions] = useState(null);
   const [pipeline, setPipeline] = useState("");
   const [repo, setRepo] = useState("");
+  const [baseBranch, setBaseBranch] = useState("");
   const [inputs, setInputs] = useState({});
   const [harness, setHarness] = useState("");
   const [model, setModel] = useState("");
@@ -162,13 +163,14 @@ export function NewJobPage({ role = "admin", onSignedOut }) {
     setPending(true);
     setError("");
     const fields = declaredInputs.length > 0 ? { pipeline, repo, prompt, inputs } : { pipeline, repo, prompt };
+    if (baseBranch.trim()) fields.base_branch = baseBranch.trim();
     if (harness.trim()) fields.harness = harness.trim();
     if (model.trim()) fields.model = model.trim();
     lastKey.current = keyFor(lastKey.current, fields);
     try {
       const job = await api("/machinist/run", {
         method: "POST",
-        body: runRequest({ key: lastKey.current.key, pipeline, repo, prompt, inputs, pipelineInputs: declaredInputs, harness, model }),
+        body: runRequest({ key: lastKey.current.key, pipeline, repo, baseBranch, prompt, inputs, pipelineInputs: declaredInputs, harness, model }),
       });
       if (mounted.current) window.location.hash = jobHref(job.id);
     } catch (failure) {
@@ -196,11 +198,25 @@ export function NewJobPage({ role = "admin", onSignedOut }) {
       </p>
     )}
     {options && options.repositories.length > 0 && <form className="new-job" onSubmit={submit}>
-      <div>
-        <label className="field-label" htmlFor="new-job-repo">Repository</label>
-        <Select id="new-job-repo" value={repo} onChange={setRepo} disabled={pending || !options.repositories.length}>
-          {options.repositories.map(name => <option key={name} value={name}>{name}</option>)}
-        </Select>
+      <div className="new-job-fields-row">
+        <div>
+          <label className="field-label" htmlFor="new-job-repo">Repository</label>
+          <Select id="new-job-repo" value={repo} onChange={setRepo} disabled={pending || !options.repositories.length}>
+            {options.repositories.map(name => <option key={name} value={name}>{name}</option>)}
+          </Select>
+        </div>
+        <div>
+          <label className="field-label" htmlFor="new-job-base-branch">Base branch <span className="field-optional">(optional)</span></label>
+          <input
+            id="new-job-base-branch"
+            className="field-control"
+            value={baseBranch}
+            onChange={event => setBaseBranch(event.target.value)}
+            onKeyDown={submitOnShortcut}
+            placeholder="Repository default branch"
+            disabled={pending}
+          />
+        </div>
       </div>
       <div>
         <label className="field-label" htmlFor="new-job-pipeline">Pipeline</label>

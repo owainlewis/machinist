@@ -8,10 +8,13 @@ step after this one decides whether it merges, so do not merge here.
 The step has already pushed the branch, and it ends before this agent when
 there is nothing to push, so never push here.
 
-1. Open one pull request for the branch with `gh pr create`. It is ready for
-   review, not a draft. If the branch already has an open pull request, update
-   its title and body instead. If the repository has a pull request template,
-   fill it in. Otherwise write:
+1. Open one pull request for the branch with `gh pr create`. When
+   `$MACHINIST_BASE_BRANCH` is set and non-empty, pass
+   `--base "$MACHINIST_BASE_BRANCH"` to `gh pr create` so the pull request
+   targets that branch; otherwise omit `--base` to target the repository's
+   default branch. It is ready for review, not a draft. If the branch already
+   has an open pull request, update its title and body instead. If the repository
+   has a pull request template, fill it in. Otherwise write:
    - A title that says what the change does, in under 70 characters.
    - **Summary:** what changed and why, in plain words a reviewer can check
      against the diff. Name the files that matter.

@@ -92,6 +92,9 @@ type Watch struct {
 	// leaves the pull request for a person. It is empty for a watch an older
 	// Machinist started.
 	Head string `json:"head,omitempty"`
+	// BaseBranch is the pull request's custom target base branch, or empty
+	// when targeting the repository's default branch.
+	BaseBranch string `json:"base_branch,omitempty"`
 	// UnknownSince is when LookOnce first waited on GitHub reporting
 	// MergeStateStatus == "UNKNOWN" after checks had passed.
 	UnknownSince time.Time `json:"unknown_since,omitzero"`
@@ -193,7 +196,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		return leaveOpen(pr, "the branch has commits pushed after the review"), nil
 	}
 	if pr.MergeStateStatus == "DIRTY" {
-		return mergeConflict(pr, "the branch has merge conflicts with the base branch"), nil
+		return mergeConflict(pr, baseConflictMessage(watch.BaseBranch)), nil
 	}
 	checks, err := github.Checks(ctx)
 	if err != nil {
@@ -274,7 +277,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			return leaveOpen(pr, "the branch has commits pushed after the review"), nil
 		}
 		if pr.MergeStateStatus == "DIRTY" {
-			return mergeConflict(pr, "the branch has merge conflicts with the base branch"), nil
+			return mergeConflict(pr, baseConflictMessage(watch.BaseBranch)), nil
 		}
 		if pr.MergeStateStatus == "UNKNOWN" {
 			return waitForMergeState(pr, watch, now), nil
@@ -284,7 +287,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		}
 	}
 	if watch.Updates == maxBranchUpdates {
-		return leaveOpen(pr, "the branch fell behind the default branch three times"), nil
+		return leaveOpen(pr, baseBehindMessage(watch.BaseBranch)), nil
 	}
 	if err := github.UpdateBranch(ctx); err != nil {
 		if isTransient(ctx, err) {
@@ -313,8 +316,22 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		}
 		return leaveOpen(pr, updateDetail), nil
 	}
-	next := Watch{Hold: watch.Hold, Since: now, Seen: names, OldHead: pr.HeadRefOid, Updates: watch.Updates + 1, Head: watch.Head}
+	next := Watch{Hold: watch.Hold, Since: now, Seen: names, OldHead: pr.HeadRefOid, Updates: watch.Updates + 1, Head: watch.Head, BaseBranch: watch.BaseBranch}
 	return Look{Outcome: Waiting, Watch: next, Log: "updated the branch"}, nil
+}
+
+func baseConflictMessage(baseBranch string) string {
+	if baseBranch != "" {
+		return fmt.Sprintf("the branch has merge conflicts with base branch %q", baseBranch)
+	}
+	return "the branch has merge conflicts with the base branch"
+}
+
+func baseBehindMessage(baseBranch string) string {
+	if baseBranch != "" {
+		return fmt.Sprintf("the branch fell behind base branch %q three times", baseBranch)
+	}
+	return "the branch fell behind the base branch three times"
 }
 
 func waiting(watch Watch) Look { return Look{Outcome: Waiting, Watch: watch} }

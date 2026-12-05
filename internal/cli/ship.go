@@ -57,7 +57,7 @@ func newPushCommand(options *commandOptions) *cobra.Command {
 		Use:   "push",
 		Short: "Push the job's branch to origin, inside a step",
 		Long: "Push HEAD to origin and track it. When the push fails, the step fails and says what GitHub answered, " +
-			"and the commits beyond origin/HEAD are saved as " + protocol.PatchFile + " in the control directory, " +
+			"and the commits beyond $MACHINIST_BASE_REF (or origin/HEAD) are saved as " + protocol.PatchFile + " in the control directory, " +
 			"which the job page links to, for git am. A branch with merge commits is saved as one commit of " +
 			"everything it changed, so a merge's conflict resolution is kept.",
 		Args: cobra.NoArgs,
@@ -66,11 +66,15 @@ func newPushCommand(options *commandOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			base := os.Getenv("MACHINIST_BASE_REF")
+			if base == "" {
+				base = protocol.DefaultBaseRef
+			}
 			return ship.Push(command.Context(), ship.PushOptions{
 				Git:   runGit,
 				Log:   options.stdout,
 				Patch: filepath.Join(control, protocol.PatchFile),
-				Base:  "origin/HEAD",
+				Base:  base,
 			})
 		},
 	}
@@ -119,6 +123,11 @@ func newGateCommand(options *commandOptions) *cobra.Command {
 				return err
 			}
 			if tripwire {
+				if !command.Flags().Changed("base") {
+					if envBase := os.Getenv("MACHINIST_BASE_REF"); envBase != "" {
+						base = envBase
+					}
+				}
 				findings, err := ship.CheckTripwire(command.Context(), runGit, base)
 				if err != nil {
 					return err

@@ -1,5 +1,6 @@
 import React, { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Download, LoaderCircle, Minus, Play, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, Download, LoaderCircle, Minus, Play, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
+import { copyText } from "@/lib/clipboard";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
 import { harnessList, labelList, waitingForRunner } from "./agents.js";
@@ -254,7 +255,10 @@ function JobDetailSkeleton() {
   return <div className="page-skeleton job-skeleton" role="status" aria-busy="true">
     <span className="sr-only">Loading job</span>
     <div className="job-head" aria-hidden="true">
-      <span className="skeleton skeleton-page-title" style={{ width: "320px", maxWidth: "70%" }} />
+      <div className="job-head-title">
+        <span className="skeleton skeleton-page-title" style={{ width: "320px", maxWidth: "70%" }} />
+        <span className="skeleton skeleton-meta" style={{ width: "160px" }} />
+      </div>
       <div className="job-actions">
         <span className="skeleton skeleton-pill" style={{ width: "78px" }} />
         <span className="skeleton skeleton-button-sm" style={{ width: "84px" }} />
@@ -679,6 +683,51 @@ function ChainedPipelines({ children = [], parentTitle = "" }) {
   </section>;
 }
 
+// CopyJobID shows the raw job ID beside a compact button that copies it to the
+// clipboard and confirms with brief "Copied" feedback.
+function CopyJobID({ jobID }) {
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState("");
+  const timerRef = useRef(null);
+
+  useEffect(() => {
+    window.clearTimeout(timerRef.current);
+    setCopied(false);
+    setCopyError("");
+  }, [jobID]);
+
+  useEffect(() => () => { window.clearTimeout(timerRef.current); }, []);
+
+  async function handleCopy() {
+    setCopyError("");
+    try {
+      await copyText(jobID);
+      setCopied(true);
+      window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+      setCopyError("Could not copy job ID");
+    }
+  }
+
+  return <div className="job-id-row">
+    <code className="job-id-value">{jobID}</code>
+    <button
+      type="button"
+      className={`job-id-copy${copied ? " job-id-copy-copied" : ""}`}
+      onClick={handleCopy}
+      aria-label={copied ? `Copied job ID ${jobID}` : `Copy job ID ${jobID}`}
+      title={copied ? "Copied" : "Copy job ID"}
+    >
+      {copied ? <Check className="size-3" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
+      <span>{copied ? "Copied" : "Copy"}</span>
+    </button>
+    <span className="sr-only" role="status" aria-live="polite">{copied ? "Copied job ID" : ""}</span>
+    {copyError && <span className="job-id-copy-error" role="alert">{copyError}</span>}
+  </div>;
+}
+
 export function JobView({ detail, role = "admin", error = "", onRetry, retrying = false, onChange, onSignedOut }) {
   const canRun = role !== "viewer";
   const isAdmin = role === "admin";
@@ -719,7 +768,10 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
     {error && <ErrorBanner message={error} onRetry={onRetry} retrying={retrying} />}
     <header className="job-head">
-      <h1>{ticket.title || ticket.id}</h1>
+      <div className="job-head-title">
+        <h1>{ticket.title || ticket.id}</h1>
+        {ticket.id && <CopyJobID jobID={ticket.id} />}
+      </div>
       <div className="job-actions">
         <State value={state} />
         {canRun && finished && <RunAgain ticketID={ticket.id} fromStep={retryStep} onDone={onChange} onSignedOut={onSignedOut} />}
@@ -731,6 +783,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <div><dt>Source</dt><dd className="job-source"><Source source={ticket.source} />{original && <a href={original} target="_blank" rel="noreferrer">{sourceLinkText(original)}<ArrowUpRight className="size-3.5" aria-hidden="true" /></a>}</dd></div>
       {parentID && <div><dt>Parent job</dt><dd><a className="job-parent-link" href={jobHref(parentID)}>{parentID}</a></dd></div>}
       <div><dt>Repository</dt><dd>{ticket.repo}</dd></div>
+      {ticket.base_branch && <div><dt>Base branch</dt><dd><code>{ticket.base_branch}</code></dd></div>}
       <div><dt>Pipeline</dt><dd>{ticket.pipeline || ticket.preset || ticket.agent}</dd></div>
       {runsOn.length > 0 && <div><dt>Runs on</dt><dd><span className="runner-labels">{runsOn.map(label => <span key={label} className="runner-label">{label}</span>)}</span></dd></div>}
       {jobInputs.length > 0 && <div><dt>Inputs</dt><dd><span className="job-inputs">{jobInputs.map(([name, value]) => <span key={name} className="job-input"><code>{name}</code><span>{value}</span></span>)}</span></dd></div>}

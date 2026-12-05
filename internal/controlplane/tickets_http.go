@@ -870,17 +870,18 @@ func (s *Server) listAutomations(w http.ResponseWriter, r *http.Request, _ strin
 }
 
 type automationRequest struct {
-	Name     string            `json:"name"`
-	Repo     string            `json:"repo"`
-	Pipeline string            `json:"pipeline"`
-	Preset   string            `json:"preset"`
-	Prompt   string            `json:"prompt"`
-	Schedule string            `json:"schedule"`
-	Timezone string            `json:"timezone"`
-	Harness  string            `json:"harness"`
-	Model    string            `json:"model"`
-	RunsOn   []string          `json:"runs_on,omitempty"`
-	Vars     map[string]string `json:"vars,omitempty"`
+	Name       string            `json:"name"`
+	Repo       string            `json:"repo"`
+	BaseBranch string            `json:"base_branch,omitempty"`
+	Pipeline   string            `json:"pipeline"`
+	Preset     string            `json:"preset"`
+	Prompt     string            `json:"prompt"`
+	Schedule   string            `json:"schedule"`
+	Timezone   string            `json:"timezone"`
+	Harness    string            `json:"harness"`
+	Model      string            `json:"model"`
+	RunsOn     []string          `json:"runs_on,omitempty"`
+	Vars       map[string]string `json:"vars,omitempty"`
 }
 
 func (s *Server) resolveConnectedRepo(r *http.Request, repo string) (string, error) {
@@ -907,6 +908,9 @@ func (s *Server) validateAutomationInput(r *http.Request, name string, req autom
 	}
 	canonicalRepo, err := s.resolveConnectedRepo(r, repo)
 	if err != nil {
+		return tickets.Automation{}, http.StatusBadRequest, err
+	}
+	if err := protocol.ValidateBaseBranch(req.BaseBranch); err != nil {
 		return tickets.Automation{}, http.StatusBadRequest, err
 	}
 	preset, err := sources.ResolvePipelineAlias(req.Pipeline, req.Preset)
@@ -957,17 +961,18 @@ func (s *Server) validateAutomationInput(r *http.Request, name string, req autom
 		return tickets.Automation{}, http.StatusBadRequest, errors.New("timezone requires schedule")
 	}
 	return tickets.Automation{
-		Name:     name,
-		Repo:     canonicalRepo,
-		Pipeline: preset,
-		Preset:   preset,
-		Prompt:   prompt,
-		Schedule: schedule,
-		Timezone: timezone,
-		Harness:  harnessName,
-		Model:    model,
-		RunsOn:   runsOn,
-		Vars:     vars,
+		Name:       name,
+		Repo:       canonicalRepo,
+		BaseBranch: req.BaseBranch,
+		Pipeline:   preset,
+		Preset:     preset,
+		Prompt:     prompt,
+		Schedule:   schedule,
+		Timezone:   timezone,
+		Harness:    harnessName,
+		Model:      model,
+		RunsOn:     runsOn,
+		Vars:       vars,
 	}, http.StatusOK, nil
 }
 
@@ -1047,14 +1052,15 @@ func (s *Server) deleteAutomation(w http.ResponseWriter, r *http.Request, tokenN
 
 func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, tokenName string) {
 	var request struct {
-		Prompt   *string            `json:"prompt"`
-		Repo     *string            `json:"repo"`
-		Pipeline *string            `json:"pipeline"`
-		Preset   *string            `json:"preset"`
-		Harness  *string            `json:"harness"`
-		Model    *string            `json:"model"`
-		RunsOn   *[]string          `json:"runs_on"`
-		Vars     *map[string]string `json:"vars"`
+		Prompt     *string            `json:"prompt"`
+		Repo       *string            `json:"repo"`
+		BaseBranch *string            `json:"base_branch"`
+		Pipeline   *string            `json:"pipeline"`
+		Preset     *string            `json:"preset"`
+		Harness    *string            `json:"harness"`
+		Model      *string            `json:"model"`
+		RunsOn     *[]string          `json:"runs_on"`
+		Vars       *map[string]string `json:"vars"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -1084,6 +1090,14 @@ func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, tokenName
 			return
 		}
 		overrides.Repo = canonicalRepo
+	}
+	if request.BaseBranch != nil {
+		if err := protocol.ValidateBaseBranch(*request.BaseBranch); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		overrides.BaseBranch = *request.BaseBranch
+		overrides.OverrideBaseBranch = true
 	}
 	if request.Pipeline != nil || request.Preset != nil {
 		var p, leg string

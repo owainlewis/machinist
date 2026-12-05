@@ -62,8 +62,17 @@ func agentTurn(control, name string) (system, task string, agent harness.Agent, 
 	if err != nil {
 		return "", "", harness.Agent{}, fmt.Errorf("MACHINIST_HARNESS: %w", err)
 	}
-	parts := []string{fmt.Sprintf("You are working in a clone of %s on branch %s.\nThe control directory is %s. Files named below without a path are there.",
-		os.Getenv("MACHINIST_REPO"), os.Getenv("MACHINIST_BRANCH"), control)}
+	header := fmt.Sprintf("You are working in a clone of %s on branch %s.",
+		os.Getenv("MACHINIST_REPO"), os.Getenv("MACHINIST_BRANCH"))
+	if baseBranch := os.Getenv("MACHINIST_BASE_BRANCH"); baseBranch != "" {
+		baseRef := os.Getenv("MACHINIST_BASE_REF")
+		if baseRef == "" {
+			baseRef = protocol.BaseRef(baseBranch)
+		}
+		header += fmt.Sprintf("\nThe target base branch is %s (base ref: %s).", baseBranch, baseRef)
+	}
+	header += fmt.Sprintf("\nThe control directory is %s. Files named below without a path are there.", control)
+	parts := []string{header}
 	if rules, err := os.ReadFile(filepath.Join(control, "prompts", "rules.md")); err == nil && strings.TrimSpace(string(rules)) != "" {
 		parts = append(parts, strings.TrimSpace(string(rules)))
 	}

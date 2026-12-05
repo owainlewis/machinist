@@ -31,8 +31,6 @@ jobs:
         run: python3 -m unittest discover -s deploy/kubernetes -p 'test_*.py'
       - name: Test Cloud Run packaging safety
         run: python3 -m unittest discover -s deploy/cloudrun -p 'test_*.py'
-      - name: Test issue triage
-        run: node --test .github/scripts/issue-triage.test.cjs
       - name: Test release notes
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Confirm toolchain

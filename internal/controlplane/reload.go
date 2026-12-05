@@ -623,7 +623,7 @@ func presetsEqual(a, b factory.Preset) bool {
 }
 
 func automationsEqual(a, b factory.Automation) bool {
-	if a.Name != b.Name || a.Repo != b.Repo || a.Preset != b.Preset || a.Harness != b.Harness || a.Model != b.Model || a.Prompt != b.Prompt || !slices.Equal(a.RunsOn, b.RunsOn) || !maps.Equal(a.Vars, b.Vars) {
+	if a.Name != b.Name || a.Repo != b.Repo || a.BaseBranch != b.BaseBranch || a.Preset != b.Preset || a.Harness != b.Harness || a.Model != b.Model || a.Prompt != b.Prompt || !slices.Equal(a.RunsOn, b.RunsOn) || !maps.Equal(a.Vars, b.Vars) {
 		return false
 	}
 	if (a.Cron == nil) != (b.Cron == nil) {

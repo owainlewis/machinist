@@ -28,16 +28,17 @@ type job struct {
 	Key string `json:"key"`
 	// Source is where the job came from: web, api, schedule, or a tracker
 	// such as linear. SourceURL links to the original issue or message.
-	Source    string            `json:"source"`
-	SourceURL string            `json:"source_url,omitempty"`
-	Pipeline  string            `json:"pipeline"`
-	Preset    string            `json:"preset"`
-	Harness   string            `json:"harness,omitempty"`
-	Model     string            `json:"model,omitempty"`
-	Vars      map[string]string `json:"vars"`
-	RunsOn    []string          `json:"runs_on,omitempty"`
-	Title     string            `json:"title"`
-	State     string            `json:"state"`
+	Source     string            `json:"source"`
+	SourceURL  string            `json:"source_url,omitempty"`
+	Pipeline   string            `json:"pipeline"`
+	Preset     string            `json:"preset"`
+	BaseBranch string            `json:"base_branch,omitempty"`
+	Harness    string            `json:"harness,omitempty"`
+	Model      string            `json:"model,omitempty"`
+	Vars       map[string]string `json:"vars"`
+	RunsOn     []string          `json:"runs_on,omitempty"`
+	Title      string            `json:"title"`
+	State      string            `json:"state"`
 	// Gate holds the active approval gate while waiting, or the most recent
 	// gate decision metadata once decided.
 	Gate     *tickets.Gate  `json:"gate,omitempty"`
@@ -106,6 +107,7 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 		SourceURL:         ticket.SourceURL,
 		Pipeline:          ticket.Agent,
 		Preset:            ticket.Agent,
+		BaseBranch:        ticket.BaseBranch,
 		Harness:           ticket.Harness,
 		Model:             ticket.Model,
 		Vars:              vars,

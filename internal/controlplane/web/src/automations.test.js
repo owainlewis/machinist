@@ -116,3 +116,26 @@ test("automation helpers validate, serialize, and override pipeline vars", () =>
   assert.equal(canRunAutomation("Go", { environment: "" }, declared), false);
   assert.equal(canRunAutomation("Go", { environment: "prod" }, declared), true);
 });
+
+test("automation helpers serialize and override optional base_branch", () => {
+  assert.deepEqual(
+    automationPayload({ name: "release-check", repo: "owner/app", base_branch: " release/2.0 ", pipeline: "default", prompt: "Verify release" }),
+    { name: "release-check", repo: "owner/app", base_branch: "release/2.0", pipeline: "default", harness: "", model: "", schedule: "", timezone: "", prompt: "Verify release" },
+  );
+  assert.deepEqual(
+    automationPayload({ name: "release-check", repo: "owner/app", base_branch: "  ", pipeline: "default", prompt: "Verify release" }),
+    { name: "release-check", repo: "owner/app", pipeline: "default", harness: "", model: "", schedule: "", timezone: "", prompt: "Verify release" },
+  );
+  const saved = { repo: "owner/app", base_branch: "develop", pipeline: "default", harness: "", model: "", prompt: "Verify" };
+  assert.equal(isRunEdited({ repo: "owner/app", base_branch: "develop", pipeline: "default", harness: "", model: "", prompt: "Verify" }, saved), false);
+  assert.equal(runAutomationBody({ repo: "owner/app", base_branch: "develop", pipeline: "default", harness: "", model: "", prompt: "Verify" }, saved), undefined);
+  assert.equal(isRunEdited({ repo: "owner/app", base_branch: "staging", pipeline: "default", harness: "", model: "", prompt: "Verify" }, saved), true);
+  assert.deepEqual(
+    runAutomationBody({ repo: "owner/app", base_branch: "staging", pipeline: "default", harness: "", model: "", prompt: "Verify" }, saved),
+    { base_branch: "staging" },
+  );
+  assert.deepEqual(
+    runAutomationBody({ repo: "owner/app", base_branch: "", pipeline: "default", harness: "", model: "", prompt: "Verify" }, saved),
+    { base_branch: "" },
+  );
+});
