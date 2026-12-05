@@ -22,6 +22,6 @@
     "@vitejs/plugin-react": "6.3.0",
     "jsdom": "^31.0.1",
     "tailwindcss": "4.3.5",
-    "vite": "8.3.8"
+    "vite": "8.4.0"
   }
 }
