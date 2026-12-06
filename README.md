@@ -31,7 +31,7 @@ early-access, open-source software.
 Send the work to the [run API](docs/run-api.md), or let an automation or issue tracker start it. The job works on its own branch, and the default pipeline opens one pull request.
 Each step runs headless without mid-step Q&A; add a [`gate:` step](docs/factory.md#approval-gates) to a pipeline when you want a job to pause for human approval before continuing.
 
-See [Vision](VISION.md) for what Machinist is for, where it is, and what comes next.
+See [Vision](VISION.md) for what Machinist is for and the design principles behind it.
 
 ## Install
 
@@ -225,7 +225,7 @@ runs. See [Architecture](ARCHITECTURE.md).
 | Guide | What it covers |
 | --- | --- |
 | [Documentation](docs/README.md) | The full list |
-| [Vision](VISION.md) | What Machinist is for, where it is, and what comes next |
+| [Vision](VISION.md) | What Machinist is for and the design principles behind it |
 | [Run API](docs/run-api.md) | Starting jobs from any system |
 | [MCP](docs/mcp.md) | Letting bots list, run, watch and cancel jobs over MCP |
 | [GitHub Issues](docs/github-issues.md) | Starting jobs by labeling GitHub issues |
