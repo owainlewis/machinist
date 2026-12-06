@@ -617,6 +617,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tickets/{id}/rerun", s.requireScope(tickets.ScopeRun, s.rerunTicket))
 	mux.HandleFunc("POST /api/v1/tickets/{id}/approve", s.requireScope(tickets.ScopeRun, s.approveTicket))
 	mux.HandleFunc("POST /api/v1/tickets/{id}/deny", s.requireScope(tickets.ScopeRun, s.denyTicket))
+	mux.HandleFunc("POST /api/v1/tickets/{id}/merge", s.requireScope(tickets.ScopeRun, s.mergeTicket))
 	mux.HandleFunc("GET /api/v1/runs/{id}/events", s.requireScope(tickets.ScopeRead, s.runEvents))
 	mux.HandleFunc("GET /api/v1/runs/{id}/patch", s.requireScope(tickets.ScopeRead, s.runPatch))
 	mux.HandleFunc("GET /api/v1/ledger", s.requireScope(tickets.ScopeRead, s.ledger))

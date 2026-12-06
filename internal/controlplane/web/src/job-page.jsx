@@ -1,5 +1,5 @@
 import React, { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, CopyPlus, Download, LoaderCircle, Minus, Play, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, CopyPlus, Download, GitMerge, LoaderCircle, Minus, Play, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
@@ -490,6 +490,36 @@ function CancelJob({ ticketID, onDone, onSignedOut }) {
   </div>;
 }
 
+// MergePRButton merges a held job's open pull request from the job page, so a
+// person can clear a "needs you" merge hold without opening GitHub.
+function MergePRButton({ ticketID, onDone, onSignedOut }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function merge() {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/api/v1/tickets/${encodeURIComponent(ticketID)}/merge`, { method: "POST" });
+      await onDone?.();
+    } catch (failure) {
+      if (failure instanceof SignedOutError) {
+        onSignedOut?.();
+        return;
+      }
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="merge-pr-button">
+    <Button variant="default" size="sm" onClick={merge} disabled={busy} aria-busy={busy || undefined}>
+      {busy ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <GitMerge className="size-3.5" aria-hidden="true" />}
+      {busy ? "Merging" : "Merge PR"}
+    </Button>
+    {error && <p className="form-error" role="alert">{error}</p>}
+  </div>;
+}
+
 // DeleteJob permanently removes an ended or needs_you job after inline
 // confirmation, then returns to the jobs list.
 function DeleteJob({ ticketID, onSignedOut }) {
@@ -774,6 +804,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       </div>
       <div className="job-actions">
         <State value={state} />
+        {canRun && state === "needs_you" && <MergePRButton ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}
         {canRun && finished && <RunAgain ticketID={ticket.id} fromStep={retryStep} onDone={onChange} onSignedOut={onSignedOut} />}
         {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}
         {canRun && <Button asChild variant="outline" size="sm">

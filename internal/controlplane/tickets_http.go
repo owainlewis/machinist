@@ -20,6 +20,7 @@ import (
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/sources"
@@ -722,6 +723,38 @@ func (s *Server) denyTicket(w http.ResponseWriter, r *http.Request, tokenName st
 	}
 	actorID, actorName := s.actorInfo(r, tokenName)
 	s.audit(r, "gate.denied", actorID, actorName, ticket.ID, "succeeded")
+	s.writeTicket(w, r, http.StatusOK, ticket)
+}
+
+// mergeTicket merges a job's open pull request at a person's direction, even
+// when the merge gate holds it. The engine's next look records the merge and
+// finishes the job.
+func (s *Server) mergeTicket(w http.ResponseWriter, r *http.Request, tokenName string) {
+	id := r.PathValue("id")
+	ticket, err := s.store.Ticket(r.Context(), id)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if ticket.Repo == "" || ticket.PRNumber == 0 || (ticket.PRState != "" && ticket.PRState != tickets.PROpen) {
+		writeError(w, http.StatusConflict, fmt.Errorf("job %s has no open pull request to merge", id))
+		return
+	}
+	pr, err := s.client.PullRequest(r.Context(), ticket.Repo, ticket.PRNumber)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, githubAnswer(err))
+		return
+	}
+	if pr.State != ghclient.StateOpen {
+		writeError(w, http.StatusConflict, fmt.Errorf("pull request #%d is %s, not open", ticket.PRNumber, pr.State))
+		return
+	}
+	if _, err := s.client.MergePR(r.Context(), ticket.Repo, ticket.PRNumber, pr.HeadRefOid); err != nil {
+		writeError(w, http.StatusBadGateway, githubAnswer(err))
+		return
+	}
+	actorID, actorName := s.actorInfo(r, tokenName)
+	s.audit(r, "pr.merged", actorID, actorName, ticket.ID, "succeeded")
 	s.writeTicket(w, r, http.StatusOK, ticket)
 }
 
