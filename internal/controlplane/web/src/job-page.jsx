@@ -1,5 +1,5 @@
 import React, { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, Download, LoaderCircle, Minus, Play, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, CopyPlus, Download, LoaderCircle, Minus, Play, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
@@ -776,6 +776,9 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
         <State value={state} />
         {canRun && finished && <RunAgain ticketID={ticket.id} fromStep={retryStep} onDone={onChange} onSignedOut={onSignedOut} />}
         {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}
+        {canRun && <Button asChild variant="outline" size="sm">
+          <a href={`#/new?from=${encodeURIComponent(ticket.id)}`}><CopyPlus className="size-3.5" aria-hidden="true" />Copy as new</a>
+        </Button>}
         {isAdmin && finished && <DeleteJob ticketID={ticket.id} onSignedOut={onSignedOut} />}
       </div>
     </header>

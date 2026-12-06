@@ -15,6 +15,10 @@ export function routeFromHash(hash, role = "admin") {
     }
   }
   if (value === "jobs/") return { view: "jobs", jobID: "" };
+  if (value.startsWith("new?")) {
+    const from = new URLSearchParams(value.slice(4)).get("from") || "";
+    return { view: "new", jobID: "", copyFrom: from };
+  }
   if (value === "settings" || value.startsWith("settings/")) {
     const rawPage = value.slice("settings/".length);
     const page = rawPage === "presets" ? "pipelines" : rawPage;

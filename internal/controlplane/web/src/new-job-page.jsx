@@ -78,7 +78,7 @@ function NewJobNoRepos({ isAdmin }) {
 }
 
 // NewJobPage starts a job through the run API, like curl or a tracker would.
-export function NewJobPage({ role = "admin", onSignedOut }) {
+export function NewJobPage({ role = "admin", copyFrom = "", onSignedOut }) {
   const [options, setOptions] = useState(null);
   const [pipeline, setPipeline] = useState("");
   const [repo, setRepo] = useState("");
@@ -96,6 +96,18 @@ export function NewJobPage({ role = "admin", onSignedOut }) {
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
 
+  // loadCopy reads the job being copied so its fields can prefill the form.
+  const loadCopy = useCallback(async () => {
+    if (!copyFrom) return null;
+    try {
+      const detail = await api(`/api/v1/tickets/${encodeURIComponent(copyFrom)}`);
+      return detail?.ticket ? detail : null;
+    } catch (failure) {
+      if (failure instanceof SignedOutError) throw failure;
+      return null;
+    }
+  }, [copyFrom]);
+
   const loadOptions = useCallback(async () => {
     const seq = ++loadSeq.current;
     const loadRunners = api("/api/v1/runners")
@@ -105,10 +117,12 @@ export function NewJobPage({ role = "admin", onSignedOut }) {
         return { loaded: false, runners: [] };
       });
     try {
-      const [pipelinesRes, repositories, runners] = await Promise.all([api("/api/v1/pipelines"), api("/api/v1/repositories"), loadRunners]);
+      const [pipelinesRes, repositories, runners, copy] = await Promise.all([api("/api/v1/pipelines"), api("/api/v1/repositories"), loadRunners, loadCopy()]);
       if (!mounted.current || seq !== loadSeq.current) return;
       const pipelineList = pipelinesRes.pipelines || pipelinesRes.presets || [];
-      const firstPipeline = initialPipeline(pipelineList, pipelinesRes.default);
+      const ticket = copy?.ticket || null;
+      const copiedPipeline = ticket ? (ticket.pipeline || ticket.preset || ticket.agent || "") : "";
+      const firstPipeline = initialPipeline(pipelineList, copiedPipeline || pipelinesRes.default);
       const firstPipelineObj = pipelineList.find(item => item.name === firstPipeline);
       setOptions({
         pipelines: pipelineList,
@@ -117,15 +131,22 @@ export function NewJobPage({ role = "admin", onSignedOut }) {
         runnersLoaded: runners.loaded,
       });
       setPipeline(firstPipeline);
-      setInputs(initialInputValues(firstPipelineObj));
-      setRepo(repositories.repositories[0] || "");
+      setInputs(initialInputValues(firstPipelineObj, ticket?.vars || null));
+      setRepo(ticket?.repo && repositories.repositories.includes(ticket.repo) ? ticket.repo : (repositories.repositories[0] || ""));
+      if (ticket) {
+        setBaseBranch(ticket.base_branch || "");
+        setHarness(ticket.harness || "");
+        setModel(ticket.model || "");
+        const request = (copy.entries || []).find(entry => entry.kind === "request");
+        if (request?.body) setPrompt(request.body);
+      }
       setLoadError("");
     } catch (failure) {
       if (!mounted.current || seq !== loadSeq.current) return;
       if (failure instanceof SignedOutError) onSignedOut();
       else setLoadError(failure.message);
     }
-  }, [onSignedOut]);
+  }, [onSignedOut, loadCopy]);
 
   useEffect(() => {
     loadOptions();
