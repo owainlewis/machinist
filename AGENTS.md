@@ -11,3 +11,7 @@ team (ENG).
   (`list_templates` / `get_template`). Describe **what** must be true (context, requirements,
   out of scope, acceptance criteria) rather than prescribing **how** to implement it, and link
   the design spec and parent issue when slicing a spec.
+- **Visual proof on PRs:** Any PR that changes UI, pages, or visual behavior must include
+  screenshots or videos (desktop and mobile) in the PR description so it can be reviewed
+  without running the app. Host PR media outside the repository (for example via a GitHub
+  Gist or GitHub PR attachment) instead of committing screenshots into git.
