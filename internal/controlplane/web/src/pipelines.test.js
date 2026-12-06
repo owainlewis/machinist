@@ -51,9 +51,12 @@ test("insertStep copies the step and clamps the index", () => {
 
 test("stepEditorState reads the editable fields and defaults the rest to empty", () => {
   assert.deepEqual(stepEditorState({ name: "work", run: "true", timeout: "30m", gate: { message: "Ship it?" } }), {
-    name: "work", run: "true", agent: "", timeout: "30m", idle_timeout: "",
+    name: "work", run: "true", agent: "", harness: "", model: "", timeout: "30m", idle_timeout: "", before: "", after: "",
+    gate: { message: "Ship it?", timeout: "", details: "" },
   });
-  assert.deepEqual(stepEditorState({}), { name: "", run: "", agent: "", timeout: "", idle_timeout: "" });
+  assert.deepEqual(stepEditorState({}), { name: "", run: "", agent: "", harness: "", model: "", timeout: "", idle_timeout: "", before: "", after: "" });
+  assert.equal("trigger" in stepEditorState({ name: "x" }), false, "no trigger key without one");
+  assert.deepEqual(stepEditorState({ name: "x", trigger: { preset: "release", vars: { a: "b" } } }).trigger, { preset: "release" });
 });
 
 test("applyStepEdits applies edited fields and round-trips the rest untouched", () => {
@@ -62,13 +65,43 @@ test("applyStepEdits applies edited fields and round-trips the rest untouched", 
     before: "checkout", after: "publish", agent: "implement",
     gate: { message: "Ship it?", timeout: "24h" }, harness: "pi", model: "sonnet",
   };
-  const edited = applyStepEdits(step, { name: "work", run: "echo edited", agent: "", timeout: "2h", idle_timeout: "" });
+  const state = stepEditorState(step);
+  const edited = applyStepEdits(step, { ...state, run: "echo edited", agent: "", timeout: "2h", idle_timeout: "", harness: "codex", model: "gpt-5" });
   assert.deepEqual(edited, {
     name: "work", run: "echo edited", timeout: "2h",
-    before: "checkout", after: "publish", gate: { message: "Ship it?", timeout: "24h" }, harness: "pi", model: "sonnet",
-  }, "emptied agent and idle_timeout are dropped; gate/before/after/harness/model round-trip");
+    before: "checkout", after: "publish", harness: "codex", model: "gpt-5",
+    gate: { message: "Ship it?", timeout: "24h" },
+  }, "emptied agent and idle_timeout are dropped; gate and the other flat fields carry over");
   assert.equal(step.run, "true", "original step is not mutated");
-  assert.equal(step.agent, "implement", "original step is not mutated");
+  assert.equal(step.harness, "pi", "original step is not mutated");
+});
+
+test("applyStepEdits edits gate and trigger sub-fields and drops emptied ones", () => {
+  const gated = { name: "approval", gate: { message: "Ship it?", timeout: "24h", details: "see PR" } };
+  const gateState = stepEditorState(gated);
+  gateState.gate.message = "Really ship?";
+  gateState.gate.timeout = "";
+  assert.deepEqual(applyStepEdits(gated, gateState), { name: "approval", gate: { message: "Really ship?", details: "see PR" } });
+
+  // Emptying every gate field drops the gate; without gate edits the gate stays.
+  const emptied = stepEditorState(gated);
+  for (const field of ["message", "timeout", "details"]) emptied.gate[field] = "";
+  assert.equal("gate" in applyStepEdits(gated, emptied), false);
+  assert.deepEqual(applyStepEdits(gated, { ...emptied, gate: undefined }), gated, "no gate edits round-trip the gate");
+
+  const triggered = { name: "deploy", trigger: { preset: "release", vars: { env: "prod" } } };
+  const triggerState = stepEditorState(triggered);
+  triggerState.trigger.preset = "canary";
+  assert.deepEqual(applyStepEdits(triggered, triggerState), { name: "deploy", trigger: { preset: "canary", vars: { env: "prod" } } }, "trigger vars round-trip");
+
+  // Emptying the only trigger key drops the trigger; vars alone survive.
+  const cleared = stepEditorState(triggered);
+  cleared.trigger.preset = "";
+  assert.deepEqual(applyStepEdits(triggered, cleared), { name: "deploy", trigger: { vars: { env: "prod" } } });
+  const presetOnly = { name: "deploy", trigger: { preset: "release" } };
+  const clearedOnly = stepEditorState(presetOnly);
+  clearedOnly.trigger.preset = "";
+  assert.equal("trigger" in applyStepEdits(presetOnly, clearedOnly), false);
 });
 
 test("updateStep replaces one entry without mutating the original", () => {

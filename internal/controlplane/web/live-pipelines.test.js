@@ -101,6 +101,22 @@ test("live browser: Pipelines tab creates a pipeline, adds steps, saves, and del
   assert.equal(editedBody.pipeline.steps[2].timeout, "15m", "server did not store the edited timeout");
   assert.equal(editedBody.pipeline.steps[0].run, "true", "the unedited step kept its command");
 
+  // Add an agent step through the Agent dropdown, then edit its harness and
+  // model overrides in place and save.
+  await page.getByLabel("Agent", { exact: true }).selectOption("implement");
+  await page.waitForFunction(() => document.querySelectorAll(".pipeline-step-row").length === 4);
+  await page.getByRole("button", { name: "Edit implement" }).click();
+  await page.getByLabel("Edit harness").fill("codex");
+  await page.getByLabel("Edit model").fill("gpt-5.1-codex");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await page.getByRole("button", { name: "Save" }).click();
+  const withAgent = await context.request.get(`${BASE}/api/v1/pipelines/${name}/source`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  assert.equal(withAgent.status(), 200, `saving the agent step failed: ${await withAgent.text()}`);
+  const withAgentBody = await withAgent.json();
+  assert.equal(withAgentBody.pipeline.steps[3].agent, "implement");
+  assert.equal(withAgentBody.pipeline.steps[3].harness, "codex", "server did not store the harness override");
+  assert.equal(withAgentBody.pipeline.steps[3].model, "gpt-5.1-codex", "server did not store the model override");
+
   // Delete through the UI; the server and the list both forget it.
   await page.getByRole("button", { name: "Delete pipeline" }).click();
   await page.waitForFunction(
