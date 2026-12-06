@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { copyStep, insertStep, moveStep, removeStepAt, stepKind, stepSummary } from "./pipelines.js";
+import { applyStepEdits, copyStep, insertStep, moveStep, removeStepAt, stepEditorState, stepKind, stepSummary, updateStep } from "./pipelines.js";
 
 const steps = [
   { name: "checkout", run: "checkout.sh" },
@@ -47,6 +47,36 @@ test("insertStep copies the step and clamps the index", () => {
   assert.notEqual(inserted[1], source, "inserted step is a copy");
   assert.deepEqual(insertStep(steps, 99, source).map(step => step.name), ["checkout", "implement", "approval", "deploy", "legacy"], "insert clamps to the end");
   assert.equal(insertStep(steps, -3, source)[0].name, "legacy", "insert clamps to the top");
+});
+
+test("stepEditorState reads the editable fields and defaults the rest to empty", () => {
+  assert.deepEqual(stepEditorState({ name: "work", run: "true", timeout: "30m", gate: { message: "Ship it?" } }), {
+    name: "work", run: "true", agent: "", timeout: "30m", idle_timeout: "",
+  });
+  assert.deepEqual(stepEditorState({}), { name: "", run: "", agent: "", timeout: "", idle_timeout: "" });
+});
+
+test("applyStepEdits applies edited fields and round-trips the rest untouched", () => {
+  const step = {
+    name: "work", run: "true", timeout: "1h", idle_timeout: "10m",
+    before: "checkout", after: "publish", agent: "implement",
+    gate: { message: "Ship it?", timeout: "24h" }, harness: "pi", model: "sonnet",
+  };
+  const edited = applyStepEdits(step, { name: "work", run: "echo edited", agent: "", timeout: "2h", idle_timeout: "" });
+  assert.deepEqual(edited, {
+    name: "work", run: "echo edited", timeout: "2h",
+    before: "checkout", after: "publish", gate: { message: "Ship it?", timeout: "24h" }, harness: "pi", model: "sonnet",
+  }, "emptied agent and idle_timeout are dropped; gate/before/after/harness/model round-trip");
+  assert.equal(step.run, "true", "original step is not mutated");
+  assert.equal(step.agent, "implement", "original step is not mutated");
+});
+
+test("updateStep replaces one entry without mutating the original", () => {
+  const replaced = updateStep(steps, 1, { name: "implement", agent: "review" });
+  assert.equal(replaced[1].agent, "review");
+  assert.equal(steps[1].agent, "implement", "original untouched");
+  assert.equal(updateStep(steps, 9, { name: "x" }), steps, "out of range is a no-op");
+  assert.equal(updateStep(steps, -1, { name: "x" }), steps);
 });
 
 test("copyStep detaches nested gate and trigger data", () => {

@@ -86,6 +86,21 @@ test("live browser: Pipelines tab creates a pipeline, adds steps, saves, and del
   const storedBody = await stored.json();
   assert.deepEqual(storedBody.pipeline.steps.map(step => step.name), ["work", "lint", "build"], "server did not store the saved steps");
 
+  // Edit a step in place: change its command and timeout, save, and verify
+  // the change stuck on the real server through the existing PUT flow.
+  await page.getByRole("button", { name: "Edit build" }).click();
+  // The inputs carry aria-labels (which win over the wrapping label text).
+  await page.getByLabel("Edit shell command").fill("npm run build --frozen");
+  await page.getByLabel("Edit timeout", { exact: true }).fill("15m");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await page.getByRole("button", { name: "Save" }).click();
+  const edited = await context.request.get(`${BASE}/api/v1/pipelines/${name}/source`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  assert.equal(edited.status(), 200);
+  const editedBody = await edited.json();
+  assert.equal(editedBody.pipeline.steps[2].run, "npm run build --frozen", "server did not store the edited command");
+  assert.equal(editedBody.pipeline.steps[2].timeout, "15m", "server did not store the edited timeout");
+  assert.equal(editedBody.pipeline.steps[0].run, "true", "the unedited step kept its command");
+
   // Delete through the UI; the server and the list both forget it.
   await page.getByRole("button", { name: "Delete pipeline" }).click();
   await page.waitForFunction(

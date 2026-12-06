@@ -36,6 +36,32 @@ export function moveStep(steps, from, to) {
   return next;
 }
 
+// The fields the per-step edit form edits. Everything else on a step (gate,
+// trigger, before, after, harness, model, ...) round-trips untouched, because
+// the factory rejects unknown or malformed keys.
+export const EDITABLE_STEP_FIELDS = ["run", "agent", "timeout", "idle_timeout"];
+
+// stepEditorState reads the editable fields out of a step for the edit form,
+// defaulting missing ones to empty strings.
+export function stepEditorState(step) {
+  const state = { name: step.name || "" };
+  for (const field of EDITABLE_STEP_FIELDS) state[field] = step[field] || "";
+  return state;
+}
+
+// applyStepEdits returns a copy of step with the trimmed edit values applied;
+// emptied fields are dropped so the factory never sees an empty key. Keys the
+// form does not edit (gate, trigger, before, after, ...) carry over as-is.
+export function applyStepEdits(step, edits) {
+  const next = copyStep(step);
+  for (const field of ["name", ...EDITABLE_STEP_FIELDS]) {
+    const value = (edits[field] ?? "").trim();
+    if (value) next[field] = value;
+    else delete next[field];
+  }
+  return next;
+}
+
 export function removeStepAt(steps, index) {
   if (index < 0 || index >= steps.length) return steps;
   return steps.filter((_, position) => position !== index);
@@ -47,4 +73,13 @@ export function insertStep(steps, index, step) {
   const next = steps.slice();
   next.splice(clamp(index, next.length + 1), 0, copyStep(step));
   return next;
+}
+
+// updateStep replaces the entry at index; out-of-range indexes leave the list
+// unchanged.
+export function updateStep(steps, index, next) {
+  if (index < 0 || index >= steps.length) return steps;
+  const result = steps.slice();
+  result[index] = next;
+  return result;
 }

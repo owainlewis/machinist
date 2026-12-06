@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, Plus, Trash2, Workflow } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { api, SignedOutError } from "./api.js";
-import { insertStep, moveStep, removeStepAt, stepKind, stepSummary } from "./pipelines.js";
+import { applyStepEdits, insertStep, moveStep, removeStepAt, stepEditorState, stepKind, stepSummary, updateStep } from "./pipelines.js";
 
 // PipelinesPage lists the factory's pipelines and edits one at a time: steps
 // can be reordered, removed, added (shell or agent) and reused from another
@@ -25,6 +25,8 @@ export function PipelinesPage({ role = "admin", onSignedOut }) {
   const [reuseStepIndex, setReuseStepIndex] = useState("");
   const [reuseDoc, setReuseDoc] = useState(null);
   const [shellForm, setShellForm] = useState(null);
+  const [editIndex, setEditIndex] = useState(null);
+  const [editForm, setEditForm] = useState(null);
 
   const loadList = useCallback(async () => {
     try {
@@ -52,6 +54,8 @@ export function PipelinesPage({ role = "admin", onSignedOut }) {
       setSelected(name);
       setDoc(payload.pipeline);
       setDirty(false);
+      setEditIndex(null);
+      setEditForm(null);
     } catch (failure) {
       if (failure instanceof SignedOutError) { onSignedOut?.(); return; }
       setError(failure.message);
@@ -69,7 +73,28 @@ export function PipelinesPage({ role = "admin", onSignedOut }) {
 
   function updateSteps(steps) {
     setDoc(current => ({ ...current, steps }));
+    // Reorder/remove/reuse shift the indexes the edit form points at.
+    setEditIndex(null);
+    setEditForm(null);
     setDirty(true);
+  }
+
+  function openStepEditor(index) {
+    if (!doc) return;
+    setEditIndex(index);
+    setEditForm(stepEditorState(doc.steps[index]));
+  }
+
+  function applyStepEdit(event) {
+    event.preventDefault();
+    if (editIndex === null || !doc) return;
+    const next = applyStepEdits(doc.steps[editIndex], editForm);
+    if (JSON.stringify(next) !== JSON.stringify(doc.steps[editIndex])) {
+      setDoc(current => ({ ...current, steps: updateStep(current.steps, editIndex, next) }));
+      setDirty(true);
+    }
+    setEditIndex(null);
+    setEditForm(null);
   }
 
   async function save() {
@@ -193,8 +218,14 @@ export function PipelinesPage({ role = "admin", onSignedOut }) {
             {stepList.map((step, index) => <li key={`${step.name}-${index}`} className="pipeline-step-row">
               <span className="pipeline-step-index">{index + 1}</span>
               <span className={`pill pipeline-step-kind`} data-kind={stepKind(step)}>{stepKind(step)}</span>
-              <span className="pipeline-step-name">{step.name}</span>
-              <span className="pipeline-step-summary">{stepSummary(step)}</span>
+              {canEdit ? <button type="button" className="pipeline-step-open" aria-label={`Edit ${step.name}`}
+                onClick={() => openStepEditor(index)}>
+                <span className="pipeline-step-name">{step.name}</span>
+                <span className="pipeline-step-summary">{stepSummary(step)}</span>
+              </button> : <>
+                <span className="pipeline-step-name">{step.name}</span>
+                <span className="pipeline-step-summary">{stepSummary(step)}</span>
+              </>}
               {canEdit && <span className="pipeline-step-actions">
                 <Button type="button" variant="outline" size="icon" aria-label={`Move ${step.name} up`}
                   disabled={index === 0} onClick={() => updateSteps(moveStep(stepList, index, index - 1))}>
@@ -210,6 +241,35 @@ export function PipelinesPage({ role = "admin", onSignedOut }) {
                 </Button>
               </span>}
             </li>)}
+            {canEdit && editIndex !== null && editForm && stepList[editIndex] && <li className="pipeline-step-edit">
+              <form onSubmit={applyStepEdit}>
+                <label>Step name
+                  <input aria-label="Edit step name" value={editForm.name}
+                    onChange={event => setEditForm({ ...editForm, name: event.target.value })} />
+                </label>
+                <label>Shell command (run)
+                  <input aria-label="Edit shell command" value={editForm.run}
+                    onChange={event => setEditForm({ ...editForm, run: event.target.value })} />
+                </label>
+                <label>Agent
+                  <input aria-label="Edit agent" value={editForm.agent}
+                    onChange={event => setEditForm({ ...editForm, agent: event.target.value })} />
+                </label>
+                <label>Timeout
+                  <input aria-label="Edit timeout" value={editForm.timeout}
+                    onChange={event => setEditForm({ ...editForm, timeout: event.target.value })} />
+                </label>
+                <label>Idle timeout
+                  <input aria-label="Edit idle timeout" value={editForm.idle_timeout}
+                    onChange={event => setEditForm({ ...editForm, idle_timeout: event.target.value })} />
+                </label>
+                <span className="pipeline-step-edit-actions">
+                  <Button type="submit" size="sm" disabled={!editForm.name.trim()}>Apply</Button>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => { setEditIndex(null); setEditForm(null); }}>Cancel</Button>
+                </span>
+                <p className="page-note">Other keys (gate, trigger, before/after, harness, model) are kept as they are. The factory validates on Save.</p>
+              </form>
+            </li>}
           </ol>
 
           {canEdit && <>

@@ -47,6 +47,22 @@ async function typeInto(placeholder, value) {
   });
 }
 
+async function clickByLabel(label, scope = document) {
+  const button = [...scope.querySelectorAll("button")].find(candidate => candidate.getAttribute("aria-label") === label);
+  assert.ok(button, `no button with aria-label ${JSON.stringify(label)}`);
+  await act(async () => button.click());
+}
+
+async function typeIntoLabel(label, value) {
+  const input = document.querySelector(`input[aria-label="${label}"]`);
+  assert.ok(input, `no input with aria-label ${JSON.stringify(label)}`);
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set;
+  await act(async () => {
+    setter.call(input, value);
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+}
+
 // fakeBackend serves the pipeline API from an in-memory map and records every
 // call, so the test can assert what the page sent and what the store ended up
 // holding.
@@ -155,5 +171,67 @@ test("Pipelines page creates a pipeline, adds steps, saves, and deletes it again
     assert.ok(backend.calls.includes("DELETE /api/v1/pipelines/test-flow"));
     const names = [...document.querySelectorAll(".pipeline-list-name")].map(node => node.textContent);
     assert.deepEqual(names, ["default", "legacy"]);
+  });
+});
+
+test("Pipelines page edits a step in place and saves through the PUT flow", { timeout: 30000 }, async context => {
+  const { dom, cleanup } = setupDOM();
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    cleanup();
+  });
+
+  const backend = fakeBackend();
+  backend.sources.gated = {
+    description: "Gated pipeline.",
+    steps: [{
+      name: "work", run: "true", timeout: "1h", before: "checkout",
+      gate: { message: "Ship it?", timeout: "24h" }, harness: "pi",
+    }],
+  };
+  globalThis.fetch = backend.fetch;
+
+  const { PipelinesPage } = await server.ssrLoadModule("/src/pipelines-page.jsx");
+  await act(async () => root.render(React.createElement(PipelinesPage, { role: "admin", onSignedOut() {} })));
+
+  await eventually(() => assert.ok(document.querySelector(".pipeline-list-name")));
+
+  // Open the gated pipeline and edit its step.
+  const gatedItem = [...document.querySelectorAll(".pipeline-list-item")].find(button => button.querySelector(".pipeline-list-name").textContent === "gated");
+  assert.ok(gatedItem, "gated pipeline missing from the list");
+  await act(async () => gatedItem.click());
+  await eventually(() => assert.equal(document.querySelectorAll(".pipeline-step-row").length, 1));
+  await clickByLabel("Edit work");
+  await eventually(() => assert.ok(document.querySelector(".pipeline-step-edit")));
+  assert.equal(document.querySelector('input[aria-label="Edit shell command"]').value, "true");
+
+  await typeIntoLabel("Edit shell command", "echo edited");
+  await typeIntoLabel("Edit timeout", "30m");
+  await clickButton("Apply");
+  await eventually(() => {
+    assert.equal(document.querySelector(".pipeline-step-edit"), null, "the form closes after apply");
+    // The step carries a gate, so the row keeps summarizing it; the edit is
+    // only visible in the form's state and the PUT payload below.
+    assert.equal(document.querySelector(".pipeline-step-summary").textContent, "Ship it?");
+  });
+  assert.equal(document.querySelector('[role="status"]').textContent, "Unsaved changes", "editing marks the pipeline dirty");
+
+  // Apply without changing anything must not mark the pipeline dirty again.
+  await clickButton("Save");
+  await eventually(() => assert.equal(backend.sources.gated.steps[0].run, "echo edited"));
+
+  await clickByLabel("Edit work");
+  await clickButton("Apply");
+  await eventually(() => assert.equal(document.querySelector('[role="status"]'), null, "a no-op edit does not re-dirty the pipeline"));
+
+  // The PUT payload carries the edited fields and round-trips the rest.
+  assert.ok(backend.calls.includes("PUT /api/v1/pipelines/gated"));
+  assert.deepEqual(backend.sources.gated, {
+    description: "Gated pipeline.",
+    steps: [{ name: "work", run: "echo edited", timeout: "30m", before: "checkout", gate: { message: "Ship it?", timeout: "24h" }, harness: "pi" }],
   });
 });
