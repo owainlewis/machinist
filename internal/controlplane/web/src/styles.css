@@ -1032,14 +1032,23 @@ a.source:hover span { text-decoration: underline; }
 .pipeline-step-name { font-weight: 500; font-size: 13px; }
 .pipeline-step-summary { flex: 1; overflow: hidden; color: var(--muted-foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .pipeline-step-actions { display: flex; gap: 4px; }
-.pipeline-step-open { display: flex; flex: 1; min-width: 0; align-items: center; gap: 10px; border: 0; border-radius: 6px; background: transparent; padding: 2px 4px; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.pipeline-step-open:hover { background: var(--muted); }
-.pipeline-step-edit { border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); padding: 10px 12px; }
-.pipeline-step-edit form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
-.pipeline-step-edit label { display: inline-flex; flex-direction: column; gap: 4px; color: var(--muted-foreground); font-size: 12px; }
-.pipeline-step-edit input { border: 1px solid var(--border); border-radius: 8px; background: var(--background); padding: 6px 9px; color: var(--foreground); font: inherit; font-size: 13px; }
-.pipeline-step-edit-actions { display: flex; gap: 6px; }
-.pipeline-step-edit .page-note { flex-basis: 100%; margin: 0; }
+.pipeline-step-open { display: flex; flex: 1; min-width: 0; align-items: center; gap: 10px; border: 0; border-radius: 6px; background: transparent; padding: 2px 4px; color: inherit; font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
+.pipeline-step-open:hover { background: var(--muted); text-decoration: none; }
+
+/* Step editor tab: pipeline + step pickers over a full-field form. */
+.step-editor-controls { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+.step-editor-controls label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted-foreground); font-size: 12.5px; }
+.step-editor-controls select { border: 1px solid var(--border); border-radius: 8px; background: var(--background); padding: 6px 9px; color: var(--foreground); font: inherit; font-size: 13px; }
+.step-editor-form fieldset { display: flex; flex-direction: column; gap: 10px; margin: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 14px; }
+.step-editor-form legend { padding: 0 6px; color: var(--muted-foreground); font-size: 12.5px; }
+.step-editor-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.step-editor-grid label { display: flex; flex-direction: column; gap: 4px; color: var(--muted-foreground); font-size: 12px; }
+.step-editor-grid input, .step-editor-grid select { border: 1px solid var(--border); border-radius: 8px; background: var(--background); padding: 6px 9px; color: var(--foreground); font: inherit; font-size: 13px; }
+.step-editor-wide { grid-column: 1 / -1; }
+.step-editor-vars { display: flex; flex-direction: column; gap: 6px; }
+.step-editor-vars-label { color: var(--muted-foreground); font-size: 12px; }
+.step-var-row { display: flex; align-items: center; gap: 6px; }
+.step-var-row input { flex: 1; min-width: 0; }
 .pipeline-add-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
 .pipeline-add-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pipeline-add-form input, .pipeline-add-label select { border: 1px solid var(--border); border-radius: 8px; background: var(--background); padding: 6px 9px; color: var(--foreground); font: inherit; font-size: 13px; }

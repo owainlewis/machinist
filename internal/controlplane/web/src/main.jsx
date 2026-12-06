@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "@fontsource-variable/inter";
-import { CalendarClock, ChartColumn, LoaderCircle, LogOut, Rows3, Server, Settings2, Workflow } from "lucide-react";
+import { CalendarClock, ChartColumn, ListTree, LoaderCircle, LogOut, Rows3, Server, Settings2, Workflow } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
 import { cn } from "@/lib/utils";
 import { redirectFor, routeFromHash, settingsHref } from "@/routes";
@@ -17,6 +17,7 @@ import { RunnersPage } from "./runners.jsx";
 import { defaultSettingsPage } from "./settings.js";
 import { settingsNeedAttention, shouldOpenSetup } from "./setup.js";
 import { SettingsPage } from "./settings-page.jsx";
+import { StepEditorPage } from "./step-editor-page.jsx";
 import { clearSettingsCache } from "./settings-pages.jsx";
 import { isNewJobShortcut } from "./shortcuts.js";
 import { SignIn } from "./sign-in.jsx";
@@ -25,7 +26,7 @@ import "./styles.css";
 const pollMillis = 2000;
 const emptyStatus = { runners: [], queue: null };
 const defaultAuthStatus = { methods: [], token_signin_enabled: true };
-const navigation = [["dashboard", ChartColumn, "Dashboard"], ["jobs", Rows3, "Jobs"], ["pipelines", Workflow, "Pipelines"], ["automations", CalendarClock, "Automations"], ["runners", Server, "Runners"], ["settings", Settings2, "Settings"]];
+const navigation = [["dashboard", ChartColumn, "Dashboard"], ["jobs", Rows3, "Jobs"], ["pipelines", Workflow, "Pipelines"], ["steps", ListTree, "Step editor"], ["automations", CalendarClock, "Automations"], ["runners", Server, "Runners"], ["settings", Settings2, "Settings"]];
 
 // followRedirect moves an old address, such as #/setup, to where it lives now,
 // in place, so Back does not return to it. It returns the hash to show.
@@ -40,7 +41,7 @@ async function loadStatus() {
   return { runners: runners.runners, queue: runners.queue };
 }
 
-const bootNavWidths = ["74px", "42px", "66px", "86px", "60px", "58px"];
+const bootNavWidths = ["74px", "42px", "66px", "78px", "86px", "60px", "58px"];
 
 function AppBootSkeleton() {
   return <div className="app-shell">
@@ -238,6 +239,7 @@ function App() {
     <main className="app-main">
       {route.view === "jobs" && <JobsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
       {route.view === "pipelines" && <PipelinesPage role={role} onSignedOut={signedOut} />}
+      {route.view === "steps" && <StepEditorPage role={role} onSignedOut={signedOut} initialPipeline={route.pipeline} initialStep={route.step} />}
       {route.view === "automations" && <AutomationsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
       {route.view === "new" && role !== "viewer" && <NewJobPage role={role} copyFrom={route.copyFrom || ""} onSignedOut={signedOut} />}
       {route.view === "job" && <JobPage key={route.jobID} jobID={route.jobID} role={role} onSignedOut={signedOut} />}

@@ -6,6 +6,12 @@ test("the dashboard, jobs, automations, the new job form and runners are address
   for (const view of ["dashboard", "jobs", "automations", "new", "runners"]) assert.deepEqual(routeFromHash(`#/${view}`), { view, jobID: "" });
 });
 
+test("the step editor is addressable, with or without a preselected pipeline and step", () => {
+  assert.deepEqual(routeFromHash("#/steps"), { view: "steps", jobID: "", pipeline: "", step: "" });
+  assert.deepEqual(routeFromHash("#/steps?pipeline=default&step=2"), { view: "steps", jobID: "", pipeline: "default", step: "2" });
+  assert.deepEqual(routeFromHash("#/steps?step=1"), { view: "steps", jobID: "", pipeline: "", step: "1" });
+});
+
 test("each Settings page has its own route", () => {
   for (const page of ["overview", "projects", "github", "linear", "tokens", "pipelines"]) {
     assert.deepEqual(routeFromHash(settingsHref(page)), { view: "settings", jobID: "", page });

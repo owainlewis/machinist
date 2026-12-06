@@ -1,6 +1,6 @@
 import { defaultSettingsPage, settingsPages, visibleSettingsPages } from "./settings.js";
 
-const pages = new Set(["dashboard", "jobs", "pipelines", "automations", "new", "runners"]);
+const pages = new Set(["dashboard", "jobs", "pipelines", "steps", "automations", "new", "runners"]);
 const settingsPageNames = new Set(settingsPages.map(([page]) => page));
 
 // #/dashboard shows the numbers and is where the app opens, #/jobs lists jobs, #/jobs/<id> opens one, #/automations
@@ -18,6 +18,12 @@ export function routeFromHash(hash, role = "admin") {
   if (value.startsWith("new?")) {
     const from = new URLSearchParams(value.slice(4)).get("from") || "";
     return { view: "new", jobID: "", copyFrom: from };
+  }
+  if (value === "steps" || value.startsWith("steps?")) {
+    // #/steps?pipeline=<name>&step=<index> opens the step editor on one step
+    // of one pipeline, e.g. from the Pipelines tab's Edit links.
+    const params = new URLSearchParams(value.slice(5));
+    return { view: "steps", jobID: "", pipeline: params.get("pipeline") || "", step: params.get("step") || "" };
   }
   if (value === "settings" || value.startsWith("settings/")) {
     const rawPage = value.slice("settings/".length);

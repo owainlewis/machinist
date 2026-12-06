@@ -36,54 +36,91 @@ export function moveStep(steps, from, to) {
   return next;
 }
 
-// The flat fields the per-step edit form edits. gate and trigger are edited
-// through their own sub-fields (see stepEditorState/applyStepEdits); trigger
-// vars round-trip untouched because the factory rejects unknown or malformed
-// keys.
-export const EDITABLE_STEP_FIELDS = ["run", "agent", "harness", "model", "timeout", "idle_timeout", "before", "after"];
+// The step kinds the factory accepts, mutually exclusive: a step carries run
+// (shell), agent, gate or trigger — never a mix — and gate/trigger steps
+// forbid timeout, idle_timeout, harness and model.
+export const STEP_KINDS = ["shell", "agent", "gate", "trigger"];
 
 // The harness names the factory accepts; the form offers them as suggestions.
 export const KNOWN_HARNESSES = ["pi", "claude", "codex", "agy"];
 
 const GATE_FIELDS = ["message", "timeout", "details"];
 
-// stepEditorState reads the editable fields out of a step for the edit form,
-// defaulting missing ones to empty strings. gate/trigger sub-fields only
-// appear when the step has them.
-export function stepEditorState(step) {
-  const state = { name: step.name || "" };
-  for (const field of EDITABLE_STEP_FIELDS) state[field] = step[field] || "";
-  if (step.gate) state.gate = Object.fromEntries(GATE_FIELDS.map(field => [field, step.gate[field] || ""]));
-  if (step.trigger) state.trigger = { preset: step.trigger.preset || "" };
-  return state;
+// varsToRows flattens a trigger vars map into [{key, value}] rows for the
+// editor; rowsToVars is its inverse, dropping rows with an empty key.
+export function varsToRows(vars) {
+  return Object.entries(vars || {}).map(([key, value]) => ({ key, value: value ?? "" }));
 }
 
-// applyStepEdits returns a copy of step with the trimmed edit values applied;
-// emptied fields are dropped so the factory never sees an empty key. Keys the
-// form does not edit (trigger vars, ...) carry over as-is.
-export function applyStepEdits(step, edits) {
-  const next = copyStep(step);
-  for (const field of ["name", ...EDITABLE_STEP_FIELDS]) {
-    const value = (edits[field] ?? "").trim();
-    if (value) next[field] = value;
-    else delete next[field];
+export function rowsToVars(rows) {
+  const vars = {};
+  for (const row of rows || []) {
+    const key = (row.key || "").trim();
+    if (key) vars[key] = row.value ?? "";
   }
-  if (step.gate && edits.gate) {
+  return vars;
+}
+
+// stepEditorState reads every editable field out of a step for the step
+// editor form: the flat fields, the step's kind, and gate/trigger sub-fields
+// (trigger vars as rows). Missing ones default to empty.
+export function stepEditorState(step) {
+  return {
+    name: step.name || "",
+    kind: stepKind(step),
+    before: step.before || "",
+    after: step.after || "",
+    run: step.run || "",
+    agent: step.agent || "",
+    harness: step.harness || "",
+    model: step.model || "",
+    timeout: step.timeout || "",
+    idle_timeout: step.idle_timeout || "",
+    gate: step.gate ? Object.fromEntries(GATE_FIELDS.map(field => [field, step.gate[field] || ""])) : null,
+    trigger: step.trigger ? { preset: step.trigger.preset || "", vars: varsToRows(step.trigger.vars) } : null,
+  };
+}
+
+// applyStepEdits builds the step the form describes. Only the fields the
+// chosen kind allows are written — switching kind drops fields the factory
+// would reject on the new kind (e.g. agent -> gate drops agent and timeout).
+// Emptied fields are dropped so the factory never sees an empty key; a gate
+// made explicit by the editor stays even while empty.
+export function applyStepEdits(step, edits) {
+  const next = {};
+  const name = (edits.name ?? "").trim();
+  if (name) next.name = name;
+  const before = (edits.before ?? "").trim();
+  const after = (edits.after ?? "").trim();
+  if (before) next.before = before;
+  if (after) next.after = after;
+  const kind = edits.kind || stepKind(step);
+  if (kind === "gate") {
     const gate = {};
     for (const field of GATE_FIELDS) {
-      const value = (edits.gate[field] ?? "").trim();
+      const value = ((edits.gate || {})[field] ?? "").trim();
       if (value) gate[field] = value;
     }
-    if (Object.keys(gate).length) next.gate = gate;
-    else delete next.gate;
-  }
-  if (step.trigger && edits.trigger) {
-    const trigger = { ...next.trigger };
-    const preset = (edits.trigger.preset ?? "").trim();
+    next.gate = gate;
+  } else if (kind === "trigger") {
+    const trigger = {};
+    const preset = ((edits.trigger || {}).preset ?? "").trim();
     if (preset) trigger.preset = preset;
-    else delete trigger.preset;
+    const vars = rowsToVars((edits.trigger || {}).vars);
+    if (Object.keys(vars).length) trigger.vars = vars;
     if (Object.keys(trigger).length) next.trigger = trigger;
-    else delete next.trigger;
+  } else {
+    if (kind === "agent") {
+      const agent = (edits.agent ?? "").trim();
+      if (agent) next.agent = agent;
+    } else {
+      const run = (edits.run ?? "").trim();
+      if (run) next.run = run;
+    }
+    for (const field of ["harness", "model", "timeout", "idle_timeout"]) {
+      const value = (edits[field] ?? "").trim();
+      if (value) next[field] = value;
+    }
   }
   return next;
 }
