@@ -23,20 +23,55 @@ type Trigger struct {
 	Vars   map[string]string `json:"vars,omitempty"`
 }
 
+// LoopOnExhaust decides what happens when a loop reaches max_iterations
+// without its break condition being met.
+const (
+	// LoopExhaustFail fails the job at the loop step (the default).
+	LoopExhaustFail = "fail"
+	// LoopExhaustContinue runs the steps after the loop.
+	LoopExhaustContinue = "continue"
+)
+
+// LoopBreak is the condition that ends a loop early. After each iteration the
+// runner reads File from the control directory, parses it as JSON, and stops
+// the loop when the field Key equals Value.
+type LoopBreak struct {
+	// File is the control file to read, for example review.json.
+	File string `json:"file"`
+	// Key is the top-level JSON string field to compare, for example verdict.
+	Key string `json:"key"`
+	// Value is the string the field must equal to end the loop.
+	Value string `json:"value"`
+}
+
+// LoopSpec repeats a group of steps until BreakWhen is met or the retries are
+// exhausted. Steps run in order, up to MaxIterations times. OnExhaust is
+// LoopExhaustFail or LoopExhaustContinue.
+type LoopSpec struct {
+	MaxIterations int       `json:"max_iterations"`
+	BreakWhen     LoopBreak `json:"break_when"`
+	OnExhaust     string    `json:"on_exhaust"`
+	Steps         []Step    `json:"steps"`
+}
+
 // Step is one shell command, approval gate, or downstream trigger of a preset.
 // A command step runs with sh -c in the job's workspace. TimeoutMillis of zero
 // means the rest of the run's time. IdleTimeoutMillis of zero means
 // DefaultIdleTimeout.
 type Step struct {
-	Name              string   `json:"name"`
-	Run               string   `json:"run,omitempty"`
-	Gate              *Gate    `json:"gate,omitempty"`
-	Trigger           *Trigger `json:"trigger,omitempty"`
-	TimeoutMillis     int64    `json:"timeout_millis,omitempty"`
-	IdleTimeoutMillis int64    `json:"idle_timeout_millis,omitempty"`
-	Harness           string   `json:"harness,omitempty"`
-	Model             string   `json:"model,omitempty"`
+	Name              string    `json:"name"`
+	Run               string    `json:"run,omitempty"`
+	Gate              *Gate     `json:"gate,omitempty"`
+	Trigger           *Trigger  `json:"trigger,omitempty"`
+	Loop              *LoopSpec `json:"loop,omitempty"`
+	TimeoutMillis     int64     `json:"timeout_millis,omitempty"`
+	IdleTimeoutMillis int64     `json:"idle_timeout_millis,omitempty"`
+	Harness           string    `json:"harness,omitempty"`
+	Model             string    `json:"model,omitempty"`
 }
+
+// IsLoop reports whether this step repeats a group of child steps.
+func (s Step) IsLoop() bool { return s.Loop != nil }
 
 // DefaultIdleTimeout stops a step that has printed nothing for this long. An
 // agent prints a line for every message and action, so only a hung one, or a

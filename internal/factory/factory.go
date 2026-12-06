@@ -18,6 +18,7 @@ import (
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
+	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/triggers"
 	"go.yaml.in/yaml/v3"
 )
@@ -273,8 +274,32 @@ func (p Preset) EffectiveStep(step runner.Step) runner.Step {
 	if step.Gate != nil || step.Trigger != nil {
 		return step
 	}
+	if step.Loop != nil {
+		// A loop step carries no harness/model of its own; each child gets the
+		// preset overrides through the same EffectiveStep rules.
+		step.Loop = p.cloneLoop(step.Loop)
+		return step
+	}
 	step.Harness, step.Model = harness.MergeOverride(p.Harness, p.Model, step.Harness, step.Model)
 	return step
+}
+
+// cloneLoop returns a deep copy of loop with the preset's harness and model
+// overrides applied to every child step that is not a gate or trigger.
+func (p Preset) cloneLoop(loop *runner.LoopSpec) *runner.LoopSpec {
+	if loop == nil {
+		return nil
+	}
+	copied := runner.LoopSpec{
+		MaxIterations: loop.MaxIterations,
+		BreakWhen:     loop.BreakWhen,
+		OnExhaust:     loop.OnExhaust,
+		Steps:         make([]runner.Step, len(loop.Steps)),
+	}
+	for i, child := range loop.Steps {
+		copied.Steps[i] = p.EffectiveStep(child)
+	}
+	return &copied
 }
 
 // WithOverride returns a copy of p with run-level harness and model overrides
@@ -295,12 +320,39 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 	overridden.Steps = make([]runner.Step, len(p.Steps))
 	for index, step := range p.Steps {
 		effective := p.EffectiveStep(step)
-		if effective.Gate == nil && effective.Trigger == nil {
+		switch {
+		case effective.Loop != nil:
+			// Apply the run override to each loop child, not the loop step.
+			effective.Loop = applyLoopRunOverride(effective.Loop, harnessName, model)
+		case effective.Gate == nil && effective.Trigger == nil:
 			effective.Harness, effective.Model = harness.MergeOverride(effective.Harness, effective.Model, harnessName, model)
 		}
 		overridden.Steps[index] = effective
 	}
 	return overridden
+}
+
+// applyLoopRunOverride returns a copy of loop with a run-level harness/model
+// override merged onto every child that is not a gate or trigger.
+func applyLoopRunOverride(loop *runner.LoopSpec, harnessName, model string) *runner.LoopSpec {
+	if loop == nil {
+		return nil
+	}
+	copied := runner.LoopSpec{
+		MaxIterations: loop.MaxIterations,
+		BreakWhen:     loop.BreakWhen,
+		OnExhaust:     loop.OnExhaust,
+		Steps:         make([]runner.Step, len(loop.Steps)),
+	}
+	for i, child := range loop.Steps {
+		child.Gate = cloneGate(child.Gate)
+		child.Trigger = cloneTrigger(child.Trigger)
+		if child.Gate == nil && child.Trigger == nil && child.Loop == nil {
+			child.Harness, child.Model = harness.MergeOverride(child.Harness, child.Model, harnessName, model)
+		}
+		copied.Steps[i] = child
+	}
+	return &copied
 }
 
 type Automation struct {
@@ -643,6 +695,17 @@ func cloneRawTrigger(trigger *rawTrigger) *rawTrigger {
 	return &copied
 }
 
+// cloneRawLoop returns a deep copy of a parsed loop so edits to one preset's
+// loop never reach another that shares the same base.
+func cloneRawLoop(loop *rawLoop) *rawLoop {
+	if loop == nil {
+		return nil
+	}
+	copied := *loop
+	copied.steps = slices.Clone(loop.steps)
+	return &copied
+}
+
 type rawTriggerYAML struct {
 	set       bool
 	preset    string
@@ -807,10 +870,58 @@ type rawStep struct {
 	hasCommand        bool
 	gate              *rawGate
 	trigger           *rawTrigger
+	loop              *rawLoop
 	timeoutMillis     int64
 	idleTimeoutMillis int64
 	harness           string
 	model             string
+}
+
+// rawStepYAML is one step as written in YAML. A step is either an action
+// (run, agent, gate, or trigger) or a loop that repeats a group of child steps.
+type rawStepYAML struct {
+	Name        string         `yaml:"name"`
+	Before      string         `yaml:"before"`
+	After       string         `yaml:"after"`
+	Run         string         `yaml:"run"`
+	Agent       string         `yaml:"agent"`
+	Gate        rawGateYAML    `yaml:"gate"`
+	Trigger     rawTriggerYAML `yaml:"trigger"`
+	Loop        *rawLoopYAML   `yaml:"loop"`
+	Timeout     string         `yaml:"timeout"`
+	IdleTimeout string         `yaml:"idle_timeout"`
+	Harness     string         `yaml:"harness"`
+	Model       string         `yaml:"model"`
+}
+
+// rawLoopYAML is the loop: block on a step.
+type rawLoopYAML struct {
+	MaxIterations int              `yaml:"max_iterations"`
+	BreakWhen     rawBreakWhenYAML `yaml:"break_when"`
+	OnExhaust     string           `yaml:"on_exhaust"`
+	Steps         []rawStepYAML    `yaml:"steps"`
+}
+
+// rawBreakWhenYAML is the optional break_when: block on a loop.
+type rawBreakWhenYAML struct {
+	File  string `yaml:"file"`
+	Key   string `yaml:"key"`
+	Value string `yaml:"value"`
+}
+
+// rawLoop is a parsed loop block.
+type rawLoop struct {
+	maxIterations int
+	breakWhen     rawLoopBreak
+	onExhaust     string
+	steps         []rawStep
+}
+
+// rawLoopBreak is the parsed break condition of a loop.
+type rawLoopBreak struct {
+	file  string
+	key   string
+	value string
 }
 
 // ValidateHarnessOverride checks that value is empty or a supported harness name.
@@ -838,20 +949,8 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 			Description string  `yaml:"description"`
 			Default     *string `yaml:"default"`
 		} `yaml:"inputs"`
-		OnMerge yaml.Node `yaml:"on_merge"`
-		Steps   []struct {
-			Name        string         `yaml:"name"`
-			Before      string         `yaml:"before"`
-			After       string         `yaml:"after"`
-			Run         string         `yaml:"run"`
-			Agent       string         `yaml:"agent"`
-			Gate        rawGateYAML    `yaml:"gate"`
-			Trigger     rawTriggerYAML `yaml:"trigger"`
-			Timeout     string         `yaml:"timeout"`
-			IdleTimeout string         `yaml:"idle_timeout"`
-			Harness     string         `yaml:"harness"`
-			Model       string         `yaml:"model"`
-		} `yaml:"steps"`
+		OnMerge yaml.Node     `yaml:"on_merge"`
+		Steps   []rawStepYAML `yaml:"steps"`
 	}
 	if err := config.DecodeStrict(name, []byte(body), &settings); err != nil {
 		return rawPreset{}, err
@@ -915,114 +1014,217 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 	if preset.extends == "" && len(settings.Steps) == 0 {
 		return rawPreset{}, errors.New("a pipeline needs at least one step")
 	}
-	names := map[string]bool{}
-	for index, step := range settings.Steps {
-		if !validName.MatchString(step.Name) {
-			return rawPreset{}, fmt.Errorf("step %d: invalid name %q", index+1, step.Name)
-		}
-		if names[step.Name] {
-			return rawPreset{}, fmt.Errorf("step %s is listed twice", step.Name)
-		}
-		names[step.Name] = true
-		if err := validateHarnessOverride(step.Harness); err != nil {
-			return rawPreset{}, fmt.Errorf("step %s: %w", step.Name, err)
-		}
-		if step.Before != "" && step.After != "" {
-			return rawPreset{}, fmt.Errorf("step %s: give it before or after, not both", step.Name)
-		}
-		if (step.Before != "" || step.After != "") && preset.extends == "" {
-			return rawPreset{}, fmt.Errorf("step %s: before and after are only allowed in pipelines using extends", step.Name)
-		}
-		run := step.Run
-		hasCommand := false
-		var gate *rawGate
-		var trigger *rawTrigger
-		if step.Gate.set && step.Trigger.set {
-			return rawPreset{}, fmt.Errorf("step %s: gate cannot be combined with trigger", step.Name)
-		}
-		if step.Gate.set {
-			if step.Agent != "" || step.Run != "" {
-				return rawPreset{}, fmt.Errorf("step %s: gate cannot be combined with agent or run", step.Name)
-			}
-			if step.Timeout != "" {
-				return rawPreset{}, fmt.Errorf("step %s: put timeout inside gate:, not at step level", step.Name)
-			}
-			if step.IdleTimeout != "" {
-				return rawPreset{}, fmt.Errorf("step %s: gate steps cannot set idle_timeout", step.Name)
-			}
-			if step.Harness != "" || strings.TrimSpace(step.Model) != "" {
-				return rawPreset{}, fmt.Errorf("step %s: gate steps cannot set harness or model", step.Name)
-			}
-			gateTimeout, err := parseDuration("step "+step.Name+": gate.timeout", step.Gate.timeout)
-			if err != nil {
-				return rawPreset{}, err
-			}
-			gate = &rawGate{
-				message:       step.Gate.message,
-				hasMessage:    step.Gate.hasMessage,
-				timeoutMillis: gateTimeout.Milliseconds(),
-				hasTimeout:    step.Gate.hasTimeout,
-				details:       step.Gate.details,
-				hasDetails:    step.Gate.hasDetails,
-			}
-		} else if step.Trigger.set {
-			if step.Agent != "" || step.Run != "" {
-				return rawPreset{}, fmt.Errorf("step %s: trigger cannot be combined with agent, run, or gate", step.Name)
-			}
-			if step.Timeout != "" || step.IdleTimeout != "" {
-				return rawPreset{}, fmt.Errorf("step %s: trigger steps cannot set timeout or idle_timeout", step.Name)
-			}
-			if step.Harness != "" || strings.TrimSpace(step.Model) != "" {
-				return rawPreset{}, fmt.Errorf("step %s: trigger steps cannot set harness or model", step.Name)
-			}
-			trigger = &rawTrigger{
-				preset:    strings.TrimSpace(step.Trigger.preset),
-				hasPreset: step.Trigger.hasPreset,
-				vars:      maps.Clone(step.Trigger.vars),
-				hasVars:   step.Trigger.hasVars,
-			}
-		} else {
-			switch {
-			case step.Agent != "" && strings.TrimSpace(step.Run) != "":
-				return rawPreset{}, fmt.Errorf("step %s: give it agent or run, not both", step.Name)
-			case step.Agent != "":
-				if _, ok := agents[step.Agent]; !ok {
-					return rawPreset{}, fmt.Errorf("step %s: agent %q is not in agents/", step.Name, step.Agent)
-				}
-				run = "machinist agent " + step.Agent
-				hasCommand = true
-			case strings.TrimSpace(step.Run) != "":
-				hasCommand = true
-			case preset.extends == "" || step.Run != "":
-				return rawPreset{}, fmt.Errorf("step %s: give it agent or run", step.Name)
-			}
-		}
-		stepTimeout, err := parseDuration("step "+step.Name+": timeout", step.Timeout)
-		if err != nil {
-			return rawPreset{}, err
-		}
-		idleTimeout, err := parseDuration("step "+step.Name+": idle_timeout", step.IdleTimeout)
-		if err != nil {
-			return rawPreset{}, err
-		}
-		preset.steps = append(preset.steps, rawStep{
-			name:              step.Name,
-			before:            step.Before,
-			after:             step.After,
-			run:               run,
-			hasCommand:        hasCommand,
-			gate:              gate,
-			trigger:           trigger,
-			timeoutMillis:     stepTimeout.Milliseconds(),
-			idleTimeoutMillis: idleTimeout.Milliseconds(),
-			harness:           step.Harness,
-			model:             strings.TrimSpace(step.Model),
-		})
+	steps, err := parseStepList(settings.Steps, agents, preset.extends, false)
+	if err != nil {
+		return rawPreset{}, err
 	}
+	preset.steps = steps
 	if preset.extends == "" && preset.description == "" {
 		return rawPreset{}, errors.New("add a description: one sentence on what a job on this pipeline does")
 	}
 	return preset, nil
+}
+
+// parseStepList parses a list of step specs. extends gates the before/after
+// insertion rules (only meaningful at the top level of a pipeline that extends
+// another). insideLoop marks the steps of a loop body: those may not use
+// before/after and may not nest another loop. Names must be unique within the
+// list they belong to.
+func parseStepList(specs []rawStepYAML, agents map[string]harness.Agent, extends string, insideLoop bool) ([]rawStep, error) {
+	names := map[string]bool{}
+	var out []rawStep
+	for index, step := range specs {
+		if !validName.MatchString(step.Name) {
+			return nil, fmt.Errorf("step %d: invalid name %q", index+1, step.Name)
+		}
+		if names[step.Name] {
+			return nil, fmt.Errorf("step %s is listed twice", step.Name)
+		}
+		names[step.Name] = true
+		if err := validateHarnessOverride(step.Harness); err != nil {
+			return nil, fmt.Errorf("step %s: %w", step.Name, err)
+		}
+		if insideLoop {
+			if step.Before != "" || step.After != "" {
+				return nil, fmt.Errorf("step %s: before and after are not allowed inside a loop", step.Name)
+			}
+		} else {
+			if step.Before != "" && step.After != "" {
+				return nil, fmt.Errorf("step %s: give it before or after, not both", step.Name)
+			}
+			if (step.Before != "" || step.After != "") && extends == "" {
+				return nil, fmt.Errorf("step %s: before and after are only allowed in pipelines using extends", step.Name)
+			}
+		}
+		if step.Loop != nil {
+			if insideLoop {
+				return nil, fmt.Errorf("step %s: loops cannot be nested", step.Name)
+			}
+			loop, err := parseLoop(step, agents)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, rawStep{
+				name:   step.Name,
+				before: step.Before,
+				after:  step.After,
+				loop:   loop,
+			})
+			continue
+		}
+		loopStep, err := parseActionStep(step, agents, extends, insideLoop)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, loopStep)
+	}
+	return out, nil
+}
+
+// parseLoop validates a loop: block and parses its child steps.
+func parseLoop(step rawStepYAML, agents map[string]harness.Agent) (*rawLoop, error) {
+	if step.Agent != "" || strings.TrimSpace(step.Run) != "" || step.Gate.set || step.Trigger.set {
+		return nil, fmt.Errorf("step %s: loop cannot be combined with agent, run, gate, or trigger", step.Name)
+	}
+	if step.Timeout != "" || step.IdleTimeout != "" {
+		return nil, fmt.Errorf("step %s: put timeout on the loop's steps, not at the loop step", step.Name)
+	}
+	if step.Harness != "" || strings.TrimSpace(step.Model) != "" {
+		return nil, fmt.Errorf("step %s: loop steps cannot set harness or model at the loop level", step.Name)
+	}
+	loopSpec := step.Loop
+	if loopSpec.MaxIterations < 1 {
+		return nil, fmt.Errorf("step %s: loop.max_iterations must be at least 1", step.Name)
+	}
+	onExhaust := strings.TrimSpace(loopSpec.OnExhaust)
+	if onExhaust == "" {
+		onExhaust = runner.LoopExhaustFail
+	}
+	if onExhaust != runner.LoopExhaustFail && onExhaust != runner.LoopExhaustContinue {
+		return nil, fmt.Errorf("step %s: loop.on_exhaust must be fail or continue, not %q", step.Name, loopSpec.OnExhaust)
+	}
+	if len(loopSpec.Steps) == 0 {
+		return nil, fmt.Errorf("step %s: a loop needs at least one step", step.Name)
+	}
+	children, err := parseStepList(loopSpec.Steps, agents, "", true)
+	if err != nil {
+		return nil, fmt.Errorf("step %s: %w", step.Name, err)
+	}
+	breakWhen := rawLoopBreak{
+		file:  strings.TrimSpace(loopSpec.BreakWhen.File),
+		key:   strings.TrimSpace(loopSpec.BreakWhen.Key),
+		value: strings.TrimSpace(loopSpec.BreakWhen.Value),
+	}
+	if breakWhen.file == "" {
+		breakWhen.file = ship.ReviewFile
+	}
+	if !protocol.ValidControlFileName(breakWhen.file) {
+		return nil, fmt.Errorf("step %s: invalid loop.break_when.file %q (must match ^[A-Za-z0-9][A-Za-z0-9_.-]*$)", step.Name, breakWhen.file)
+	}
+	if breakWhen.key == "" {
+		breakWhen.key = "verdict"
+	}
+	if breakWhen.value == "" {
+		breakWhen.value = ship.Accepted
+	}
+	return &rawLoop{
+		maxIterations: loopSpec.MaxIterations,
+		breakWhen:     breakWhen,
+		onExhaust:     onExhaust,
+		steps:         children,
+	}, nil
+}
+
+// parseActionStep parses a non-loop step: an agent, run, gate, or trigger, with
+// its timeouts. It reproduces the rules the pipeline step parser has always
+// applied, now shared with the steps inside a loop body.
+func parseActionStep(step rawStepYAML, agents map[string]harness.Agent, extends string, insideLoop bool) (rawStep, error) {
+	run := step.Run
+	hasCommand := false
+	var gate *rawGate
+	var trigger *rawTrigger
+	if step.Gate.set && step.Trigger.set {
+		return rawStep{}, fmt.Errorf("step %s: gate cannot be combined with trigger", step.Name)
+	}
+	switch {
+	case step.Gate.set:
+		if step.Agent != "" || step.Run != "" {
+			return rawStep{}, fmt.Errorf("step %s: gate cannot be combined with agent or run", step.Name)
+		}
+		if step.Timeout != "" {
+			return rawStep{}, fmt.Errorf("step %s: put timeout inside gate:, not at step level", step.Name)
+		}
+		if step.IdleTimeout != "" {
+			return rawStep{}, fmt.Errorf("step %s: gate steps cannot set idle_timeout", step.Name)
+		}
+		if step.Harness != "" || strings.TrimSpace(step.Model) != "" {
+			return rawStep{}, fmt.Errorf("step %s: gate steps cannot set harness or model", step.Name)
+		}
+		gateTimeout, err := parseDuration("step "+step.Name+": gate.timeout", step.Gate.timeout)
+		if err != nil {
+			return rawStep{}, err
+		}
+		gate = &rawGate{
+			message:       step.Gate.message,
+			hasMessage:    step.Gate.hasMessage,
+			timeoutMillis: gateTimeout.Milliseconds(),
+			hasTimeout:    step.Gate.hasTimeout,
+			details:       step.Gate.details,
+			hasDetails:    step.Gate.hasDetails,
+		}
+	case step.Trigger.set:
+		if step.Agent != "" || step.Run != "" {
+			return rawStep{}, fmt.Errorf("step %s: trigger cannot be combined with agent, run, or gate", step.Name)
+		}
+		if step.Timeout != "" || step.IdleTimeout != "" {
+			return rawStep{}, fmt.Errorf("step %s: trigger steps cannot set timeout or idle_timeout", step.Name)
+		}
+		if step.Harness != "" || strings.TrimSpace(step.Model) != "" {
+			return rawStep{}, fmt.Errorf("step %s: trigger steps cannot set harness or model", step.Name)
+		}
+		trigger = &rawTrigger{
+			preset:    strings.TrimSpace(step.Trigger.preset),
+			hasPreset: step.Trigger.hasPreset,
+			vars:      maps.Clone(step.Trigger.vars),
+			hasVars:   step.Trigger.hasVars,
+		}
+	default:
+		switch {
+		case step.Agent != "" && strings.TrimSpace(step.Run) != "":
+			return rawStep{}, fmt.Errorf("step %s: give it agent or run, not both", step.Name)
+		case step.Agent != "":
+			if _, ok := agents[step.Agent]; !ok {
+				return rawStep{}, fmt.Errorf("step %s: agent %q is not in agents/", step.Name, step.Agent)
+			}
+			run = "machinist agent " + step.Agent
+			hasCommand = true
+		case strings.TrimSpace(step.Run) != "":
+			hasCommand = true
+		case extends == "" || step.Run != "":
+			return rawStep{}, fmt.Errorf("step %s: give it agent or run", step.Name)
+		}
+	}
+	stepTimeout, err := parseDuration("step "+step.Name+": timeout", step.Timeout)
+	if err != nil {
+		return rawStep{}, err
+	}
+	idleTimeout, err := parseDuration("step "+step.Name+": idle_timeout", step.IdleTimeout)
+	if err != nil {
+		return rawStep{}, err
+	}
+	return rawStep{
+		name:              step.Name,
+		before:            step.Before,
+		after:             step.After,
+		run:               run,
+		hasCommand:        hasCommand,
+		gate:              gate,
+		trigger:           trigger,
+		timeoutMillis:     stepTimeout.Milliseconds(),
+		idleTimeoutMillis: idleTimeout.Milliseconds(),
+		harness:           step.Harness,
+		model:             strings.TrimSpace(step.Model),
+	}, nil
 }
 
 // resolvePresets expands extends chains and applies preset-level harness/model
@@ -1102,7 +1304,16 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		harnessChanged := current.harness != "" && current.harness != base.harness
 		baseStepNames := make(map[string]bool, len(merged.steps))
 		for i, step := range merged.steps {
-			if harnessChanged && step.harness == "" && step.gate == nil && step.trigger == nil {
+			if harnessChanged && step.loop != nil {
+				// A loop's model overrides live on its children; cloning first
+				// keeps the edit off the shared base preset.
+				merged.steps[i].loop = cloneRawLoop(step.loop)
+				for j, child := range merged.steps[i].loop.steps {
+					if child.harness == "" && child.gate == nil && child.trigger == nil {
+						merged.steps[i].loop.steps[j].model = ""
+					}
+				}
+			} else if harnessChanged && step.harness == "" && step.gate == nil && step.trigger == nil {
 				merged.steps[i].model = ""
 			}
 			baseStepNames[step.name] = true
@@ -1120,6 +1331,9 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			if idx := findStep(override.name); idx >= 0 {
 				if override.before != "" || override.after != "" {
 					return rawPreset{}, fmt.Errorf("%s: step %s: before and after cannot be used when overriding an existing step", name, override.name)
+				}
+				if override.loop != nil {
+					return rawPreset{}, fmt.Errorf("%s: step %s: a loop cannot override an existing step; give the loop a new name", name, override.name)
 				}
 				existing := merged.steps[idx]
 				switch {
@@ -1226,8 +1440,8 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				merged.steps[idx] = existing
 				continue
 			}
-			if !override.hasCommand && override.gate == nil && override.trigger == nil {
-				return rawPreset{}, fmt.Errorf("%s: step %s: not in base pipeline %q; give it agent, run, gate, or trigger to add a new step", name, override.name, current.extends)
+			if !override.hasCommand && override.gate == nil && override.trigger == nil && override.loop == nil {
+				return rawPreset{}, fmt.Errorf("%s: step %s: not in base pipeline %q; give it agent, run, gate, trigger, or loop to add a new step", name, override.name, current.extends)
 			}
 			inserted := override
 			if inserted.gate != nil {
@@ -1235,6 +1449,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				inserted.gate = &copiedGate
 			}
 			inserted.trigger = cloneRawTrigger(inserted.trigger)
+			inserted.loop = cloneRawLoop(inserted.loop)
 			inserted.before, inserted.after = "", ""
 			switch {
 			case override.before != "":
@@ -1276,68 +1491,9 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				break
 			}
 		}
-		steps := make([]runner.Step, len(done.steps))
-		for i, step := range done.steps {
-			if step.gate != nil {
-				msg := strings.TrimSpace(step.gate.message)
-				if msg == "" {
-					return nil, fmt.Errorf("%s: step %s: gate message is required", name, step.name)
-				}
-				if strings.ContainsRune(msg, '\x00') || !utf8.ValidString(msg) {
-					return nil, fmt.Errorf("%s: step %s: gate message must be valid UTF-8 without NUL bytes", name, step.name)
-				}
-				if len(msg) > MaxGateMessageBytes {
-					return nil, fmt.Errorf("%s: step %s: gate message must be at most %d bytes", name, step.name, MaxGateMessageBytes)
-				}
-				if step.gate.details != "" && !protocol.ValidControlFileName(step.gate.details) {
-					return nil, fmt.Errorf("%s: step %s: invalid gate details filename %q (must match ^[A-Za-z0-9][A-Za-z0-9_.-]*$)", name, step.name, step.gate.details)
-				}
-				if i == 0 {
-					return nil, fmt.Errorf("%s: step %s: gate cannot be the first step", name, step.name)
-				}
-				if i == len(done.steps)-1 {
-					return nil, fmt.Errorf("%s: step %s: gate cannot be the last step", name, step.name)
-				}
-				if checkoutIdx >= 0 && i <= checkoutIdx {
-					return nil, fmt.Errorf("%s: step %s: gate must appear after checkout", name, step.name)
-				}
-				steps[i] = runner.Step{
-					Name: step.name,
-					Gate: &runner.Gate{
-						Message:       msg,
-						TimeoutMillis: step.gate.timeoutMillis,
-						Details:       step.gate.details,
-					},
-				}
-				continue
-			}
-			if step.trigger != nil {
-				targetPreset := strings.TrimSpace(step.trigger.preset)
-				if targetPreset == "" {
-					return nil, fmt.Errorf("%s: step %s: trigger pipeline is required", name, step.name)
-				}
-				var triggerVars map[string]string
-				if len(step.trigger.vars) > 0 {
-					triggerVars = maps.Clone(step.trigger.vars)
-				}
-				steps[i] = runner.Step{
-					Name: step.name,
-					Trigger: &runner.Trigger{
-						Preset: targetPreset,
-						Vars:   triggerVars,
-					},
-				}
-				continue
-			}
-			effHarness, effModel := harness.MergeOverride(done.harness, done.model, step.harness, step.model)
-			steps[i] = runner.Step{
-				Name:              step.name,
-				Run:               step.run,
-				TimeoutMillis:     step.timeoutMillis,
-				IdleTimeoutMillis: step.idleTimeoutMillis,
-				Harness:           effHarness,
-				Model:             effModel,
-			}
+		steps, err := buildRunnerSteps(done.steps, done, checkoutIdx, len(done.steps), false, name)
+		if err != nil {
+			return nil, err
 		}
 		presets[name] = Preset{
 			Name:        done.name,
@@ -1356,6 +1512,108 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		return nil, err
 	}
 	return presets, nil
+}
+
+// buildRunnerSteps converts parsed raw steps into runner steps, applying the
+// preset harness/model overrides. Gates get their position rules only at the
+// top level (inLoop bodies may place a gate anywhere). Loops are built
+// recursively; their children inherit the same overrides.
+func buildRunnerSteps(rawSteps []rawStep, done rawPreset, checkoutIdx, total int, inLoop bool, presetName string) ([]runner.Step, error) {
+	steps := make([]runner.Step, len(rawSteps))
+	for i, step := range rawSteps {
+		if step.loop != nil {
+			if inLoop {
+				return nil, fmt.Errorf("%s: step %s: loops cannot be nested", presetName, step.name)
+			}
+			children, err := buildRunnerSteps(step.loop.steps, done, -1, len(step.loop.steps), true, presetName)
+			if err != nil {
+				return nil, err
+			}
+			steps[i] = runner.Step{
+				Name: step.name,
+				Loop: &runner.LoopSpec{
+					MaxIterations: step.loop.maxIterations,
+					BreakWhen: runner.LoopBreak{
+						File:  step.loop.breakWhen.file,
+						Key:   step.loop.breakWhen.key,
+						Value: step.loop.breakWhen.value,
+					},
+					OnExhaust: step.loop.onExhaust,
+					Steps:     children,
+				},
+			}
+			continue
+		}
+		if step.gate != nil {
+			gate, err := buildGate(step, presetName)
+			if err != nil {
+				return nil, err
+			}
+			if !inLoop {
+				if i == 0 {
+					return nil, fmt.Errorf("%s: step %s: gate cannot be the first step", presetName, step.name)
+				}
+				if i == total-1 {
+					return nil, fmt.Errorf("%s: step %s: gate cannot be the last step", presetName, step.name)
+				}
+				if checkoutIdx >= 0 && i <= checkoutIdx {
+					return nil, fmt.Errorf("%s: step %s: gate must appear after checkout", presetName, step.name)
+				}
+			}
+			steps[i] = runner.Step{Name: step.name, Gate: gate}
+			continue
+		}
+		if step.trigger != nil {
+			targetPreset := strings.TrimSpace(step.trigger.preset)
+			if targetPreset == "" {
+				return nil, fmt.Errorf("%s: step %s: trigger pipeline is required", presetName, step.name)
+			}
+			var triggerVars map[string]string
+			if len(step.trigger.vars) > 0 {
+				triggerVars = maps.Clone(step.trigger.vars)
+			}
+			steps[i] = runner.Step{
+				Name: step.name,
+				Trigger: &runner.Trigger{
+					Preset: targetPreset,
+					Vars:   triggerVars,
+				},
+			}
+			continue
+		}
+		effHarness, effModel := harness.MergeOverride(done.harness, done.model, step.harness, step.model)
+		steps[i] = runner.Step{
+			Name:              step.name,
+			Run:               step.run,
+			TimeoutMillis:     step.timeoutMillis,
+			IdleTimeoutMillis: step.idleTimeoutMillis,
+			Harness:           effHarness,
+			Model:             effModel,
+		}
+	}
+	return steps, nil
+}
+
+// buildGate validates a gate step's message and details filename.
+func buildGate(step rawStep, presetName string) (*runner.Gate, error) {
+	msg := strings.TrimSpace(step.gate.message)
+	if msg == "" {
+		return nil, fmt.Errorf("%s: step %s: gate message is required", presetName, step.name)
+	}
+	if strings.ContainsRune(msg, '\x00') || !utf8.ValidString(msg) {
+		return nil, fmt.Errorf("%s: step %s: gate message must be valid UTF-8 without NUL bytes", presetName, step.name)
+	}
+	if len(msg) > MaxGateMessageBytes {
+		return nil, fmt.Errorf("%s: step %s: gate message must be at most %d bytes", presetName, step.name, MaxGateMessageBytes)
+	}
+	if step.gate.details != "" && !protocol.ValidControlFileName(step.gate.details) {
+		return nil, fmt.Errorf("%s: step %s: invalid gate details filename %q (must match ^[A-Za-z0-9][A-Za-z0-9_.-]*$)", presetName, step.name, step.gate.details)
+	}
+	return &runner.Gate{
+		Message:       msg,
+		TimeoutMillis: step.gate.timeoutMillis,
+		Details:       step.gate.details,
+	}, nil
 }
 
 type triggerEdge struct {
