@@ -1011,3 +1011,32 @@ a.source:hover span { text-decoration: underline; }
 }
 
 
+
+/* Pipelines tab: pipeline list beside a step editor. */
+.pipelines-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 16px; align-items: start; }
+.pipeline-list { display: flex; flex-direction: column; padding: 4px; }
+.pipeline-list-item { display: flex; align-items: center; gap: 8px; border: 0; border-radius: 8px; background: transparent; padding: 8px 10px; color: var(--foreground); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.pipeline-list-item:hover { background: var(--muted); }
+.pipeline-list-item-active { background: var(--muted); box-shadow: inset 0 0 0 1px var(--border); }
+.pipeline-list-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.pipeline-list-count { color: var(--muted-foreground); font-size: 11.5px; white-space: nowrap; }
+.pipeline-editor { min-width: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 16px; }
+.pipeline-editor-head { margin-bottom: 12px; }
+.pipeline-editor-head h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 15px; }
+.pipeline-step-editor { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.pipeline-step-row { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); padding: 7px 10px; }
+.pipeline-step-index { width: 18px; color: var(--muted-foreground); font-size: 12px; text-align: right; }
+.pipeline-step-kind { text-transform: lowercase; }
+.pipeline-step-kind[data-kind="gate"] { background: var(--warning-soft); color: var(--warning); }
+.pipeline-step-kind[data-kind="trigger"] { background: var(--info-soft); color: var(--info); }
+.pipeline-step-name { font-weight: 500; font-size: 13px; }
+.pipeline-step-summary { flex: 1; overflow: hidden; color: var(--muted-foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.pipeline-step-actions { display: flex; gap: 4px; }
+.pipeline-add-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.pipeline-add-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pipeline-add-form input, .pipeline-add-label select { border: 1px solid var(--border); border-radius: 8px; background: var(--background); padding: 6px 9px; color: var(--foreground); font: inherit; font-size: 13px; }
+.pipeline-add-label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted-foreground); font-size: 12.5px; }
+.pipeline-save-row { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
+.pipeline-create { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.pipeline-create input { border: 1px solid var(--border); border-radius: 8px; background: var(--background); padding: 6px 9px; color: var(--foreground); font: inherit; font-size: 13px; }
+@media (max-width: 900px) { .pipelines-layout { grid-template-columns: 1fr; } }

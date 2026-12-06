@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "@fontsource-variable/inter";
-import { CalendarClock, ChartColumn, LoaderCircle, LogOut, Rows3, Server, Settings2 } from "lucide-react";
+import { CalendarClock, ChartColumn, LoaderCircle, LogOut, Rows3, Server, Settings2, Workflow } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
 import { cn } from "@/lib/utils";
 import { redirectFor, routeFromHash, settingsHref } from "@/routes";
@@ -12,6 +12,7 @@ import { DashboardPage } from "./dashboard-page.jsx";
 import { JobPage } from "./job-page.jsx";
 import { JobsPage } from "./jobs-page.jsx";
 import { NewJobPage } from "./new-job-page.jsx";
+import { PipelinesPage } from "./pipelines-page.jsx";
 import { RunnersPage } from "./runners.jsx";
 import { defaultSettingsPage } from "./settings.js";
 import { settingsNeedAttention, shouldOpenSetup } from "./setup.js";
@@ -24,7 +25,7 @@ import "./styles.css";
 const pollMillis = 2000;
 const emptyStatus = { runners: [], queue: null };
 const defaultAuthStatus = { methods: [], token_signin_enabled: true };
-const navigation = [["dashboard", ChartColumn, "Dashboard"], ["jobs", Rows3, "Jobs"], ["automations", CalendarClock, "Automations"], ["runners", Server, "Runners"], ["settings", Settings2, "Settings"]];
+const navigation = [["dashboard", ChartColumn, "Dashboard"], ["jobs", Rows3, "Jobs"], ["pipelines", Workflow, "Pipelines"], ["automations", CalendarClock, "Automations"], ["runners", Server, "Runners"], ["settings", Settings2, "Settings"]];
 
 // followRedirect moves an old address, such as #/setup, to where it lives now,
 // in place, so Back does not return to it. It returns the hash to show.
@@ -39,7 +40,7 @@ async function loadStatus() {
   return { runners: runners.runners, queue: runners.queue };
 }
 
-const bootNavWidths = ["74px", "42px", "86px", "60px", "58px"];
+const bootNavWidths = ["74px", "42px", "66px", "86px", "60px", "58px"];
 
 function AppBootSkeleton() {
   return <div className="app-shell">
@@ -236,6 +237,7 @@ function App() {
     </aside>
     <main className="app-main">
       {route.view === "jobs" && <JobsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
+      {route.view === "pipelines" && <PipelinesPage role={role} onSignedOut={signedOut} />}
       {route.view === "automations" && <AutomationsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
       {route.view === "new" && role !== "viewer" && <NewJobPage role={role} copyFrom={route.copyFrom || ""} onSignedOut={signedOut} />}
       {route.view === "job" && <JobPage key={route.jobID} jobID={route.jobID} role={role} onSignedOut={signedOut} />}
