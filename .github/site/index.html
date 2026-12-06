@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Machinist is an open-source software factory. It runs on your own servers. It takes coding tasks, runs AI coding agents on them and opens pull requests. It is for teams and solo developers.">
+    <meta name="description" content="Machinist is an open-source, self-hosted software factory for coding agents. Run versioned pipelines on your own machines and ship verified pull requests.">
     <meta name="theme-color" content="#131418">
     <meta name="color-scheme" content="dark">
     <title>Machinist | A self-hosted software factory</title>
@@ -25,69 +25,131 @@
 
     <main id="top">
       <section class="hero" aria-labelledby="hero-title">
-        <a class="eyebrow-pill" href="https://github.com/owainlewis/machinist"><span>Open source</span>MIT licensed, on GitHub <span aria-hidden="true">→</span></a>
+        <div class="meta-strip">
+          <a href="https://github.com/owainlewis/machinist/releases/latest"><span class="meta-dot" aria-hidden="true"></span>v0.6.0</a>
+          <span>MIT License</span>
+          <span>Single Go binary</span>
+          <span>Linux &amp; macOS</span>
+        </div>
         <h1 id="hero-title">A software factory that runs on your own servers</h1>
-        <p class="lede">Machinist takes coding tasks and turns them into pull requests. AI coding agents do the work. They run on machines you control. Machinist is for teams and for solo developers.</p>
-        <div class="hero-actions">
+        <p class="lede">Assign coding work from GitHub Issues, Linear, MCP, or the web app. Machinist executes each job headless through versioned pipelines on your own machines and opens a verified pull request when it finishes.</p>
+        <div class="hero-controls">
           <a class="button button-light" href="/get-started/">Get started</a>
           <a class="button button-ghost" href="https://github.com/owainlewis/machinist">View on GitHub</a>
+          <button class="hero-install" type="button" data-copy="curl -fsSL https://machinist.sh/install.sh | sh" aria-label="Copy install command"><code><b>$</b>curl -fsSL https://machinist.sh/install.sh | sh</code><span aria-live="polite">Copy</span></button>
         </div>
-        <p class="hero-note">MIT licensed · One Go binary · Runs on a laptop, a VM, Docker, Cloud Run or Kubernetes</p>
 
         <figure class="video-frame">
-          <div class="window-bar" aria-hidden="true"><i></i><i></i><i></i><span>How Machinist works · 0:50</span></div>
-          <video id="explainer" src="/machinist.mp4" poster="/poster.jpg" autoplay muted loop playsinline preload="metadata" aria-label="A 50-second video that shows how a job moves through Machinist"></video>
-          <button class="sound-toggle" type="button" data-sound aria-pressed="false">Sound on</button>
+          <div class="window-bar">
+            <span class="window-bar-label">Walkthrough · 00:28</span>
+            <button class="sound-toggle" type="button" data-sound aria-pressed="false">Sound on</button>
+          </div>
+          <video id="explainer" src="/machinist.mp4" poster="/poster.jpg" autoplay muted loop playsinline preload="metadata" aria-label="A 28-second video showing real Machinist jobs moving from queue to merged pull request"></video>
         </figure>
       </section>
 
       <section class="harnesses" aria-labelledby="harnesses-title">
-        <h2 id="harnesses-title">Supported harnesses</h2>
+        <div class="harnesses-head">
+          <h2 id="harnesses-title">Supported harnesses</h2>
+          <p>Logos belong to their owners. Machinist is not made by or tied to these companies.</p>
+        </div>
         <ul>
           <li><svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg><span><strong>Claude Code</strong>Anthropic</span></li>
           <li><svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></svg><span><strong>Codex</strong>OpenAI</span></li>
           <li><svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M23 12.245c0-.905-.075-1.565-.236-2.25h-10.54v4.083h6.186c-.124 1.014-.797 2.542-2.294 3.569l-.021.136 3.332 2.53.23.022C21.779 18.417 23 15.593 23 12.245z M12.225 23c3.03 0 5.574-.978 7.433-2.665l-3.542-2.688c-.948.648-2.22 1.1-3.891 1.1a6.745 6.745 0 01-6.386-4.572l-.132.011-3.465 2.628-.045.124C4.043 20.531 7.835 23 12.225 23z M5.84 14.175A6.65 6.65 0 015.463 12c0-.758.138-1.491.361-2.175l-.006-.147-3.508-2.67-.115.054A10.831 10.831 0 001 12c0 1.772.436 3.447 1.197 4.938l3.642-2.763z M12.225 5.253c2.108 0 3.529.892 4.34 1.638l3.167-3.031C17.787 2.088 15.255 1 12.225 1 7.834 1 4.043 3.469 2.197 7.062l3.63 2.763a6.77 6.77 0 016.398-4.572z"/></svg><span><strong>Antigravity</strong>Google</span></li>
           <li><b class="harness-text" aria-hidden="true">pi</b><span><strong>Pi</strong>Open source</span></li>
         </ul>
-        <p>Logos belong to their owners. Machinist is not made by or tied to these companies.</p>
       </section>
 
-      <section class="works-with" aria-label="Also works with">
-        <span>Also works with</span>
+      <section class="works-with" aria-label="Integrations and runtimes">
+        <span>Works with</span>
         <ul>
-          <li>GitHub</li><li>Linear</li><li>Docker</li><li>Cloud Run</li><li>Kubernetes</li><li>MCP</li>
+          <li>GitHub</li>
+          <li>Linear</li>
+          <li>Docker &amp; gVisor</li>
+          <li>Cloud Run</li>
+          <li>Kubernetes</li>
+          <li>MCP</li>
         </ul>
       </section>
 
+      <section class="section" aria-labelledby="architecture-title">
+        <div class="section-head">
+          <span class="kicker">Architecture</span>
+          <h2 id="architecture-title">Built for predictable, unattended execution</h2>
+          <p>No black-box hosted runner or brittle prompt loops. Machinist separates control-plane state from isolated execution on infrastructure you own.</p>
+        </div>
+        <ol class="pillars">
+          <li>
+            <span class="step-index">01</span>
+            <h3>Versioned pipelines in git</h3>
+            <p>Pipelines, agent prompts, shell checks, and merge policies live as plain files in your repository. Review workflow changes like code and apply them live with <code>machinist reload</code>.</p>
+          </li>
+          <li>
+            <span class="step-index">02</span>
+            <h3>Outbound-only runners</h3>
+            <p>Runners dial out to the control plane from a laptop, Linux VM, hardened Docker container with gVisor, or Kubernetes cluster. No open inbound ports, and short-lived per-repo GitHub App tokens.</p>
+          </li>
+          <li>
+            <span class="step-index">03</span>
+            <h3>Policy-gated shipping</h3>
+            <p>A read-only merge gate scores blast radius against your merge policy. Low-risk pull requests merge after CI passes; higher-risk changes wait for human review, and PR Steward fixes CI failures automatically.</p>
+          </li>
+        </ol>
+      </section>
 
       <section class="section" id="who" aria-labelledby="who-title">
         <div class="section-head">
-          <span class="kicker">Who it is for</span>
+          <span class="kicker">Deployment model</span>
           <h2 id="who-title">Teams and solo developers</h2>
         </div>
         <div class="feature-grid feature-grid-two">
-          <article><h3>Teams</h3><p>Everyone sends tasks to one place. Everyone can see what is running and what needs a review. The runners sit on your network, next to your code and keys.</p></article>
-          <article><h3>Solo developers</h3><p>Run Machinist and a runner on your laptop. Hand off a task, then review the pull request. You do not need to watch the agent work.</p></article>
+          <article>
+            <span class="cell-meta">Shared control plane</span>
+            <h3>Teams</h3>
+            <p>Run one control plane backed by PostgreSQL on a VM or Cloud Run with GitHub OAuth and role-based access. Everyone sees what is queued, running, waiting at a gate, or ready for review while runners stay on your private network.</p>
+          </article>
+          <article>
+            <span class="cell-meta">Local binary</span>
+            <h3>Solo developers</h3>
+            <p>Start the control plane and a local runner on your laptop with SQLite and zero external dependencies. Hand off tasks from your terminal, Linear, or GitHub Issues and review finished pull requests on your own schedule.</p>
+          </article>
         </div>
       </section>
 
       <section class="section" id="explore" aria-labelledby="explore-title">
         <div class="section-head">
-          <span class="kicker">Learn more</span>
-          <h2 id="explore-title">Where to go next</h2>
+          <span class="kicker">Documentation</span>
+          <h2 id="explore-title">Explore the system</h2>
         </div>
         <div class="feature-grid link-grid">
-          <a href="/how-it-works/"><h3>How it works</h3><p>How a job moves from a task to a merged pull request. How you set the steps in files.</p><span class="text-link">Read how it works <span aria-hidden="true">→</span></span></a>
-          <a href="/get-started/"><h3>Get started</h3><p>Run Machinist and a runner on your computer in four steps.</p><span class="text-link">Set it up <span aria-hidden="true">→</span></span></a>
-          <a href="https://github.com/owainlewis/machinist/tree/main/docs"><h3>Docs</h3><p>Guides for runners, factory files, credentials and running on a VM, Docker, Cloud Run or Kubernetes.</p><span class="text-link">Read the docs <span aria-hidden="true">→</span></span></a>
+          <a href="/how-it-works/">
+            <span class="cell-meta">01 / Lifecycle</span>
+            <h3>How it works</h3>
+            <p>See how a job moves from issue to merged pull request, and how pipelines and agents are defined in files.</p>
+            <span class="text-link">Read how it works <span aria-hidden="true">→</span></span>
+          </a>
+          <a href="/get-started/">
+            <span class="cell-meta">02 / Quick start</span>
+            <h3>Get started</h3>
+            <p>Install the binary, initialize a factory directory, and run your first local job in four commands.</p>
+            <span class="text-link">Set it up <span aria-hidden="true">→</span></span>
+          </a>
+          <a href="https://github.com/owainlewis/machinist/tree/main/docs">
+            <span class="cell-meta">03 / Reference</span>
+            <h3>Docs</h3>
+            <p>Guides for runners, factory files, merge policies, credentials, and deploying to VMs, Cloud Run, or Kubernetes.</p>
+            <span class="text-link">Read the docs <span aria-hidden="true">→</span></span>
+          </a>
         </div>
       </section>
 
-      <section class="final-cta">
-        <span class="brand-mark brand-mark-large" aria-hidden="true"><svg viewBox="0 0 64 64" aria-hidden="true"><rect x="14" y="16" width="26" height="8" rx="4" fill="#fff" fill-opacity=".45"/><rect x="19" y="28" width="26" height="8" rx="4" fill="#fff" fill-opacity=".72"/><rect x="24" y="40" width="26" height="8" rx="4" fill="#fff"/></svg></span>
-        <h2>Machinist is open source</h2>
-        <p>It uses the MIT License. You run it on your own machines.</p>
-        <div class="hero-actions">
+      <section class="final-cta" aria-labelledby="cta-title">
+        <div class="final-cta-copy">
+          <h2 id="cta-title">Machinist is open source</h2>
+          <p>MIT licensed, distributed as a single Go binary, and built to run entirely on machines you control.</p>
+        </div>
+        <div class="final-cta-actions">
           <a class="button button-light" href="/get-started/">Get started</a>
           <a class="button button-ghost" href="https://github.com/owainlewis/machinist">View on GitHub</a>
         </div>
