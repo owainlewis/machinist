@@ -439,7 +439,7 @@ func (s *Server) handleMCPToolCall(r *http.Request, auth tickets.TokenAuth, requ
 	case "deny_job":
 		result, err = s.mcpDenyJob(r, auth, args)
 	case "rerun_job":
-		result, err = s.mcpRerunJob(ctx, auth, args)
+		result, err = s.mcpRerunJob(r, auth, args)
 	case "get_stats":
 		result, err = s.mcpGetStats(ctx, args)
 	default:
@@ -1021,7 +1021,7 @@ func (s *Server) mcpDenyJob(r *http.Request, auth tickets.TokenAuth, raw []byte)
 	return s.mcpJobDetail(ctx, ticket)
 }
 
-func (s *Server) mcpRerunJob(ctx context.Context, auth tickets.TokenAuth, raw []byte) (any, error) {
+func (s *Server) mcpRerunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
 	var args struct {
 		JobID string `json:"job_id"`
 	}
@@ -1032,6 +1032,7 @@ func (s *Server) mcpRerunJob(ctx context.Context, auth tickets.TokenAuth, raw []
 	if id == "" {
 		return nil, errors.New("job_id is required")
 	}
+	ctx := r.Context()
 	ticket, err := s.store.Rerun(ctx, id, auth.Name)
 	if errors.Is(err, tickets.ErrNotFound) {
 		return nil, fmt.Errorf("job %q not found", id)
@@ -1045,6 +1046,7 @@ func (s *Server) mcpRerunJob(ctx context.Context, auth tickets.TokenAuth, raw []
 	if s.engine != nil {
 		s.engine.UnpinBefore(ticket.ID, ticket.UpdatedAt)
 	}
+	s.audit(r, "job.rerun", auth.ID, auth.Name, ticket.ID, "succeeded")
 	return s.mcpJobDetail(ctx, ticket)
 }
 
