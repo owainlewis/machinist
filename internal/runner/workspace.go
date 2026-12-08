@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -339,6 +340,22 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		beforeResult, _ := readControlFile(workspace.Control, "result.md")
 		stderr := &lastLine{}
 		result, err := runStep(ctx, request, step, workspace, dataDirectory, log, time.Until(deadline), stderr)
+		for result.State == StateFailed && result.ExitCode == ParkExitCode {
+			// The step asked to be run again later, e.g. its agent hit a usage
+			// limit. Wait, keeping the run, then run the same step again.
+			until, ok := parkUntil(workspace.Control, deadline)
+			if !ok {
+				break
+			}
+			_ = log.append("step.parked", "", fmt.Sprintf("name=%s until=%s", step.Name, until.UTC().Format(time.RFC3339)))
+			_ = log.appendOutput("stdout", []byte(fmt.Sprintf("machinist: step %s parked until %s\n", step.Name, until.UTC().Format(time.RFC3339))))
+			if !sleepUntil(ctx, until) {
+				break
+			}
+			workspace.Environment = freshToken(ctx, request, workspace.Environment)
+			stderr = &lastLine{}
+			result, err = runStep(ctx, request, step, workspace, dataDirectory, log, time.Until(deadline), stderr)
+		}
 		if result.State == "" {
 			result.State = StateFailed
 		}
@@ -604,4 +621,53 @@ func (l *lastLine) String() string {
 		text = "…" + strings.ToValidUTF8(text[len(text)-lastLineShown:], "")
 	}
 	return text
+}
+
+// ParkExitCode is the exit status (EX_TEMPFAIL) a step uses to say "run me
+// again later": it leaves the Unix time to retry at in the control file
+// ParkFile, and the runner keeps the run, waits until then and runs the same
+// step again. Used for an agent's subscription usage limit, which ends at a
+// known time and is not a failure of the work.
+const ParkExitCode = 75
+
+// ParkFile is the control file holding the Unix time a parked step retries at.
+const ParkFile = "retry-at"
+
+// maxPark bounds a single park; a step cannot park past the run's deadline either.
+const maxPark = 12 * time.Hour
+
+// parkUntil reads and removes the step's retry time. It reports false when the
+// step left none, or when the time is past the run's deadline.
+func parkUntil(control string, deadline time.Time) (time.Time, bool) {
+	body, err := readControlFile(control, ParkFile)
+	_ = os.Remove(filepath.Join(control, ParkFile))
+	if err != nil || body == "" {
+		return time.Time{}, false
+	}
+	seconds, err := strconv.ParseInt(strings.TrimSpace(body), 10, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	until := time.Unix(seconds, 0)
+	if now := time.Now(); until.Before(now) {
+		until = now
+	} else if until.After(now.Add(maxPark)) {
+		until = now.Add(maxPark)
+	}
+	if !until.Before(deadline) {
+		return time.Time{}, false
+	}
+	return until, true
+}
+
+// sleepUntil waits until t, or reports false when the run is cancelled first.
+func sleepUntil(ctx context.Context, t time.Time) bool {
+	timer := time.NewTimer(time.Until(t))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
