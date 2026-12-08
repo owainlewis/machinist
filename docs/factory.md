@@ -604,6 +604,13 @@ open for a person:
   the control plane's own branch update made from it. A commit pushed after the run
   leaves the pull request open for a person.
 
+When the merge step hands over a pull request whose `review.json` verdict is `accepted`, the
+control plane sets the commit status `machinist/review` (success) on exactly the head the step
+saw. Runs cannot set statuses themselves; their token only reads them. Make
+`machinist/review` a required status check in branch protection and a commit pushed after
+the review, by anyone, cannot merge until a review accepts it, also when auto-merge is off and
+a person merges.
+
 The merge names the head commit whose checks passed, so GitHub refuses any other. A branch
 that fell behind its base is updated, up to three times, and every check must pass again on
 the new head. It merges with the first of a merge commit, a squash and a rebase that the
