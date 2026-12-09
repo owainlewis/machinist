@@ -1,10 +1,16 @@
 <header class="site-header">
+  <div class="scroll-progress-bar" data-scroll-progress aria-hidden="true"></div>
   <div class="header-inner">
     <a class="brand" href="/" aria-label="Machinist home"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 64 64" aria-hidden="true"><rect x="14" y="16" width="26" height="8" rx="4" fill="#fff" fill-opacity=".45"/><rect x="19" y="28" width="26" height="8" rx="4" fill="#fff" fill-opacity=".72"/><rect x="24" y="40" width="26" height="8" rx="4" fill="#fff"/></svg></span><span>Machinist</span></a>
     <nav aria-label="Primary navigation">
       <a href="/how-it-works/" data-nav="how">How it works</a>
       <a href="/get-started/" data-nav="start">Get started</a>
       <a href="https://github.com/owainlewis/machinist/tree/main/docs">Docs</a>
+      <div class="stock-switcher" role="group" aria-label="Drafting paper stock">
+        <button class="stock-swatch is-active" type="button" data-theme-set="obsidian" aria-pressed="true" title="Obsidian drafting film (Shortcut: T)"><i class="swatch-dot swatch-obsidian" aria-hidden="true"></i><span>OBS</span></button>
+        <button class="stock-swatch" type="button" data-theme-set="vellum" aria-pressed="false" title="Warm cotton vellum paper (Shortcut: T)"><i class="swatch-dot swatch-vellum" aria-hidden="true"></i><span>VLM</span></button>
+        <button class="stock-swatch" type="button" data-theme-set="cyanotype" aria-pressed="false" title="Prussian cyanotype blueprint (Shortcut: T)"><i class="swatch-dot swatch-cyanotype" aria-hidden="true"></i><span>CYA</span></button>
+      </div>
       <a class="nav-github" href="https://github.com/owainlewis/machinist">GitHub</a>
     </nav>
   </div>

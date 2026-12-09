@@ -43,23 +43,23 @@
   --foreground: #edeef2;
   --muted-foreground: #999ca8;
   --faint: #787b89;
-  --primary: #5e6ad2;
+  --primary: #6e49c9;
   --primary-foreground: #ffffff;
   --success: #4cc38a;
   --success-soft: rgb(76 195 138 / .12);
   --warning: #e5b044;
   --warning-soft: rgb(229 176 68 / .12);
-  --info: #7e96ff;
-  --info-soft: rgb(126 150 255 / .13);
-  --review: #b298ff;
-  --review-soft: rgb(178 152 255 / .13);
+  --info: #a689f5;
+  --info-soft: rgb(166 137 245 / .14);
+  --review: #c4abff;
+  --review-soft: rgb(196 171 255 / .14);
   --danger: #ea7b73;
   --danger-soft: rgb(234 123 115 / .13);
-  --ring: #5e6ad2;
-  --chart-1: #5e6ad2;
-  --chart-2: #d97c38;
-  --chart-3: #3cb37c;
-  --chart-4: #b27de0;
+  --ring: #6e49c9;
+  --chart-1: #6e49c9;
+  --chart-2: #d8b07b;
+  --chart-3: #4cc38a;
+  --chart-4: #a689f5;
 }
 
 * { border-color: var(--border); scrollbar-color: var(--border) transparent; scrollbar-width: thin; }
