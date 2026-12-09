@@ -25,7 +25,7 @@
 
     <main id="top">
       <section class="hero page-hero" aria-labelledby="page-title">
-        <span class="kicker">Quick start</span>
+        <span class="kicker">Quick start // Commissioning</span>
         <h1 id="page-title">Run Machinist locally</h1>
         <p class="lede">Start the control plane and a local runner in four commands. You need Git, the GitHub CLI, and Claude Code (to use Codex, Pi, or Antigravity instead, set <code>harness</code> in <code>factory/agents/*.md</code>). No Machinist account is required.</p>
       </section>
@@ -64,7 +64,7 @@
         <a class="text-link" href="https://github.com/owainlewis/machinist#quick-start">Read the full quick start in README <span aria-hidden="true">→</span></a>
       </section>
 
-      <section class="section" aria-labelledby="next-title">
+      <section class="section" aria-labelledby="next-title" data-reveal>
         <div class="section-head">
           <span class="kicker">Production</span>
           <h2 id="next-title">Deploy for your team</h2>
@@ -72,19 +72,19 @@
         </div>
         <div class="feature-grid link-grid">
           <a href="https://github.com/owainlewis/machinist/blob/main/docs/vm-deployment.md">
-            <span class="cell-meta">systemd</span>
+            <span class="cell-meta">01 / systemd</span>
             <h3>Run on a VM</h3>
             <p>Run the control plane and a runner as systemd services on a private Linux host.</p>
             <span class="text-link">Read the VM guide <span aria-hidden="true">→</span></span>
           </a>
           <a href="https://github.com/owainlewis/machinist/blob/main/docs/cloud-run.md">
-            <span class="cell-meta">Serverless</span>
+            <span class="cell-meta">02 / Serverless</span>
             <h3>Run on Cloud Run</h3>
             <p>Deploy the control plane on Cloud Run backed by PostgreSQL, Secret Manager, and GitHub OAuth.</p>
             <span class="text-link">Read the Cloud Run guide <span aria-hidden="true">→</span></span>
           </a>
           <a href="https://github.com/owainlewis/machinist/blob/main/docs/runners.md">
-            <span class="cell-meta">Execution</span>
+            <span class="cell-meta">03 / Execution</span>
             <h3>Add runners</h3>
             <p>Attach local, hardened Docker (with optional gVisor), or Kubernetes runners with label routing.</p>
             <span class="text-link">Read about runners <span aria-hidden="true">→</span></span>

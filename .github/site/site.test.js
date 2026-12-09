@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { BENCH_STATIONS, LAYERS, PROJECTIONS, computeLayerPositions, progressForStage, projectionSpec, stageForProgress } from './assembly.js';
+import { projectPoint } from './engine3d.js';
 import { layout, pageName, pages } from './layout.js';
 import { fallbackCopy, selectCommand, toggleSound } from './site.js';
 
@@ -241,4 +243,35 @@ test('every page shares the header and footer, marks itself in the nav and links
     }
     assert.doesNotMatch(html, /—/);
   }
+});
+
+test('exploded assembly math maps scroll progress monotonically across all 5 layers and overview', () => {
+  assert.equal(LAYERS.length, 6);
+  assert.equal(BENCH_STATIONS.length, 5);
+  assert.equal(stageForProgress(0), 1);
+  assert.equal(stageForProgress(0.31), 2);
+  assert.equal(stageForProgress(0.48), 3);
+  assert.equal(stageForProgress(0.65), 4);
+  assert.equal(stageForProgress(0.81), 5);
+  assert.equal(stageForProgress(1), 6);
+
+  for (let stage = 1; stage <= 6; stage += 1) {
+    assert.equal(stageForProgress(progressForStage(stage)), stage, `stage ${stage} round-trips cleanly`);
+  }
+
+  const locked = computeLayerPositions(0, 1);
+  const exploded = computeLayerPositions(1, 6);
+  assert.equal(locked.length, 5);
+  assert.equal(exploded.length, 5);
+  assert.ok(exploded[0].z > locked[0].z, 'top layer lifts on scroll');
+  assert.ok(exploded[4].z < locked[4].z, 'bottom layer drops on scroll');
+  assert.ok(exploded[0].z > exploded[1].z && exploded[1].z > exploded[2].z && exploded[2].z > exploded[3].z && exploded[3].z > exploded[4].z, 'layers stay strictly ordered in Z');
+  assert.deepEqual(Object.keys(PROJECTIONS).sort(), ['axon', 'plan', 'section']);
+  assert.equal(projectionSpec('section').rx, 83);
+  assert.equal(projectionSpec('unknown').rx, PROJECTIONS.axon.rx);
+
+  const cam = { cx: 300, cy: 250, yaw: -0.66, pitch: 0.56, fov: 900, dist: 760 };
+  const top = projectPoint(0, 120, 0, cam);
+  const bot = projectPoint(0, -120, 0, cam);
+  assert.ok(top.sy < bot.sy, 'higher 3D Y projects above lower 3D Y on screen');
 });

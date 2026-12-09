@@ -23,41 +23,418 @@
   <body data-page="home">
     <!-- site-header -->
 
+    <!-- Full-viewport fixed 3D architectural parallax canvas (desktop, zero scroll trapping) -->
+    <canvas id="bg-3d-canvas" class="bg-3d-canvas" aria-hidden="true"></canvas>
+
+    <!-- Floating compact 3D projection controls (visible while reading the 5-layer story) -->
+    <div class="floating-3d-hud" data-floating-hud role="region" aria-label="3D drawing controls">
+      <div class="projection-group" role="group" aria-label="Drawing projection">
+        <button class="projection-btn is-active" type="button" data-projection="axon" aria-pressed="true">Axon</button>
+        <button class="projection-btn" type="button" data-projection="section" aria-pressed="false">Section</button>
+        <button class="projection-btn" type="button" data-projection="plan" aria-pressed="false">Plan</button>
+      </div>
+      <div class="caliper-readout" aria-live="off">
+        <span>ΔZ</span>
+        <strong data-caliper-mm>000.0 mm</strong>
+      </div>
+      <button class="detent-toggle" type="button" data-detent-toggle aria-pressed="false" title="Toggle subtle mechanical caliper detent sound">Detent: Off</button>
+    </div>
+
+    <!-- Shared lightweight architectural cross-hatch patterns (zero software pixel filters) -->
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+      <defs>
+        <pattern id="hatch-graphite" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <line x1="0" y1="0" x2="0" y2="7" stroke="#9a9da9" stroke-opacity=".18" stroke-width="1"/>
+        </pattern>
+        <pattern id="hatch-brass" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <line x1="0" y1="0" x2="0" y2="7" stroke="#cfa572" stroke-opacity=".28" stroke-width="1"/>
+        </pattern>
+        <pattern id="hatch-indigo" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <line x1="0" y1="0" x2="0" y2="7" stroke="#7e96ff" stroke-opacity=".26" stroke-width="1"/>
+        </pattern>
+        <pattern id="hatch-green" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <line x1="0" y1="0" x2="0" y2="7" stroke="#4cc38a" stroke-opacity=".26" stroke-width="1"/>
+        </pattern>
+      </defs>
+    </svg>
+
+    <aside class="depth-rail" aria-label="Section index">
+      <a href="#top" data-depth-link="top" class="is-active"><span>00 Sheet</span></a>
+      <a href="#teardown" data-depth-link="teardown"><span>01 Section</span></a>
+      <a href="#walkthrough" data-depth-link="walkthrough"><span>02 Film</span></a>
+      <a href="#manifesto" data-depth-link="manifesto"><span>03 Tolerances</span></a>
+      <a href="#bench" data-depth-link="bench"><span>04 Bench</span></a>
+      <a href="#architecture" data-depth-link="architecture"><span>05 Spec</span></a>
+      <a href="#who" data-depth-link="who"><span>06 Deploy</span></a>
+    </aside>
+
     <main id="top">
-      <section class="hero" aria-labelledby="hero-title">
-        <div class="meta-strip">
-          <a href="https://github.com/owainlewis/machinist/releases/latest"><span class="meta-dot" aria-hidden="true"></span>v0.6.0</a>
-          <span>MIT License</span>
-          <span>Single Go binary</span>
-          <span>Linux &amp; macOS</span>
+      <!-- Background multi-plane architectural parallax vellum layer -->
+      <div class="parallax-layer" aria-hidden="true">
+        <span class="parallax-glyph" style="top: 120px; right: 2%;" data-parallax="0.16">00</span>
+        <svg class="parallax-arc" style="top: 680px; left: -120px;" viewBox="0 0 520 520" fill="none" data-parallax="-0.12">
+          <circle cx="260" cy="260" r="240" stroke="#3d404c" stroke-dasharray="10 6 2 6"/>
+          <path d="M260 12v496M12 260h496" stroke="#292b33" stroke-dasharray="6 6"/>
+        </svg>
+        <span class="parallax-glyph" style="top: 2350px; left: 2%;" data-parallax="0.14">02</span>
+        <span class="parallax-glyph" style="top: 3250px; right: 2%;" data-parallax="-0.12">03</span>
+        <svg class="parallax-arc" style="top: 4100px; right: -140px;" viewBox="0 0 520 520" fill="none" data-parallax="0.15">
+          <circle cx="260" cy="260" r="220" stroke="#cfa572" stroke-opacity=".35" stroke-dasharray="14 8 2 8"/>
+          <circle cx="260" cy="260" r="160" stroke="#3d404c" stroke-dasharray="4 6"/>
+        </svg>
+        <span class="parallax-glyph" style="top: 5050px; left: 2%;" data-parallax="0.12">05</span>
+      </div>
+
+      <div class="sheet-folio" aria-hidden="true">
+        <div class="sheet-folio-group">
+          <span><b>SHEET 00</b> / MACHINIST SYSTEM MONOGRAPH</span>
+          <span>DWG NO. MCH-006</span>
         </div>
-        <h1 id="hero-title">A software factory that runs on your own servers</h1>
-        <p class="lede">Assign coding work from GitHub Issues, Linear, MCP, or the web app. Machinist executes each job headless through versioned pipelines on your own machines and opens a verified pull request when it finishes.</p>
-        <div class="hero-controls">
-          <a class="button button-light" href="/get-started/">Get started</a>
-          <a class="button button-ghost" href="https://github.com/owainlewis/machinist">View on GitHub</a>
-          <button class="hero-install" type="button" data-copy="curl -fsSL https://machinist.sh/install.sh | sh" aria-label="Copy install command"><code><b>$</b>curl -fsSL https://machinist.sh/install.sh | sh</code><span aria-live="polite">Copy</span></button>
+        <div class="sheet-folio-group">
+          <span>SCALE 1:1</span>
+          <span>5 PLATES · 4 HARNESSES</span>
+          <span>REV 0.6.0</span>
+        </div>
+      </div>
+
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <div class="meta-strip">
+              <a href="https://github.com/owainlewis/machinist/releases/latest"><span class="meta-dot" aria-hidden="true"></span>v0.6.0</a>
+              <span>MIT License</span>
+              <span>Single Go binary</span>
+              <span>Linux &amp; macOS</span>
+            </div>
+            <h1 id="hero-title">A software factory that runs on your own servers</h1>
+            <p class="lede">Assign coding work from GitHub Issues, Linear, MCP, or the web app. Machinist executes each job headless through versioned pipelines on your own machines and opens a verified pull request when it finishes.</p>
+            <div class="hero-controls">
+              <a class="button button-light" href="/get-started/">Get started</a>
+              <a class="button button-ghost" href="https://github.com/owainlewis/machinist">View on GitHub</a>
+            </div>
+            <button class="hero-install" type="button" data-copy="curl -fsSL https://machinist.sh/install.sh | sh" aria-label="Copy install command"><code><b>$</b>curl -fsSL https://machinist.sh/install.sh | sh</code><span aria-live="polite">Copy</span></button>
+            <div class="hero-sub-links">
+              <a class="hero-anchor-link" href="#teardown"><b>↓</b> Scroll to disassemble the 5 layers</a>
+              <a class="hero-anchor-link" href="#walkthrough"><b>▶</b> Watch 00:28 walkthrough</a>
+            </div>
+          </div>
+
+          <div class="hero-portal draft-plate" aria-label="Interactive 3D architectural drawing of Machinist">
+            <div class="hero-portal-head">
+              <span>FIG. 01 / LIVE 3D ASSEMBLY</span>
+              <span class="pod-status">DRAG TO ORBIT 360°</span>
+            </div>
+            <div class="orbit-zone" data-orbit-zone aria-hidden="true"></div>
+            <label class="hero-scrubber-bar">
+              <span>Split preview</span>
+              <input class="brass-slider" type="range" min="0" max="100" value="16" data-hero-scrubber aria-label="Preview layer separation">
+              <strong data-hero-mm>38 mm</strong>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- NATURAL SCROLL 5-LAYER ARCHITECTURE STORY (ZERO STICKY TRAP!) -->
+      <section class="story-section" id="teardown" aria-labelledby="teardown-title" data-story-section>
+        <div class="story-head">
+          <div>
+            <span class="kicker">Exploded section // Plate 01 to 05</span>
+            <h2 id="teardown-title">Five machined layers, zero black boxes</h2>
+            <p>Scroll naturally through the five plates. The 3D assembly in the background separates continuously beside you, and you can drag anywhere on the left to orbit 360°.</p>
+          </div>
+          <div class="projection-group" role="group" aria-label="Drawing projection">
+            <button class="projection-btn is-active" type="button" data-projection="axon" aria-pressed="true">Axon</button>
+            <button class="projection-btn" type="button" data-projection="section" aria-pressed="false">Section</button>
+            <button class="projection-btn" type="button" data-projection="plan" aria-pressed="false">Plan</button>
+          </div>
         </div>
 
-        <figure class="video-frame">
+        <!-- Inline 3D stage for mobile/tablet viewports -->
+        <div class="mobile-3d-stage draft-plate">
+          <canvas id="mobile-3d-canvas" aria-label="Interactive 3D five-layer Machinist assembly"></canvas>
+          <label class="hero-scrubber-bar">
+            <span>Split layers · drag to orbit</span>
+            <input class="brass-slider" type="range" min="0" max="100" value="88" data-mobile-scrubber aria-label="Scrub exploded layer separation">
+            <strong data-mobile-mm>211 mm</strong>
+          </label>
+        </div>
+
+        <div class="story-grid">
+          <div class="story-3d-lane" data-orbit-zone aria-hidden="true"></div>
+
+          <div class="story-chapters">
+            <article class="layer-chapter draft-plate is-active" data-chapter="1">
+              <div class="chapter-head">
+                <span class="chapter-code">ASSY-01 // INTAKE MANIFOLD</span>
+                <span class="chapter-elev">Z +160.0 MM</span>
+              </div>
+              <div class="chapter-body">
+                <h3>Every trigger feeds one idempotent queue</h3>
+                <p>Label a GitHub issue, assign a Linear ticket, fire a cron automation, call MCP, or send an HTTP POST. Duplicate keys collapse cleanly into a single tracked run.</p>
+                <div class="layer-specs">
+                  <div class="layer-spec-cell"><span class="layer-spec-key">Sources</span><span class="layer-spec-val">GitHub, Linear, Cron, MCP</span></div>
+                  <div class="layer-spec-cell"><span class="layer-spec-key">Endpoint</span><span class="layer-spec-val"><code>POST /machinist/run</code></span></div>
+                </div>
+                <pre class="inspector-snippet">POST /machinist/run
+{"key":"eng-348","vars":{"repo":"acme/core"},"prompt":"Add retry backoff"}</pre>
+              </div>
+            </article>
+
+            <article class="layer-chapter draft-plate" data-chapter="2">
+              <div class="chapter-head">
+                <span class="chapter-code">ASSY-02 // CONTROL PLANE</span>
+                <span class="chapter-elev">Z +80.0 MM</span>
+              </div>
+              <div class="chapter-body">
+                <h3>One Go binary holds state, leases, and live streams</h3>
+                <p>Run locally on SQLite or deploy to a Linux VM or Cloud Run with PostgreSQL, database leader leases, GitHub OAuth, and 3-role RBAC. Everyone sees every run step by step.</p>
+                <div class="layer-specs">
+                  <div class="layer-spec-cell"><span class="layer-spec-key">Storage</span><span class="layer-spec-val">SQLite or PostgreSQL 16</span></div>
+                  <div class="layer-spec-cell"><span class="layer-spec-key">Access</span><span class="layer-spec-val">GitHub OAuth + 3-role RBAC</span></div>
+                </div>
+                <pre class="inspector-snippet">$ machinist start
+control-plane listening on :8080  store=postgres  lease=acquired</pre>
+              </div>
+            </article>
+
+            <article class="layer-chapter draft-plate" data-chapter="3">
+              <div class="chapter-head">
+                <span class="chapter-code">ASSY-03 // BLUEPRINT DECK</span>
+                <span class="chapter-elev">Z 000.0 MM</span>
+              </div>
+              <div class="chapter-body">
+                <h3>Versioned pipelines, prompts, and approval gates in git</h3>
+                <p>Pipelines are straight YAML step lists combining shell checks and Markdown agents. Edit workflows via pull request, apply live with <code>machinist reload</code>, and pause safely at human gates.</p>
+                <div class="layer-specs">
+                  <div class="layer-spec-cell"><span class="layer-spec-key">Pipeline</span><span class="layer-spec-val"><code>pipelines/default.yaml</code></span></div>
+                  <div class="layer-spec-cell"><span class="layer-spec-key">Control</span><span class="layer-spec-val">Checkpoints, <code>gate:</code> &amp; <code>trigger:</code></span></div>
+                </div>
+                <pre class="inspector-snippet">steps:
+  - name: implement   agent: implement
+  - name: approve     gate: "Confirm deploy"</pre>
+              </div>
+            </article>
+
+            <article class="layer-chapter draft-plate" data-chapter="4">
+              <div class="chapter-head">
+                <span class="chapter-code">ASSY-04 // RUNNER BAY</span>
+                <span class="chapter-elev">Z -80.0 MM</span>
+              </div>
+              <div class="chapter-body">
+                <h3>Outbound-only runners with swappable agent harnesses</h3>
+                <p>Runners poll outbound from a laptop, Linux VM, hardened Docker container with gVisor, or Kubernetes. Jobs route by host labels and harness availability with 1-hour repo-scoped GitHub tokens.</p>
+                <div class="layer-specs">
+                  <div class="layer-spec-cell"><span class="layer-spec-key">Harnesses</span><span class="layer-spec-val">Claude Code, Codex, AGY, Pi</span></div>
+                  <div class="layer-spec-cell"><span class="layer-spec-key">Isolation</span><span class="layer-spec-val">Docker + gVisor <code>runsc</code> / K8s</span></div>
+                </div>
+                <pre class="inspector-snippet">$ machinist runner start --labels linux-vm
+harnesses=[claude,codex,agy,pi]  polling outbound</pre>
+              </div>
+            </article>
+
+            <article class="layer-chapter draft-plate" data-chapter="5">
+              <div class="chapter-head">
+                <span class="chapter-code">ASSY-05 // SHIPPING GATE</span>
+                <span class="chapter-elev">Z -160.0 MM</span>
+              </div>
+              <div class="chapter-body">
+                <h3>Policy-scored blast radius and self-healing pull requests</h3>
+                <p>A read-only merge gate evaluates every diff against your merge policy. Low-risk pull requests merge after CI passes, higher-risk changes wait for a human, and PR Steward repairs failing CI.</p>
+                <div class="layer-specs">
+                  <div class="layer-spec-cell"><span class="layer-spec-key">Policy</span><span class="layer-spec-val"><code>merge-policy.md</code></span></div>
+                  <div class="layer-spec-cell"><span class="layer-spec-key">Recovery</span><span class="layer-spec-val">PR Steward CI &amp; rebase repair</span></div>
+                </div>
+                <pre class="inspector-snippet">merge-gate verdict: risk=low  ci=4/4-pass
+auto-merge -> PR #842 merged into main (9c4e1b2)</pre>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- WALKTHROUGH FILM -->
+      <section class="cinema-section" id="walkthrough" aria-labelledby="walkthrough-title" data-reveal>
+        <div class="section-head">
+          <span class="kicker">Live machine film</span>
+          <h2 id="walkthrough-title">Watch real jobs move from queue to merge</h2>
+          <p>Twenty-eight seconds of the actual Machinist web app: queued tasks, streaming agent steps, merge-gate verdicts, and merged pull requests.</p>
+        </div>
+        <figure class="video-frame draft-plate">
           <div class="window-bar">
-            <span class="window-bar-label">Walkthrough · 00:28</span>
+            <div class="window-bar-left">
+              <span class="window-bar-led" aria-hidden="true"></span>
+              <span class="window-bar-label">Walkthrough · 00:28 · Real UI</span>
+            </div>
             <button class="sound-toggle" type="button" data-sound aria-pressed="false">Sound on</button>
           </div>
           <video id="explainer" src="/machinist.mp4" poster="/poster.jpg" autoplay muted loop playsinline preload="metadata" aria-label="A 28-second video showing real Machinist jobs moving from queue to merged pull request"></video>
         </figure>
       </section>
 
-      <section class="harnesses" aria-labelledby="harnesses-title">
+      <!-- EDITORIAL MONOGRAPH INTERLUDE: CRAFT & ENGINEERING TOLERANCES -->
+      <section class="monograph-spread" id="manifesto" aria-labelledby="manifesto-title" data-reveal>
+        <div>
+          <span class="monograph-num">§ 03 // DESIGN TOLERANCES</span>
+          <h2 id="manifesto-title" class="monograph-quote">Software assembly deserves the same rigor as precision machining.</h2>
+          <p class="monograph-note">No opaque hosted sandboxes, no hidden prompt state, and no unchecked pushes. Every seam in Machinist is a plain file you can inspect, diff, and hold to a strict tolerance.</p>
+        </div>
+        <div class="tolerance-table draft-plate">
+          <div class="tolerance-head">
+            <span>Parameter</span>
+            <span>Tolerance</span>
+            <span>Mechanism</span>
+          </div>
+          <div class="tolerance-row">
+            <strong>Source of truth</strong>
+            <span class="tolerance-val">100% git</span>
+            <span class="tolerance-mech">YAML pipelines, Markdown agents, and merge policies</span>
+          </div>
+          <div class="tolerance-row">
+            <strong>Credential life</strong>
+            <span class="tolerance-val">&lt;= 60 min</span>
+            <span class="tolerance-mech">Per-repository GitHub App tokens minted per step</span>
+          </div>
+          <div class="tolerance-row">
+            <strong>Network exposure</strong>
+            <span class="tolerance-val">0 ports</span>
+            <span class="tolerance-mech">Runners dial outbound from your laptop, VM, or cluster</span>
+          </div>
+          <div class="tolerance-row">
+            <strong>Shipping policy</strong>
+            <span class="tolerance-val">Fail closed</span>
+            <span class="tolerance-mech">Read-only merge gate plus your repository CI suite</span>
+          </div>
+        </div>
+        <svg class="caliper-rule-svg" viewBox="0 0 1160 36" fill="none" aria-hidden="true">
+          <line x1="0" y1="20" x2="1160" y2="20" stroke="#3d404c" stroke-width="1"/>
+          <path d="M0 10v20M145 13v14M290 10v20M435 13v14M580 8v24M725 13v14M870 10v20M1015 13v14M1160 10v20" stroke="#cfa572" stroke-opacity=".55" stroke-width="1"/>
+          <path d="M576 24l8-8" stroke="#cfa572" stroke-width="1.4"/>
+          <text x="6" y="10" fill="#787b89" font-family="JetBrains Mono, monospace" font-size="8.5" letter-spacing="1">0.00</text>
+          <text x="296" y="10" fill="#787b89" font-family="JetBrains Mono, monospace" font-size="8.5" letter-spacing="1">1.00</text>
+          <text x="588" y="10" fill="#cfa572" font-family="JetBrains Mono, monospace" font-size="8.5" letter-spacing="1">TOLERANCE +/- 0.00</text>
+          <text x="876" y="10" fill="#787b89" font-family="JetBrains Mono, monospace" font-size="8.5" letter-spacing="1">3.00</text>
+          <text x="1126" y="10" fill="#787b89" font-family="JetBrains Mono, monospace" font-size="8.5" letter-spacing="1">4.00</text>
+        </svg>
+      </section>
+
+      <!-- INTERACTIVE DRAFTING BENCH WITH ANIMATED 5-JIG CONVEYOR BLUEPRINT -->
+      <section class="section" id="bench" aria-labelledby="bench-title" data-reveal>
+        <div class="section-head">
+          <span class="kicker">Assembly bench // Station log</span>
+          <h2 id="bench-title">Trace one workpiece across the floor</h2>
+          <p>A pipeline is a straight list of steps in one workspace. Click any station to slide the workpiece along the rail and inspect the exact artifact Machinist produces.</p>
+        </div>
+        <div class="bench-shell draft-plate" data-bench>
+          <div class="bench-top">
+            <div class="bench-ticket">
+              <span class="bench-ticket-id">ENG-348</span>
+              <span class="bench-ticket-name">Retry failed runs with exponential backoff</span>
+            </div>
+            <div class="bench-controls">
+              <button class="bench-btn" type="button" data-bench-cycle aria-pressed="false">Auto-cycle</button>
+              <button class="bench-btn" type="button" data-bench-next>Step →</button>
+            </div>
+          </div>
+
+          <div class="bench-schematic-wrap" aria-hidden="true">
+            <svg class="bench-schematic-svg" viewBox="0 0 1000 132" fill="none">
+              <line x1="36" y1="96" x2="964" y2="96" stroke="#4a4e5e" stroke-width="1.3"/>
+              <line x1="36" y1="103" x2="964" y2="103" stroke="#292b33" stroke-width="1"/>
+              <line x1="60" y1="20" x2="940" y2="20" stroke="#3d404c" stroke-dasharray="8 4 2 4"/>
+
+              <g class="bench-jig-node" data-jig="0">
+                <path d="M90 20v16M74 36h32l-8 22H82l-8-22z" fill="url(#hatch-graphite)" stroke="#787b89" stroke-width="1"/>
+              </g>
+              <g class="bench-jig-node" data-jig="1">
+                <path d="M295 20v14M276 34h38v22h-38zM284 56v12M306 56v12" fill="url(#hatch-indigo)" stroke="#7e96ff" stroke-opacity=".75" stroke-width="1"/>
+              </g>
+              <g class="bench-jig-node" data-jig="2">
+                <rect x="482" y="20" width="36" height="24" fill="url(#hatch-indigo)" stroke="#7e96ff" stroke-width="1"/>
+                <path d="M492 44h16l-5 24h-6l-5-24z" fill="#181a21" stroke="#cfa572" stroke-width="1"/>
+              </g>
+              <g class="bench-jig-node" data-jig="3">
+                <path d="M705 20v14M680 34h50v12h-50zM688 46v20M722 46v20" fill="url(#hatch-brass)" stroke="#cfa572" stroke-width="1"/>
+                <line x1="688" y1="62" x2="722" y2="62" stroke="#cfa572" stroke-dasharray="3 2"/>
+              </g>
+              <g class="bench-jig-node" data-jig="4">
+                <rect x="890" y="20" width="40" height="28" fill="url(#hatch-green)" stroke="#4cc38a" stroke-width="1"/>
+                <path d="M900 48v16h20V48" stroke="#4cc38a" stroke-width="1"/>
+              </g>
+
+              <g class="bench-workpiece-group" data-bench-workpiece transform="translate(0, 0)">
+                <rect x="58" y="72" width="64" height="24" fill="url(#hatch-brass)" stroke="#cfa572" stroke-width="1.3"/>
+                <circle cx="70" cy="98" r="4" fill="#131418" stroke="#cfa572" stroke-width="1.1"/>
+                <circle cx="110" cy="98" r="4" fill="#131418" stroke="#cfa572" stroke-width="1.1"/>
+                <text x="69" y="88" fill="#edeef2" font-family="JetBrains Mono, monospace" font-size="9">ENG-348</text>
+              </g>
+
+              <text x="66" y="122" fill="#787b89" font-family="JetBrains Mono, monospace" font-size="9">JIG-01 INTAKE</text>
+              <text x="266" y="122" fill="#787b89" font-family="JetBrains Mono, monospace" font-size="9">JIG-02 CHECKOUT</text>
+              <text x="466" y="122" fill="#787b89" font-family="JetBrains Mono, monospace" font-size="9">JIG-03 IMPLEMENT</text>
+              <text x="676" y="122" fill="#787b89" font-family="JetBrains Mono, monospace" font-size="9">JIG-04 GATE</text>
+              <text x="886" y="122" fill="#4cc38a" font-family="JetBrains Mono, monospace" font-size="9">JIG-05 SHIP</text>
+            </svg>
+          </div>
+
+          <div class="bench-rail-wrap">
+            <div class="bench-track-bar" aria-hidden="true">
+              <div class="bench-track-fill" data-bench-fill></div>
+              <div class="bench-carriage" data-bench-carriage></div>
+            </div>
+            <div class="bench-stations" role="tablist" aria-label="Assembly stations">
+              <button class="bench-station is-active" type="button" role="tab" aria-selected="true" data-station="0">
+                <span class="bench-station-num">ST-01</span>
+                <strong>Intake</strong>
+                <small>Linear webhook</small>
+              </button>
+              <button class="bench-station" type="button" role="tab" aria-selected="false" data-station="1">
+                <span class="bench-station-num">ST-02</span>
+                <strong>Checkout</strong>
+                <small>1h GitHub token</small>
+              </button>
+              <button class="bench-station" type="button" role="tab" aria-selected="false" data-station="2">
+                <span class="bench-station-num">ST-03</span>
+                <strong>Implement</strong>
+                <small>Headless agent</small>
+              </button>
+              <button class="bench-station" type="button" role="tab" aria-selected="false" data-station="3">
+                <span class="bench-station-num">ST-04</span>
+                <strong>Merge Gate</strong>
+                <small>Read-only audit</small>
+              </button>
+              <button class="bench-station" type="button" role="tab" aria-selected="false" data-station="4">
+                <span class="bench-station-num">ST-05</span>
+                <strong>Ship</strong>
+                <small>CI + auto-merge</small>
+              </button>
+            </div>
+          </div>
+          <div class="bench-console">
+            <div class="bench-meta-pane" data-bench-meta>
+              <div class="bench-meta-row"><span>Station</span><strong>01 / Intake</strong></div>
+              <div class="bench-meta-row"><span>Trigger</span><strong>Linear assignment</strong></div>
+              <div class="bench-meta-row"><span>Pipeline</span><strong>default.yaml</strong></div>
+              <div class="bench-meta-row"><span>Status</span><strong class="c-brass">QUEUED · MATCHING RUNNER</strong></div>
+            </div>
+            <pre class="bench-log-pane" data-bench-log><span class="c-dim">[09:14:02]</span> intake.linear   issue=ENG-348 repo=owainlewis/machinist
+<span class="c-dim">[09:14:02]</span> ledger.enqueue  job=t_8f4c19a2 pipeline=default key=linear:ENG-348
+<span class="c-dim">[09:14:03]</span> matcher.select  requires=[harness:claude, label:linux-vm]
+<span class="c-ok">[09:14:03]</span> lease.granted   runner=vm-eu-west-02 (outbound poll)</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- SUPPORTED HARNESSES: TOOL-HEAD RACK -->
+      <section class="harnesses" aria-labelledby="harnesses-title" data-reveal>
         <div class="harnesses-head">
           <h2 id="harnesses-title">Supported harnesses</h2>
           <p>Logos belong to their owners. Machinist is not made by or tied to these companies.</p>
         </div>
         <ul>
-          <li><svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg><span><strong>Claude Code</strong>Anthropic</span></li>
-          <li><svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></svg><span><strong>Codex</strong>OpenAI</span></li>
-          <li><svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M23 12.245c0-.905-.075-1.565-.236-2.25h-10.54v4.083h6.186c-.124 1.014-.797 2.542-2.294 3.569l-.021.136 3.332 2.53.23.022C21.779 18.417 23 15.593 23 12.245z M12.225 23c3.03 0 5.574-.978 7.433-2.665l-3.542-2.688c-.948.648-2.22 1.1-3.891 1.1a6.745 6.745 0 01-6.386-4.572l-.132.011-3.465 2.628-.045.124C4.043 20.531 7.835 23 12.225 23z M5.84 14.175A6.65 6.65 0 015.463 12c0-.758.138-1.491.361-2.175l-.006-.147-3.508-2.67-.115.054A10.831 10.831 0 001 12c0 1.772.436 3.447 1.197 4.938l3.642-2.763z M12.225 5.253c2.108 0 3.529.892 4.34 1.638l3.167-3.031C17.787 2.088 15.255 1 12.225 1 7.834 1 4.043 3.469 2.197 7.062l3.63 2.763a6.77 6.77 0 016.398-4.572z"/></svg><span><strong>Antigravity</strong>Google</span></li>
-          <li><b class="harness-text" aria-hidden="true">pi</b><span><strong>Pi</strong>Open source</span></li>
+          <li data-collet="HEAD-01"><svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg><span><strong>Claude Code</strong>Anthropic</span></li>
+          <li data-collet="HEAD-02"><svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></svg><span><strong>Codex</strong>OpenAI</span></li>
+          <li data-collet="HEAD-03"><svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M23 12.245c0-.905-.075-1.565-.236-2.25h-10.54v4.083h6.186c-.124 1.014-.797 2.542-2.294 3.569l-.021.136 3.332 2.53.23.022C21.779 18.417 23 15.593 23 12.245z M12.225 23c3.03 0 5.574-.978 7.433-2.665l-3.542-2.688c-.948.648-2.22 1.1-3.891 1.1a6.745 6.745 0 01-6.386-4.572l-.132.011-3.465 2.628-.045.124C4.043 20.531 7.835 23 12.225 23z M5.84 14.175A6.65 6.65 0 015.463 12c0-.758.138-1.491.361-2.175l-.006-.147-3.508-2.67-.115.054A10.831 10.831 0 001 12c0 1.772.436 3.447 1.197 4.938l3.642-2.763z M12.225 5.253c2.108 0 3.529.892 4.34 1.638l3.167-3.031C17.787 2.088 15.255 1 12.225 1 7.834 1 4.043 3.469 2.197 7.062l3.63 2.763a6.77 6.77 0 016.398-4.572z"/></svg><span><strong>Antigravity</strong>Google</span></li>
+          <li data-collet="HEAD-04"><b class="harness-text" aria-hidden="true">pi</b><span><strong>Pi</strong>Open source</span></li>
         </ul>
       </section>
 
@@ -73,24 +450,66 @@
         </ul>
       </section>
 
-      <section class="section" aria-labelledby="architecture-title">
+      <!-- ARCHITECTURE PILLARS -->
+      <section class="section" id="architecture" aria-labelledby="architecture-title" data-reveal>
         <div class="section-head">
-          <span class="kicker">Architecture</span>
+          <span class="kicker">Architecture // Spec 01 to 03</span>
           <h2 id="architecture-title">Built for predictable, unattended execution</h2>
           <p>No black-box hosted runner or brittle prompt loops. Machinist separates control-plane state from isolated execution on infrastructure you own.</p>
         </div>
         <ol class="pillars">
           <li>
+            <div class="pillar-schematic" aria-hidden="true">
+              <svg viewBox="0 0 320 120" fill="none">
+                <rect x="20" y="20" width="90" height="24" fill="url(#hatch-graphite)" stroke="#4a4e5e"/>
+                <path d="M65 44v50M65 64h40M65 94h40" stroke="#7e96ff" stroke-opacity=".85" stroke-width="1.1"/>
+                <rect x="105" y="52" width="112" height="24" fill="url(#hatch-indigo)" stroke="#7e96ff" stroke-opacity=".75"/>
+                <rect x="105" y="82" width="112" height="24" fill="url(#hatch-brass)" stroke="#cfa572" stroke-opacity=".75"/>
+                <path d="M217 64h30M217 94h30M247 64v30M247 79h22" stroke="#4a4e5e" stroke-width="1"/>
+                <circle cx="282" cy="79" r="13" fill="url(#hatch-green)" stroke="#4cc38a" stroke-width="1.1"/>
+                <path d="M16 20h4M110 20h4M20 16v4" stroke="#cfa572" stroke-opacity=".6" stroke-width=".8"/>
+                <text x="30" y="36" fill="#edeef2" font-family="JetBrains Mono, monospace" font-size="9">factory/</text>
+                <text x="113" y="68" fill="#7e96ff" font-family="JetBrains Mono, monospace" font-size="9">pipelines/*.yaml</text>
+                <text x="113" y="98" fill="#cfa572" font-family="JetBrains Mono, monospace" font-size="9">agents/*.md</text>
+                <text x="273" y="82" fill="#4cc38a" font-family="JetBrains Mono, monospace" font-size="9">GIT</text>
+              </svg>
+            </div>
             <span class="step-index">01</span>
             <h3>Versioned pipelines in git</h3>
             <p>Pipelines, agent prompts, shell checks, and merge policies live as plain files in your repository. Review workflow changes like code and apply them live with <code>machinist reload</code>.</p>
           </li>
           <li>
+            <div class="pillar-schematic" aria-hidden="true">
+              <svg viewBox="0 0 320 120" fill="none">
+                <rect x="20" y="26" width="96" height="68" fill="url(#hatch-graphite)" stroke="#4a4e5e" stroke-dasharray="5 3"/>
+                <line x1="158" y1="14" x2="158" y2="106" stroke="#cfa572" stroke-opacity=".65" stroke-dasharray="6 3 2 3"/>
+                <path d="M116 60h88" stroke="#7e96ff" stroke-width="1.4"/>
+                <path d="M196 54l9 6-9 6" stroke="#7e96ff" stroke-width="1.3"/>
+                <rect x="208" y="26" width="92" height="68" fill="url(#hatch-indigo)" stroke="#7e96ff" stroke-opacity=".8"/>
+                <text x="33" y="54" fill="#9a9da9" font-family="JetBrains Mono, monospace" font-size="8.5">PRIVATE NET</text>
+                <text x="33" y="72" fill="#edeef2" font-family="JetBrains Mono, monospace" font-size="9.5">RUNNER</text>
+                <text x="131" y="48" fill="#cfa572" font-family="JetBrains Mono, monospace" font-size="8">OUTBOUND</text>
+                <text x="221" y="54" fill="#7e96ff" font-family="JetBrains Mono, monospace" font-size="8.5">CONTROL</text>
+                <text x="221" y="72" fill="#edeef2" font-family="JetBrains Mono, monospace" font-size="9.5">PLANE</text>
+              </svg>
+            </div>
             <span class="step-index">02</span>
             <h3>Outbound-only runners</h3>
             <p>Runners dial out to the control plane from a laptop, Linux VM, hardened Docker container with gVisor, or Kubernetes cluster. No open inbound ports, and short-lived per-repo GitHub App tokens.</p>
           </li>
           <li>
+            <div class="pillar-schematic" aria-hidden="true">
+              <svg viewBox="0 0 320 120" fill="none">
+                <rect x="24" y="24" width="272" height="30" fill="#13151b" stroke="#3d404c"/>
+                <rect x="34" y="33" width="76" height="12" fill="url(#hatch-green)" stroke="#4cc38a"/>
+                <rect x="118" y="33" width="76" height="12" fill="url(#hatch-brass)" stroke="#cfa572" stroke-opacity=".7"/>
+                <rect x="202" y="33" width="84" height="12" fill="url(#hatch-indigo)" stroke="#5e6ad2" stroke-opacity=".6"/>
+                <path d="M72 54v26h56" stroke="#4cc38a" stroke-width="1.2"/>
+                <path d="M68 58l8-8" stroke="#4cc38a" stroke-width="1"/>
+                <rect x="128" y="67" width="168" height="26" fill="url(#hatch-green)" stroke="#4cc38a" stroke-opacity=".85"/>
+                <text x="142" y="84" fill="#4cc38a" font-family="JetBrains Mono, monospace" font-size="9.5">RISK: LOW · AUTO-MERGE</text>
+              </svg>
+            </div>
             <span class="step-index">03</span>
             <h3>Policy-gated shipping</h3>
             <p>A read-only merge gate scores blast radius against your merge policy. Low-risk pull requests merge after CI passes; higher-risk changes wait for human review, and PR Steward fixes CI failures automatically.</p>
@@ -98,18 +517,48 @@
         </ol>
       </section>
 
-      <section class="section" id="who" aria-labelledby="who-title">
+      <!-- DEPLOYMENT MODEL -->
+      <section class="section" id="who" aria-labelledby="who-title" data-reveal>
         <div class="section-head">
           <span class="kicker">Deployment model</span>
           <h2 id="who-title">Teams and solo developers</h2>
         </div>
         <div class="feature-grid feature-grid-two">
           <article>
+            <div class="topology-diagram" aria-hidden="true">
+              <svg viewBox="0 0 460 130" fill="none">
+                <rect x="18" y="24" width="166" height="82" fill="url(#hatch-indigo)" stroke="#7e96ff"/>
+                <path d="M184 65h44M228 34v62M228 34h26M228 65h26M228 96h26" stroke="#4a4e5e" stroke-width="1.2"/>
+                <rect x="254" y="20" width="188" height="26" fill="url(#hatch-graphite)" stroke="#4a4e5e"/>
+                <rect x="254" y="52" width="188" height="26" fill="url(#hatch-graphite)" stroke="#4a4e5e"/>
+                <rect x="254" y="84" width="188" height="26" fill="url(#hatch-graphite)" stroke="#4a4e5e"/>
+                <text x="32" y="48" fill="#7e96ff" font-family="JetBrains Mono, monospace" font-size="9">CONTROL PLANE</text>
+                <text x="32" y="68" fill="#edeef2" font-family="JetBrains Mono, monospace" font-size="10">Cloud Run / VM</text>
+                <text x="32" y="86" fill="#9a9da9" font-family="JetBrains Mono, monospace" font-size="8.2">Postgres · OAuth · RBAC</text>
+                <text x="268" y="37" fill="#edeef2" font-family="JetBrains Mono, monospace" font-size="9">runner-01  [linux-vm]</text>
+                <text x="268" y="69" fill="#edeef2" font-family="JetBrains Mono, monospace" font-size="9">runner-02  [docker+runsc]</text>
+                <text x="268" y="101" fill="#edeef2" font-family="JetBrains Mono, monospace" font-size="9">runner-03  [kubernetes]</text>
+              </svg>
+            </div>
             <span class="cell-meta">Shared control plane</span>
             <h3>Teams</h3>
             <p>Run one control plane backed by PostgreSQL on a VM or Cloud Run with GitHub OAuth and role-based access. Everyone sees what is queued, running, waiting at a gate, or ready for review while runners stay on your private network.</p>
           </article>
           <article>
+            <div class="topology-diagram" aria-hidden="true">
+              <svg viewBox="0 0 460 130" fill="none">
+                <rect x="20" y="20" width="420" height="90" fill="#13151b" stroke="#4a4e5e" stroke-dasharray="5 3"/>
+                <rect x="36" y="52" width="168" height="44" fill="url(#hatch-indigo)" stroke="#7e96ff"/>
+                <path d="M204 74h48" stroke="#4cc38a" stroke-width="1.3"/>
+                <path d="M244 69l8 5-8 5" stroke="#4cc38a" stroke-width="1.2"/>
+                <rect x="254" y="52" width="170" height="44" fill="url(#hatch-green)" stroke="#4cc38a" stroke-opacity=".8"/>
+                <text x="36" y="40" fill="#cfa572" font-family="JetBrains Mono, monospace" font-size="9">YOUR MACHINE // LOCALHOST</text>
+                <text x="50" y="71" fill="#edeef2" font-family="JetBrains Mono, monospace" font-size="9.5">machinist start</text>
+                <text x="50" y="85" fill="#9a9da9" font-family="JetBrains Mono, monospace" font-size="8.5">SQLite · Web UI</text>
+                <text x="268" y="71" fill="#edeef2" font-family="JetBrains Mono, monospace" font-size="9.5">machinist runner</text>
+                <text x="268" y="85" fill="#9a9da9" font-family="JetBrains Mono, monospace" font-size="8.5">Zero external deps</text>
+              </svg>
+            </div>
             <span class="cell-meta">Local binary</span>
             <h3>Solo developers</h3>
             <p>Start the control plane and a local runner on your laptop with SQLite and zero external dependencies. Hand off tasks from your terminal, Linear, or GitHub Issues and review finished pull requests on your own schedule.</p>
@@ -117,7 +566,8 @@
         </div>
       </section>
 
-      <section class="section" id="explore" aria-labelledby="explore-title">
+      <!-- EXPLORE THE SYSTEM -->
+      <section class="section" id="explore" aria-labelledby="explore-title" data-reveal>
         <div class="section-head">
           <span class="kicker">Documentation</span>
           <h2 id="explore-title">Explore the system</h2>
@@ -144,14 +594,24 @@
         </div>
       </section>
 
-      <section class="final-cta" aria-labelledby="cta-title">
-        <div class="final-cta-copy">
-          <h2 id="cta-title">Machinist is open source</h2>
-          <p>MIT licensed, distributed as a single Go binary, and built to run entirely on machines you control.</p>
+      <!-- ARCHITECTURAL TITLE-BLOCK CLOSING BAND -->
+      <section class="final-cta draft-plate" aria-labelledby="cta-title" data-reveal>
+        <div class="final-cta-main">
+          <div class="final-cta-copy">
+            <span class="kicker">Open source</span>
+            <h2 id="cta-title">Machinist is open source</h2>
+            <p>MIT licensed, distributed as a single Go binary, and built to run entirely on machines you control.</p>
+          </div>
+          <div class="final-cta-actions">
+            <a class="button button-light" href="/get-started/">Get started</a>
+            <a class="button button-ghost" href="https://github.com/owainlewis/machinist">View on GitHub</a>
+          </div>
         </div>
-        <div class="final-cta-actions">
-          <a class="button button-light" href="/get-started/">Get started</a>
-          <a class="button button-ghost" href="https://github.com/owainlewis/machinist">View on GitHub</a>
+        <div class="title-block-strip" aria-hidden="true">
+          <div class="title-block-cell"><b>Drawing No.</b>MCH-006 // REV 0.6.0</div>
+          <div class="title-block-cell"><b>Distribution</b>Single Go binary</div>
+          <div class="title-block-cell"><b>License</b>MIT Open Source</div>
+          <div class="title-block-cell"><b>Targets</b>Linux &amp; macOS</div>
         </div>
       </section>
     </main>
