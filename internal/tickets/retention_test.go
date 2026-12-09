@@ -33,6 +33,34 @@ func assertCheckpointExists(t *testing.T, store *Store, runID string, want bool)
 	}
 }
 
+func TestReportOutcomeSeparatesFailureReasons(t *testing.T) {
+	for _, outcome := range []string{
+		protocol.OutcomeInterrupted,
+		protocol.OutcomeSplit,
+		protocol.OutcomeNoChangeNeeded,
+	} {
+		report := protocol.Report{Outcome: outcome, Summary: "Run stopped without a change"}
+		if err := report.Validate(); err != nil {
+			t.Fatalf("Validate(%s) = %v, want the outcome to be accepted", outcome, err)
+		}
+		if protocol.IsFailure(report.Outcome) {
+			t.Fatalf("IsFailure(%s) = true, want a non-failure outcome", outcome)
+		}
+	}
+
+	failed := protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "Step failed", FailedStep: "review"}
+	if err := failed.Validate(); err != nil {
+		t.Fatalf("Validate(failed) = %v, want the failure outcome to be accepted", err)
+	}
+	if !protocol.IsFailure(failed.Outcome) {
+		t.Fatal("IsFailure(failed) = false, want a real failure")
+	}
+
+	if err := (protocol.Report{Outcome: "interrupted-by-hand", Summary: "x"}).Validate(); err == nil {
+		t.Fatal("Validate(unknown outcome) = nil, want an error")
+	}
+}
+
 func TestSupersededCheckpointsCleanedUpImmediately(t *testing.T) {
 	ctx := t.Context()
 
