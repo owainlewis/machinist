@@ -1,5 +1,18 @@
-// Continuous background 3D parallax choreography (zero scroll trapping), interactive bench, and acoustic detent.
+// Continuous background 3D parallax choreography (zero scroll trapping), 3-stock physical
+// drafting theme engine, interactive conveyor bench, keyboard shortcuts, and acoustic detent.
 import { ArchitecturalMachineRenderer } from './engine3d.js';
+
+export const STOCK_NAMES = ['obsidian', 'vellum', 'cyanotype'];
+const STOCK_LABELS = {
+  obsidian: 'STOCK: OBSIDIAN FILM',
+  vellum: 'STOCK: COTTON VELLUM',
+  cyanotype: 'STOCK: PRUSSIAN CYANOTYPE',
+};
+
+export function nextStock(current) {
+  const idx = STOCK_NAMES.indexOf(current);
+  return STOCK_NAMES[(idx + 1) % STOCK_NAMES.length];
+}
 
 export const PROJECTIONS = {
   axon: { rx: 62, rz: -38, yaw: -0.66, pitch: 0.56, label: 'AXON 62° / -38°' },
@@ -22,7 +35,7 @@ export const BENCH_STATIONS = [
     trigger: 'Linear assignment',
     pipeline: 'default.yaml',
     status: 'QUEUED · MATCHING RUNNER',
-    statusClass: 'c-brass',
+    statusClass: 'c-signal',
     x: 0,
     log: [
       '<span class="c-dim">[09:14:02]</span> intake.linear   issue=ENG-348 repo=owainlewis/machinist',
@@ -137,6 +150,7 @@ export function computeLayerPositions(progress, activeStage) {
 // Opt-in synthesized mechanical caliper detent click (muted by default).
 let detentEnabled = false;
 let audioCtx = null;
+let currentTheme = 'obsidian';
 
 function playDetentTick(pitch = 1650) {
   if (!detentEnabled || typeof window === 'undefined') return;
@@ -166,16 +180,80 @@ export function initWorkshop() {
   if (typeof document === 'undefined') return;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+  const setTheme = initThemeSwitcher();
+  initScrollProgress();
   initSmoothAnchors(reducedMotion);
   initParallax(reducedMotion);
-  initBackground3DScene(reducedMotion);
+  initBackground3DScene(reducedMotion, setTheme);
   initAssemblyBench();
   initHowItWorksSteps();
   initDepthRail();
   initReveal(reducedMotion);
 }
 
-// Smooth scroll ONLY on explicit in-page anchor clicks — never hijacks native wheel/trackpad scrolling.
+function initThemeSwitcher() {
+  const buttons = [...document.querySelectorAll('[data-theme-set]')];
+  const folioStock = document.querySelector('[data-folio-stock]');
+
+  const applyTheme = (name, save = true, chime = false) => {
+    const valid = STOCK_NAMES.includes(name) ? name : 'obsidian';
+    currentTheme = valid;
+    if (valid === 'obsidian') {
+      document.documentElement.removeAttribute('data-theme');
+    } else {
+      document.documentElement.dataset.theme = valid;
+    }
+    for (const btn of buttons) {
+      const active = btn.dataset.themeSet === valid;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    if (folioStock) folioStock.textContent = STOCK_LABELS[valid] || STOCK_LABELS.obsidian;
+    if (save) {
+      try {
+        window.localStorage.setItem('machinist-drafting-stock', valid);
+      } catch {
+        // Ignore storage errors in private mode.
+      }
+    }
+    if (chime) playDetentTick(1980);
+  };
+
+  let initial = 'obsidian';
+  try {
+    const saved = window.localStorage.getItem('machinist-drafting-stock');
+    if (saved && STOCK_NAMES.includes(saved)) initial = saved;
+  } catch {
+    // Default to obsidian.
+  }
+  applyTheme(initial, false, false);
+
+  for (const btn of buttons) {
+    btn.addEventListener('click', () => applyTheme(btn.dataset.themeSet, true, true));
+  }
+
+  return applyTheme;
+}
+
+function initScrollProgress() {
+  const bar = document.querySelector('[data-scroll-progress]');
+  if (!bar) return;
+  let queued = false;
+  const update = () => {
+    queued = false;
+    const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+    const ratio = clamp(window.scrollY / maxScroll, 0, 1);
+    bar.style.transform = `scaleX(${ratio.toFixed(4)})`;
+  };
+  window.addEventListener('scroll', () => {
+    if (!queued) {
+      queued = true;
+      window.requestAnimationFrame(update);
+    }
+  }, { passive: true });
+  update();
+}
+
 function initSmoothAnchors(reducedMotion) {
   for (const link of document.querySelectorAll('a[href^="#"]')) {
     link.addEventListener('click', (event) => {
@@ -188,7 +266,6 @@ function initSmoothAnchors(reducedMotion) {
   }
 }
 
-// Pure GPU translate3d background vellum parallax.
 function initParallax(reducedMotion) {
   if (reducedMotion) return;
   const nodes = [...document.querySelectorAll('[data-parallax]')].map((el) => ({
@@ -217,9 +294,7 @@ function initParallax(reducedMotion) {
   update();
 }
 
-// One full-viewport fixed background 3D canvas that flows continuously across the page
-// with ZERO sticky scroll trapping, plus an inline mobile 3D canvas on <= 1020px screens.
-function initBackground3DScene(reducedMotion) {
+function initBackground3DScene(reducedMotion, setTheme) {
   const bgCanvas = document.getElementById('bg-3d-canvas');
   const mobileCanvas = document.getElementById('mobile-3d-canvas');
   if (!bgCanvas && !mobileCanvas) return;
@@ -232,12 +307,15 @@ function initBackground3DScene(reducedMotion) {
   const orbitZones = [...document.querySelectorAll('[data-orbit-zone]')];
   const heroScrubber = document.querySelector('[data-hero-scrubber]');
   const heroMm = document.querySelector('[data-hero-mm]');
+  const portalAngles = document.querySelector('[data-portal-angles]');
+  const resetOrbitBtn = document.querySelector('[data-reset-orbit]');
   const mobileScrubber = document.querySelector('[data-mobile-scrubber]');
   const mobileMm = document.querySelector('[data-mobile-mm]');
   const floatingHud = document.querySelector('[data-floating-hud]');
   const caliperEl = document.querySelector('[data-caliper-mm]');
   const projectionBtns = [...document.querySelectorAll('[data-projection]')];
   const detentBtn = document.querySelector('[data-detent-toggle]');
+  const jumpLinks = [...document.querySelectorAll('[data-jump-chapter]')];
 
   let heroSplit = heroScrubber ? Number(heroScrubber.value) / 100 : 0.16;
   let mobileSplit = mobileScrubber ? Number(mobileScrubber.value) / 100 : 0.88;
@@ -246,34 +324,44 @@ function initBackground3DScene(reducedMotion) {
   let userPitchOffset = 0;
   let activeChapter = 1;
   let manualChapter = null;
+  let hoveredLayer = 0;
 
-  // Smoothly interpolated live 3D camera state
   let curProgress = heroSplit;
-  let curCenterX = 0.72;
-  let curCenterY = 0.51;
-  let curZoom = 0.86;
+  let curCenterX = 0.71;
+  let curCenterY = 0.455;
+  let curZoom = 0.80;
   let curOpacity = 1;
   let curYaw = PROJECTIONS.axon.yaw;
   let curPitch = PROJECTIONS.axon.pitch;
   let renderedMm = '';
+  let renderedAngles = '';
   let crosshair = null;
   let hudVisible = false;
 
-  const syncProjectionButtons = (mode) => {
+  const setProjection = (mode, chime = true) => {
+    projectionMode = PROJECTIONS[mode] ? mode : 'axon';
+    userYawOffset = 0;
+    userPitchOffset = 0;
     for (const b of projectionBtns) {
-      const active = b.dataset.projection === mode;
+      const active = b.dataset.projection === projectionMode;
       b.classList.toggle('is-active', active);
       b.setAttribute('aria-pressed', String(active));
     }
+    if (chime) playDetentTick(1900);
   };
 
   for (const btn of projectionBtns) {
-    btn.addEventListener('click', () => {
-      projectionMode = btn.dataset.projection || 'axon';
-      userYawOffset = 0;
-      userPitchOffset = 0;
-      syncProjectionButtons(projectionMode);
-      playDetentTick(1900);
+    btn.addEventListener('click', () => setProjection(btn.dataset.projection || 'axon', true));
+  }
+
+  if (resetOrbitBtn) {
+    resetOrbitBtn.addEventListener('click', () => {
+      setProjection('axon', true);
+      if (heroScrubber) {
+        heroScrubber.value = '16';
+        heroSplit = 0.16;
+        if (heroMm) heroMm.textContent = '38 mm';
+      }
     });
   }
 
@@ -317,7 +405,42 @@ function initBackground3DScene(reducedMotion) {
     });
   }
 
-  // Interactive 360° drag-to-orbit over transparent desktop portals AND mobile inline canvas
+  for (const link of jumpLinks) {
+    link.addEventListener('click', (event) => {
+      const num = Number(link.dataset.jumpChapter);
+      const target = chapters.find((c) => Number(c.dataset.chapter) === num);
+      if (!target) return;
+      event.preventDefault();
+      manualChapter = num;
+      setActiveChapter(num, true);
+      target.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
+    });
+  }
+
+  // Keyboard craft shortcuts (T = stock, A/S/P = projection, R = reset orbit, 1-5 = focus layer)
+  window.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    const key = e.key.toLowerCase();
+    if (key === 't') {
+      setTheme(nextStock(currentTheme), true, true);
+    } else if (key === 'a') {
+      setProjection('axon', true);
+    } else if (key === 's') {
+      setProjection('section', true);
+    } else if (key === 'p') {
+      setProjection('plan', true);
+    } else if (key === 'r') {
+      setProjection('axon', true);
+    } else if (key >= '1' && key <= '5') {
+      const num = Number(key);
+      manualChapter = num;
+      setActiveChapter(num, true);
+    }
+  });
+
+  // Interactive 360° drag-to-orbit + live hover hit-testing over transparent portals AND mobile inline canvas
   let dragging = false;
   let dragDist = 0;
   let lastX = 0;
@@ -333,7 +456,12 @@ function initBackground3DScene(reducedMotion) {
       el.setPointerCapture(e.pointerId);
     });
     el.addEventListener('pointermove', (e) => {
-      if (el !== mobileCanvas) crosshair = { x: e.clientX, y: e.clientY };
+      if (el !== mobileCanvas) {
+        crosshair = { x: e.clientX, y: e.clientY };
+        if (pickRenderer && !dragging) {
+          hoveredLayer = pickRenderer.hitTest(e.clientX, e.clientY);
+        }
+      }
       if (!dragging) return;
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
@@ -357,13 +485,13 @@ function initBackground3DScene(reducedMotion) {
     el.addEventListener('pointerleave', () => {
       dragging = false;
       crosshair = null;
+      hoveredLayer = 0;
     });
   };
 
   for (const zone of orbitZones) attachOrbit(zone, bgRenderer);
   attachOrbit(mobileCanvas, mobileRenderer);
 
-  // Passive scroll listener: only clears manual chapter override when user scrolls naturally
   window.addEventListener('scroll', () => {
     manualChapter = null;
   }, { passive: true });
@@ -373,7 +501,6 @@ function initBackground3DScene(reducedMotion) {
     if (mobileRenderer) mobileRenderer.resize();
   });
 
-  // Computes continuous camera pose from current scroll position (ZERO sticky trapping!).
   const computeTargetPose = (time) => {
     const vh = window.innerHeight || 900;
     const vw = window.innerWidth || 1440;
@@ -382,7 +509,7 @@ function initBackground3DScene(reducedMotion) {
 
     if (!storySection) {
       return {
-        centerX: 0.72, centerY: 0.51, zoom: 0.86, opacity: 1, progress: heroSplit,
+        centerX: 0.71, centerY: 0.49, zoom: 0.86, opacity: 1, progress: heroSplit,
         yaw: spec.yaw + userYawOffset, pitch: spec.pitch + userPitchOffset,
         stage: 1, showLeaders: false, showDim: false, showHud: false,
       };
@@ -393,14 +520,10 @@ function initBackground3DScene(reducedMotion) {
     const storyBottom = storyRect.bottom;
     const storyHeight = Math.max(1, storyRect.height);
 
-    // 0 = hero top, 1 = story header reached upper third of viewport
     const heroToStory = easeOutCubic(clamp((vh * 0.85 - storyTop) / (vh * 0.65), 0, 1));
-    // 0 = inside story, 1 = scrolled cleanly past story into walkthrough & below
     const storyExit = easeOutCubic(clamp((vh * 0.52 - storyBottom) / (vh * 0.55), 0, 1));
-    // Progress through the 5 natural chapters [0..1]
     const storyProgress = clamp((vh * 0.45 - storyTop) / (storyHeight - vh * 0.25), 0, 1);
 
-    // Find which chapter card is closest to viewport center (when not manually clicked)
     let closestChapter = activeChapter;
     if (heroToStory > 0.35 && storyExit < 0.85 && manualChapter === null) {
       let bestDist = Infinity;
@@ -416,23 +539,19 @@ function initBackground3DScene(reducedMotion) {
       setActiveChapter(closestChapter, true);
     }
 
-    // Center X glides smoothly: Hero right (0.72) -> Story left (0.29) -> Ambient center (0.50)
     const heroX = vw > 1240 ? 0.71 : 0.73;
     const storyX = vw > 1240 ? 0.29 : 0.27;
     let centerX = heroX + (storyX - heroX) * heroToStory;
     centerX = centerX + (0.50 - centerX) * storyExit;
 
-    // Gentle vertical parallax breathing
-    const centerY = 0.51 + (storyExit * -0.02);
-    const zoom = (0.86 + heroToStory * 0.08) + storyExit * 0.16;
-    const opacity = 1 - storyExit * 0.84; // Recedes cleanly to 0.16 architectural watermark below story!
+    const centerY = 0.455 + heroToStory * 0.055 + storyExit * -0.02;
+    const zoom = (0.80 + heroToStory * 0.14) + storyExit * 0.16;
+    const opacity = 1 - storyExit * 0.84;
 
-    // Explosion progress: hero scrubber -> full 0.22..0.98 expansion across 5 chapters -> 0.92 ambient
     const inStoryP = 0.22 + storyProgress * 0.76;
     const progress = heroSplit + (inStoryP - heroSplit) * heroToStory;
 
-    // Subtle continuous idle/scroll orbit when not manually dragging
-    const ambientOrbit = (reducedMotion ? 0 : time * 0.12) * (1 - heroToStory + storyExit);
+    const ambientOrbit = (reducedMotion ? 0 : time * 0.11) * (1 - heroToStory + storyExit);
     const scrollYaw = scrollY * 0.00045;
     const yaw = spec.yaw + userYawOffset + ambientOrbit + (projectionMode === 'axon' ? scrollYaw * 0.35 : 0);
     const pitch = clamp(spec.pitch + userPitchOffset, 0.06, 1.44);
@@ -481,9 +600,20 @@ function initBackground3DScene(reducedMotion) {
         if (caliperEl) caliperEl.textContent = mm;
       }
 
+      if (portalAngles) {
+        const yDeg = Math.round(((curYaw * 180) / Math.PI) % 360);
+        const pDeg = Math.round((curPitch * 180) / Math.PI);
+        const aText = `YAW ${yDeg}° · PIT ${pDeg}°`;
+        if (aText !== renderedAngles) {
+          renderedAngles = aText;
+          portalAngles.textContent = aText;
+        }
+      }
+
       bgRenderer.render({
         progress: curProgress,
         activeStage: target.stage,
+        hoveredLayer,
         yaw: curYaw,
         pitch: curPitch,
         time,
@@ -492,6 +622,7 @@ function initBackground3DScene(reducedMotion) {
         centerY: curCenterY,
         zoom: curZoom,
         opacity: curOpacity,
+        theme: currentTheme,
         showLeaders: target.showLeaders,
         showDim: target.showDim,
         showGrid: false,
@@ -506,6 +637,7 @@ function initBackground3DScene(reducedMotion) {
       mobileRenderer.render({
         progress: curProgress,
         activeStage: activeChapter,
+        hoveredLayer: 0,
         yaw: curYaw,
         pitch: curPitch,
         time,
@@ -513,6 +645,7 @@ function initBackground3DScene(reducedMotion) {
         centerY: 0.52,
         zoom: 1.25,
         opacity: 1,
+        theme: currentTheme,
         showLeaders: false,
         showDim: false,
         showGrid: true,
@@ -531,6 +664,7 @@ function initAssemblyBench() {
   const fill = bench.querySelector('[data-bench-fill]');
   const carriage = bench.querySelector('[data-bench-carriage]');
   const workpiece = bench.querySelector('[data-bench-workpiece]');
+  const laser = bench.querySelector('[data-bench-laser]');
   const jigs = [...bench.querySelectorAll('[data-jig]')];
   const metaPane = bench.querySelector('[data-bench-meta]');
   const logPane = bench.querySelector('[data-bench-log]');
@@ -548,6 +682,7 @@ function initAssemblyBench() {
     if (fill) fill.style.width = `${pct}%`;
     if (carriage) carriage.style.left = `${pct}%`;
     if (workpiece) workpiece.setAttribute('transform', `translate(${data.x}, 0)`);
+    if (laser) laser.setAttribute('transform', `translate(${data.x}, 0)`);
     if (chime) playDetentTick(1500 + active * 110);
 
     jigs.forEach((jig, idx) => {
@@ -586,6 +721,14 @@ function initAssemblyBench() {
     btn.addEventListener('click', () => {
       stopCycle();
       selectStation(Number(btn.dataset.station), true);
+    });
+  });
+
+  // Make each drawn SVG mechanical jig directly clickable too!
+  jigs.forEach((jig) => {
+    jig.addEventListener('click', () => {
+      stopCycle();
+      selectStation(Number(jig.dataset.jig), true);
     });
   });
 
@@ -652,6 +795,14 @@ function initDepthRail() {
   );
 
   for (const item of sections) observer.observe(item.el);
+
+  window.addEventListener('scroll', () => {
+    if (window.scrollY < 160) {
+      for (const item of sections) {
+        item.link.classList.toggle('is-active', item.el.id === 'top');
+      }
+    }
+  }, { passive: true });
 }
 
 function initReveal(reducedMotion) {

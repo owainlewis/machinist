@@ -1,18 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="title description">
   <title id="title">Machinist</title>
-  <desc id="description">Assign the work. Get merged pull requests.</desc>
+  <desc id="description">Infrastructure for modern agentic workloads. Harness agnostic and free to use.</desc>
   <defs>
-    <radialGradient id="glow" cx="0.5" cy="0.1" r="0.75"><stop offset="0" stop-color="#4c6ef5" stop-opacity=".35"/><stop offset="1" stop-color="#4c6ef5" stop-opacity="0"/></radialGradient>
-    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6283ff"/><stop offset="1" stop-color="#4c6ef5"/></linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#ffffff" stroke-opacity=".035" stroke-width="1"/>
+    </pattern>
   </defs>
-  <rect width="1200" height="630" fill="#161618"/>
-  <rect width="1200" height="630" fill="url(#glow)"/>
-  <g transform="translate(556 110)">
-    <rect width="88" height="88" rx="22" fill="url(#tile)"/>
-    <g transform="scale(1.375)"><rect x="14" y="16" width="26" height="8" rx="4" fill="#fff" fill-opacity=".45"/><rect x="19" y="28" width="26" height="8" rx="4" fill="#fff" fill-opacity=".72"/><rect x="24" y="40" width="26" height="8" rx="4" fill="#fff"/></g>
+  <rect width="1200" height="630" fill="#131418"/>
+  <rect width="1200" height="630" fill="url(#grid)"/>
+  <rect x="40" y="40" width="1120" height="550" fill="none" stroke="#292b33" stroke-width="1"/>
+  <path d="M40 58V40h18M1160 572v18h-18" fill="none" stroke="#a689f5" stroke-width="2"/>
+  <g transform="translate(556 106)">
+    <rect width="88" height="88" rx="20" fill="#6e49c9"/>
+    <g transform="scale(1.375)"><rect x="14" y="16" width="26" height="8" rx="4" fill="#fff" fill-opacity=".48"/><rect x="19" y="28" width="26" height="8" rx="4" fill="#fff" fill-opacity=".75"/><rect x="24" y="40" width="26" height="8" rx="4" fill="#fff"/></g>
   </g>
-  <text x="600" y="318" text-anchor="middle" fill="#ececef" font-family="Inter, Helvetica, Arial, sans-serif" font-size="64" font-weight="650" letter-spacing="-2.5">A software factory that</text>
-  <text x="600" y="396" text-anchor="middle" fill="#ececef" font-family="Inter, Helvetica, Arial, sans-serif" font-size="64" font-weight="650" letter-spacing="-2.5">runs on your own servers</text>
-  <text x="600" y="470" text-anchor="middle" fill="#a1a1aa" font-family="Inter, Helvetica, Arial, sans-serif" font-size="28">Open source. For teams and solo developers.</text>
-  <text x="600" y="560" text-anchor="middle" fill="#8aa5ff" font-family="Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="600">machinist.sh</text>
+  <text x="600" y="308" text-anchor="middle" fill="#f0f1f5" font-family="Inter, Helvetica, Arial, sans-serif" font-size="62" font-weight="650" letter-spacing="-2.4">A software factory that</text>
+  <text x="600" y="384" text-anchor="middle" fill="#f0f1f5" font-family="Inter, Helvetica, Arial, sans-serif" font-size="62" font-weight="650" letter-spacing="-2.4">runs on your own servers</text>
+  <text x="600" y="458" text-anchor="middle" fill="#9ea2b0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="26">Open source. Harness agnostic. For teams and solo developers.</text>
+  <text x="600" y="544" text-anchor="middle" fill="#a689f5" font-family="JetBrains Mono, monospace" font-size="22" font-weight="500" letter-spacing="2">MACHINIST.SH</text>
 </svg>

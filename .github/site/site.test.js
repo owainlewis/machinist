@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { BENCH_STATIONS, LAYERS, PROJECTIONS, computeLayerPositions, progressForStage, projectionSpec, stageForProgress } from './assembly.js';
-import { projectPoint } from './engine3d.js';
+import { BENCH_STATIONS, LAYERS, PROJECTIONS, STOCK_NAMES, computeLayerPositions, nextStock, progressForStage, projectionSpec, stageForProgress } from './assembly.js';
+import { THEMES, projectPoint, themePalette } from './engine3d.js';
 import { layout, pageName, pages } from './layout.js';
 import { fallbackCopy, selectCommand, toggleSound } from './site.js';
 
@@ -152,14 +152,14 @@ test('the site and README show only the harnesses Machinist supports, with their
   }
 });
 
-test('public identity matches the web app: Inter, indigo and the stacked-runs mark, dark only', async () => {
+test('public identity matches the web app: Inter, Heroku purple and the stacked-runs mark, dark only', async () => {
   const source = await read('./index.html');
   const styles = await read('./styles.css');
   const app = await read('../../internal/controlplane/web/src/styles.css');
   const mark = await read('./favicon.svg');
   const socialCard = await read('./social-card.svg');
 
-  for (const token of ['--background: #131418', '--surface: #181a1f', '--border: #292b33', '--primary: #5e6ad2']) {
+  for (const token of ['--background: #131418', '--surface: #181a1f', '--border: #292b33', '--primary: #6e49c9']) {
     assert.ok(app.includes(token), `web app still uses ${token}`);
     assert.ok(styles.includes(token), `site uses ${token}`);
   }
@@ -168,9 +168,9 @@ test('public identity matches the web app: Inter, indigo and the stacked-runs ma
   assert.match(source, /<meta name="color-scheme" content="dark">/);
   assert.doesNotMatch(source, /technical-drawings|fonts\.googleapis\.com|machinist-bot/);
   assert.doesNotMatch(styles, /Manrope|Newsreader|#1d6683/);
-  assert.match(mark, /#4c6ef5/);
+  assert.match(mark, /#6e49c9/);
   assert.match(socialCard, /width="1200" height="630"/);
-  assert.match(socialCard, /#4c6ef5/);
+  assert.match(socialCard, /#6e49c9/);
 });
 
 test('the site, README, web app and social card all use the same stacked-runs mark', async () => {
@@ -274,4 +274,14 @@ test('exploded assembly math maps scroll progress monotonically across all 5 lay
   const top = projectPoint(0, 120, 0, cam);
   const bot = projectPoint(0, -120, 0, cam);
   assert.ok(top.sy < bot.sy, 'higher 3D Y projects above lower 3D Y on screen');
+
+  assert.deepEqual(STOCK_NAMES, ['obsidian', 'vellum', 'cyanotype']);
+  assert.equal(nextStock('obsidian'), 'vellum');
+  assert.equal(nextStock('vellum'), 'cyanotype');
+  assert.equal(nextStock('cyanotype'), 'obsidian');
+  for (const stock of STOCK_NAMES) {
+    assert.ok(THEMES[stock]?.signal, `${stock} theme defines signal accent`);
+    assert.equal(themePalette(stock), THEMES[stock]);
+  }
+  assert.equal(themePalette('unknown'), THEMES.obsidian);
 });
