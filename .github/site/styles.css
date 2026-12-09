@@ -1660,9 +1660,9 @@ footer { margin-top: 72px; border-top: 1px solid var(--border); background: var(
 }
 .page-hero h1 { max-width: 24ch; margin-top: 14px; font-size: clamp(2rem, 4vw, 3rem); }
 
-/* scroll reveal */
-[data-reveal] { opacity: 0; transform: translateY(14px); transition: opacity .45s var(--ease-out), transform .45s var(--ease-out); }
-[data-reveal].is-visible { opacity: 1; transform: translateY(0); }
+/* scroll reveal — progressive enhancement only after JS observer initializes */
+html.js-reveal [data-reveal] { opacity: 0; transform: translateY(14px); transition: opacity .45s var(--ease-out), transform .45s var(--ease-out); }
+html.js-reveal [data-reveal].is-visible { opacity: 1; transform: translateY(0); }
 
 /* =========================================================
    RESPONSIVE BREAKPOINTS

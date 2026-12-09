@@ -337,6 +337,22 @@ function initBackground3DScene(reducedMotion, setTheme) {
   let renderedAngles = '';
   let crosshair = null;
   let hudVisible = false;
+  let mobileVisible = true;
+  let lastMobileKey = '';
+  let lastDesktopKey = '';
+
+  if (mobileCanvas && typeof IntersectionObserver !== 'undefined') {
+    const mobObs = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          mobileVisible = entry.isIntersecting;
+          if (mobileVisible) lastMobileKey = '';
+        }
+      },
+      { rootMargin: '120px 0px' },
+    );
+    mobObs.observe(mobileCanvas);
+  }
 
   const setProjection = (mode, chime = true) => {
     projectionMode = PROJECTIONS[mode] ? mode : 'axon';
@@ -499,6 +515,8 @@ function initBackground3DScene(reducedMotion, setTheme) {
   window.addEventListener('resize', () => {
     if (bgRenderer) bgRenderer.resize();
     if (mobileRenderer) mobileRenderer.resize();
+    lastDesktopKey = '';
+    lastMobileKey = '';
   });
 
   const computeTargetPose = (time) => {
@@ -610,46 +628,55 @@ function initBackground3DScene(reducedMotion, setTheme) {
         }
       }
 
-      bgRenderer.render({
-        progress: curProgress,
-        activeStage: target.stage,
-        hoveredLayer,
-        yaw: curYaw,
-        pitch: curPitch,
-        time,
-        crosshair: target.showHud || curOpacity > 0.5 ? crosshair : null,
-        centerX: curCenterX,
-        centerY: curCenterY,
-        zoom: curZoom,
-        opacity: curOpacity,
-        theme: currentTheme,
-        showLeaders: target.showLeaders,
-        showDim: target.showDim,
-        showGrid: false,
-      });
+      const desktopKey = `${curProgress.toFixed(4)}|${target.stage}|${hoveredLayer}|${curYaw.toFixed(4)}|${curPitch.toFixed(4)}|${curCenterX.toFixed(4)}|${curCenterY.toFixed(4)}|${curZoom.toFixed(4)}|${curOpacity.toFixed(4)}|${currentTheme}|${crosshair ? `${crosshair.x},${crosshair.y}` : ''}|${target.showLeaders}|${target.showDim}`;
+      if (!reducedMotion || desktopKey !== lastDesktopKey) {
+        lastDesktopKey = desktopKey;
+        bgRenderer.render({
+          progress: curProgress,
+          activeStage: target.stage,
+          hoveredLayer,
+          yaw: curYaw,
+          pitch: curPitch,
+          time,
+          crosshair: target.showHud || curOpacity > 0.5 ? crosshair : null,
+          centerX: curCenterX,
+          centerY: curCenterY,
+          zoom: curZoom,
+          opacity: curOpacity,
+          theme: currentTheme,
+          showLeaders: target.showLeaders,
+          showDim: target.showDim,
+          showGrid: false,
+        });
+      }
     } else if (!isDesktop && mobileRenderer) {
+      if (!mobileVisible) return;
       const spec = projectionSpec(projectionMode);
       const smooth = reducedMotion ? 1 : 0.15;
       curProgress += (mobileSplit - curProgress) * smooth;
       curYaw += (spec.yaw + userYawOffset - curYaw) * smooth;
       curPitch += (clamp(spec.pitch + userPitchOffset, 0.08, 1.4) - curPitch) * smooth;
 
-      mobileRenderer.render({
-        progress: curProgress,
-        activeStage: activeChapter,
-        hoveredLayer: 0,
-        yaw: curYaw,
-        pitch: curPitch,
-        time,
-        centerX: 0.5,
-        centerY: 0.52,
-        zoom: 1.25,
-        opacity: 1,
-        theme: currentTheme,
-        showLeaders: false,
-        showDim: false,
-        showGrid: true,
-      });
+      const mobileKey = `${curProgress.toFixed(4)}|${activeChapter}|${curYaw.toFixed(4)}|${curPitch.toFixed(4)}|${currentTheme}`;
+      if (!reducedMotion || mobileKey !== lastMobileKey) {
+        lastMobileKey = mobileKey;
+        mobileRenderer.render({
+          progress: curProgress,
+          activeStage: activeChapter,
+          hoveredLayer: 0,
+          yaw: curYaw,
+          pitch: curPitch,
+          time,
+          centerX: 0.5,
+          centerY: 0.52,
+          zoom: 1.25,
+          opacity: 1,
+          theme: currentTheme,
+          showLeaders: false,
+          showDim: false,
+          showGrid: true,
+        });
+      }
     }
   };
 
@@ -813,6 +840,7 @@ function initReveal(reducedMotion) {
     return;
   }
 
+  document.documentElement.classList.add('js-reveal');
   const observer = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
