@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/githubauth"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
@@ -145,7 +146,7 @@ func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *pro
 	if checkpoint.HeadSHA == "" || currentHead != checkpoint.HeadSHA {
 		switch {
 		case checkpoint.BaseSHA != "":
-			baseSHA, err := resolveRestoreBaseSHA(cmdCtx, workspace.Directory, env, checkpoint.BaseSHA)
+			baseSHA, err := resolveRestoreBaseSHA(cmdCtx, workspace.Directory, env, checkpointFetchGitEnv(env, workspace), checkpoint.BaseSHA)
 			if err != nil {
 				return fmt.Errorf("resolve checkpoint base commit %s: %w", checkpoint.BaseSHA, err)
 			}
@@ -241,7 +242,10 @@ func readCheckpointControlFiles(control string, extraFiles ...string) (map[strin
 }
 
 func checkpointGitEnv(base []string) []string {
-	env := SanitizedEnvironment(base)
+	env := mergeEnv(SanitizedEnvironment(base), []string{
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+	})
 	hasAuthorName, hasAuthorEmail := false, false
 	hasCommitterName, hasCommitterEmail := false, false
 	for _, entry := range env {
@@ -269,6 +273,101 @@ func checkpointGitEnv(base []string) []string {
 		env = append(env, "GIT_COMMITTER_EMAIL=machinist@localhost")
 	}
 	return env
+}
+
+// checkpointFetchGitEnv builds the git environment used when checkpoint
+// restoration must fetch a missing base commit from origin. Starting from the
+// already-sanitized checkpoint environment, it re-applies only the workspace's
+// scoped GitHub HTTPS credential config so ambient repository pointers and
+// GIT_CONFIG_* overrides never leak into fetch commands.
+func checkpointFetchGitEnv(sanitized []string, workspace Workspace) []string {
+	githubEnv := scopedGitHubFetchEnv(workspace, sanitized)
+	if len(githubEnv) == 0 {
+		return sanitized
+	}
+	return mergeEnv(sanitized, githubEnv)
+}
+
+func scopedGitHubFetchEnv(workspace Workspace, sanitized []string) []string {
+	token := lastEnvValue(sanitized, "GH_TOKEN")
+	if token == "" {
+		return nil
+	}
+	if workspace.githubRepository != "" {
+		githubEnv, err := githubauth.GitHubEnvironment(token, workspace.githubRepository)
+		if err != nil {
+			return nil
+		}
+		return githubEnv
+	}
+	repo := lastEnvValue(sanitized, "MACHINIST_GITHUB_REPOSITORY")
+	if repo == "" {
+		return nil
+	}
+	githubEnv, err := githubauth.GitHubEnvironment(token, repo)
+	if err != nil || !hasMatchingGitConfig(workspace.Environment, githubEnv) {
+		return nil
+	}
+	return githubEnv
+}
+
+func lastEnvValue(env []string, key string) string {
+	prefix := key + "="
+	value := ""
+	for _, entry := range env {
+		if v, ok := strings.CutPrefix(entry, prefix); ok {
+			value = v
+		}
+	}
+	return value
+}
+
+func hasMatchingGitConfig(env, expected []string) bool {
+	actual := make(map[string]string, len(env))
+	for _, entry := range env {
+		name, value, ok := strings.Cut(entry, "=")
+		if ok {
+			actual[name] = value
+		}
+	}
+	matchedCount := false
+	for _, entry := range expected {
+		name, want, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if name != "GIT_CONFIG_COUNT" && !strings.HasPrefix(name, "GIT_CONFIG_KEY_") && !strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+			continue
+		}
+		got, exists := actual[name]
+		if !exists || got != want {
+			return false
+		}
+		if name == "GIT_CONFIG_COUNT" {
+			matchedCount = true
+		}
+	}
+	return matchedCount
+}
+
+func mergeEnv(base, overlay []string) []string {
+	if len(overlay) == 0 {
+		return base
+	}
+	override := make(map[string]struct{}, len(overlay))
+	for _, entry := range overlay {
+		name, _, _ := strings.Cut(entry, "=")
+		override[name] = struct{}{}
+	}
+	merged := make([]string, 0, len(base)+len(overlay))
+	for _, entry := range base {
+		name, _, _ := strings.Cut(entry, "=")
+		if _, replaced := override[name]; replaced {
+			continue
+		}
+		merged = append(merged, entry)
+	}
+	return append(merged, overlay...)
 }
 
 func isGitWorkTree(ctx context.Context, dir string, env []string) bool {
@@ -328,7 +427,7 @@ func resolveCheckpointBase(ctx context.Context, dir string, env []string, branch
 	return "", nil
 }
 
-func resolveRestoreBaseSHA(ctx context.Context, dir string, env []string, baseSHA string) (string, error) {
+func resolveRestoreBaseSHA(ctx context.Context, dir string, env, fetchEnv []string, baseSHA string) (string, error) {
 	if !validGitSHA.MatchString(baseSHA) {
 		return "", fmt.Errorf("invalid base commit %q", baseSHA)
 	}
@@ -337,12 +436,12 @@ func resolveRestoreBaseSHA(ctx context.Context, dir string, env []string, baseSH
 	}
 	// When restoring into a shallow checkout after origin/HEAD advanced, the
 	// pinned base commit may not be present locally yet. Fetch it from origin.
-	fetchErr := runGitWithInput(ctx, dir, env, nil, "fetch", "--no-tags", "--depth=1", "origin", baseSHA)
+	fetchErr := runGitWithInput(ctx, dir, fetchEnv, nil, "fetch", "--no-tags", "--depth=1", "origin", baseSHA)
 	if fetchErr != nil {
 		if shallow, err := gitStdout(ctx, dir, env, "rev-parse", "--is-shallow-repository"); err == nil && shallow == "true" {
-			_ = runGitWithInput(ctx, dir, env, nil, "fetch", "--no-tags", "--unshallow", "origin")
+			_ = runGitWithInput(ctx, dir, fetchEnv, nil, "fetch", "--no-tags", "--unshallow", "origin")
 		} else {
-			_ = runGitWithInput(ctx, dir, env, nil, "fetch", "--no-tags", "origin")
+			_ = runGitWithInput(ctx, dir, fetchEnv, nil, "fetch", "--no-tags", "origin")
 		}
 	}
 	if sha, err := gitStdout(ctx, dir, env, "rev-parse", "--verify", baseSHA+"^{commit}"); err == nil && sha != "" {

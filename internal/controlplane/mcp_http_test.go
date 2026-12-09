@@ -1051,6 +1051,91 @@ func TestMCPRunAndCancelJobAudit(t *testing.T) {
 	}
 }
 
+func TestMCPRerunJobAudit(t *testing.T) {
+	f := newFixture(t)
+	f.connect(t)
+	var auditBuf bytes.Buffer
+	f.server.auditLog = newAuditLogger(&auditBuf)
+
+	runToken := f.newScopedToken(t, "mcp-runner", tickets.ScopeRun)
+	readToken := f.newScopedToken(t, "mcp-reader", tickets.ScopeRead)
+	auth, err := f.store.Authenticate(t.Context(), runToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auth.ID == "" {
+		t.Fatalf("expected non-empty token ID for %q", auth.Name)
+	}
+
+	// Create and cancel a job, then clear captured audit records so only rerun_job calls are observed.
+	started := decodeMCPToolJSON[mcpRunJobResult](t, f.mcpTool(t, runToken, "run_job", map[string]any{
+		"repo":   "owner/repo",
+		"prompt": "Audit rerun job",
+	}))
+	cancelled := decodeMCPToolJSON[mcpJobDetail](t, f.mcpTool(t, runToken, "cancel_job", map[string]any{
+		"id": started.ID,
+	}))
+	if cancelled.State != JobCancelled {
+		t.Fatalf("cancelled = %+v", cancelled)
+	}
+	auditBuf.Reset()
+
+	// Rejected or failing rerun_job calls must not record an audit entry.
+	for _, tc := range []struct {
+		name  string
+		token string
+		args  map[string]any
+	}{
+		{name: "insufficient scope", token: readToken, args: map[string]any{"job_id": started.ID}},
+		{name: "missing job_id", token: runToken, args: map[string]any{}},
+		{name: "blank job_id", token: runToken, args: map[string]any{"job_id": "   "}},
+		{name: "invalid argument", token: runToken, args: map[string]any{"id": started.ID}},
+		{name: "unknown job", token: runToken, args: map[string]any{"job_id": "t_missing"}},
+	} {
+		if res := f.mcpTool(t, tc.token, "rerun_job", tc.args); !res.IsError {
+			t.Fatalf("%s: expected error for rerun_job(%+v), got %+v", tc.name, tc.args, res)
+		}
+	}
+	if records := parseAuditRecords(t, auditBuf.String()); len(records) != 0 {
+		t.Fatalf("unexpected audit records after rejected rerun_job calls: %+v\nraw:\n%s", records, auditBuf.String())
+	}
+
+	// Successful rerun_job transitions the job to queued and records job.rerun.
+	rerun := decodeMCPToolJSON[mcpJobDetail](t, f.mcpTool(t, runToken, "rerun_job", map[string]any{
+		"job_id": started.ID,
+	}))
+	if rerun.ID != started.ID || rerun.State != JobQueued {
+		t.Fatalf("rerun = %+v, want queued %s", rerun, started.ID)
+	}
+
+	// Rerun while still working fails and must not record another audit entry.
+	if res := f.mcpTool(t, runToken, "rerun_job", map[string]any{"job_id": started.ID}); !res.IsError {
+		t.Fatalf("expected error rerunning active job, got %+v", res)
+	}
+
+	records := parseAuditRecords(t, auditBuf.String())
+	want := []auditRecord{
+		{Audit: true, Action: "job.rerun", ActorID: auth.ID, ActorName: "mcp-runner", Target: started.ID, Outcome: "succeeded"},
+	}
+	if len(records) != len(want) {
+		t.Fatalf("audit records = %+v, want %+v\nraw:\n%s", records, want, auditBuf.String())
+	}
+	if records[0] != want[0] {
+		t.Fatalf("audit record[0] = %+v, want %+v", records[0], want[0])
+	}
+
+	// Confirm request metadata (client IP) is captured from the HTTP request.
+	var meta struct {
+		IP string `json:"ip"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(auditBuf.String())), &meta); err != nil {
+		t.Fatalf("decode raw audit JSON: %v\nraw:\n%s", err, auditBuf.String())
+	}
+	if meta.IP == "" {
+		t.Fatalf("expected non-empty ip in audit record, got raw:\n%s", auditBuf.String())
+	}
+}
+
 func TestMCPRerunJobIssueContention(t *testing.T) {
 	f := newFixture(t)
 	f.connect(t)
