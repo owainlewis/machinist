@@ -980,34 +980,14 @@ func (s *Server) mcpCancelJob(r *http.Request, auth tickets.TokenAuth, raw []byt
 }
 
 func (s *Server) mcpApproveJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
-	var args struct {
-		ID     string `json:"id"`
-		Reason string `json:"reason"`
-	}
-	if err := decodeMCPArgs(raw, &args); err != nil {
-		return nil, err
-	}
-	id := strings.TrimSpace(args.ID)
-	if id == "" {
-		return nil, errors.New("id is required")
-	}
-	reason := normalizeGateReason(args.Reason)
-	ctx := r.Context()
-	ticket, err := s.approveGate(ctx, id, auth.Name, reason)
-	if errors.Is(err, tickets.ErrNotFound) {
-		return nil, fmt.Errorf("job %q not found", id)
-	}
-	if errors.Is(err, tickets.ErrNotWaiting) {
-		return nil, fmt.Errorf("job %q is not waiting at a gate", id)
-	}
-	if err != nil {
-		return nil, err
-	}
-	s.audit(r, "gate.approved", auth.ID, auth.Name, ticket.ID, "succeeded")
-	return s.mcpJobDetail(ctx, ticket)
+	return s.mcpDecideGate(r, auth, raw, "gate.approved", s.approveGate)
 }
 
 func (s *Server) mcpDenyJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
+	return s.mcpDecideGate(r, auth, raw, "gate.denied", s.denyGate)
+}
+
+func (s *Server) mcpDecideGate(r *http.Request, auth tickets.TokenAuth, raw []byte, auditEvent string, decide func(context.Context, string, string, string) (tickets.Ticket, error)) (any, error) {
 	var args struct {
 		ID     string `json:"id"`
 		Reason string `json:"reason"`
@@ -1021,7 +1001,7 @@ func (s *Server) mcpDenyJob(r *http.Request, auth tickets.TokenAuth, raw []byte)
 	}
 	reason := normalizeGateReason(args.Reason)
 	ctx := r.Context()
-	ticket, err := s.denyGate(ctx, id, auth.Name, reason)
+	ticket, err := decide(ctx, id, auth.Name, reason)
 	if errors.Is(err, tickets.ErrNotFound) {
 		return nil, fmt.Errorf("job %q not found", id)
 	}
@@ -1031,7 +1011,7 @@ func (s *Server) mcpDenyJob(r *http.Request, auth tickets.TokenAuth, raw []byte)
 	if err != nil {
 		return nil, err
 	}
-	s.audit(r, "gate.denied", auth.ID, auth.Name, ticket.ID, "succeeded")
+	s.audit(r, auditEvent, auth.ID, auth.Name, ticket.ID, "succeeded")
 	return s.mcpJobDetail(ctx, ticket)
 }
 
