@@ -124,9 +124,10 @@ func (r Runner) EffectiveEnv() []string {
 }
 
 func applyRunnerDefaults(runner Runner) (Runner, error) {
+	runner.ControlPlane = strings.TrimSpace(runner.ControlPlane)
 	address, err := url.Parse(runner.ControlPlane)
 	if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Host == "" {
-		return Runner{}, errors.New("control_plane must be an http or https URL")
+		return Runner{}, fmt.Errorf("control_plane: %q must be an http or https URL (for example, http://127.0.0.1:7331)", runner.ControlPlane)
 	}
 	if runner.TokenFile == "" {
 		runner.TokenFile = filepath.FromSlash(defaultRunnerToken)
@@ -172,10 +173,15 @@ func applyRunnerDefaults(runner Runner) (Runner, error) {
 			return Runner{}, err
 		}
 	}
-	if runner.Kubernetes != nil && runner.Kubernetes.Kubeconfig != "" {
-		runner.Kubernetes.Kubeconfig, err = resolveConfigPath(runner.Kubernetes.Kubeconfig, runner.configDir)
-		if err != nil {
-			return Runner{}, fmt.Errorf("resolve kubeconfig: %w", err)
+	if runner.Kubernetes != nil {
+		if runner.Kubernetes.Kubeconfig != "" {
+			runner.Kubernetes.Kubeconfig, err = resolveConfigPath(runner.Kubernetes.Kubeconfig, runner.configDir)
+			if err != nil {
+				return Runner{}, fmt.Errorf("resolve kubernetes.kubeconfig: %w", err)
+			}
+		}
+		if err := runner.Kubernetes.Validate(); err != nil {
+			return Runner{}, err
 		}
 	}
 	return runner, nil
