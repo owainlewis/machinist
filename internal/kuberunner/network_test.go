@@ -231,4 +231,23 @@ func TestSandboxHelpers(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("readRequest rejects non-regular files and writeFileAtomic leaves no temp files", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "request.json"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readRequest(dir); err == nil {
+			t.Fatal("expected error reading directory as request.json")
+		}
+		outDir := t.TempDir()
+		target := filepath.Join(outDir, "result.json")
+		if err := writeFileAtomic(target, []byte(`{"state":"succeeded"}`)); err != nil {
+			t.Fatalf("writeFileAtomic: %v", err)
+		}
+		entries, err := os.ReadDir(outDir)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "result.json" {
+			t.Fatalf("unexpected files after writeFileAtomic: %v (err=%v)", entries, err)
+		}
+	})
 }

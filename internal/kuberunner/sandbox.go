@@ -117,12 +117,61 @@ func Prepare(ctx context.Context, exchange, source string) error {
 
 func readRequest(exchange string) (runner.RunRequest, error) {
 	var request runner.RunRequest
-	body, err := os.ReadFile(filepath.Join(exchange, "request.json"))
+	file, err := os.Open(filepath.Join(exchange, "request.json"))
 	if err != nil {
 		return request, err
 	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return request, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxRequest {
+		return request, errors.New("invalid sandbox request")
+	}
+	body, err := io.ReadAll(io.LimitReader(file, maxRequest+1))
+	if err != nil {
+		return request, err
+	}
+	if len(body) > maxRequest {
+		return request, errors.New("invalid sandbox request")
+	}
 	err = json.Unmarshal(body, &request)
 	return request, err
+}
+
+func writeFileAtomic(path string, body []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(body); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // stepEnvironment is the Pod's environment, less what the workspace sets
@@ -160,10 +209,10 @@ func Sandbox(ctx context.Context, exchange, root, home string) error {
 	if err != nil {
 		return err
 	}
-	if err = os.WriteFile(filepath.Join(exchange, "result.json"), body, 0o600); err != nil {
+	if err = writeFileAtomic(filepath.Join(exchange, "result.json"), body); err != nil {
 		return err
 	}
-	if err = os.WriteFile(filepath.Join(exchange, "done"), []byte("done"), 0o600); err != nil {
+	if err = writeFileAtomic(filepath.Join(exchange, "done"), []byte("done")); err != nil {
 		return err
 	}
 	<-ctx.Done()

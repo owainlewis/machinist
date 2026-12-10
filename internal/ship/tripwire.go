@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -110,7 +109,7 @@ func ApplyTripwire(control string, gate Gate, findings []string) (Gate, error) {
 		return gate, err
 	}
 	body = append(body, '\n')
-	if err := os.WriteFile(filepath.Join(control, GateFile), body, 0o600); err != nil {
+	if err := writeControlFileAtomic(filepath.Join(control, GateFile), body); err != nil {
 		return gate, err
 	}
 	return overridden, nil
