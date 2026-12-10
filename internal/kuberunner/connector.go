@@ -23,9 +23,10 @@ import (
 
 const (
 	// setupAllowance is the time a Job may take beyond the run's own deadline.
-	setupAllowance = 10 * time.Minute
-	cleanupTimeout = 45 * time.Second
-	maxLogTail     = 1 << 10
+	setupAllowance    = 10 * time.Minute
+	cleanupTimeout    = 45 * time.Second
+	prepareLogTimeout = 15 * time.Second
+	maxLogTail        = 1 << 10
 )
 
 // Connector runs one agent per gVisor Job through kubectl.
@@ -238,7 +239,9 @@ func (t *eventTailer) sync(ctx context.Context) {
 // prepareLog returns the end of the init container's log. That container has
 // no credentials, and its log says why the isolation checks failed.
 func (c Connector) prepareLog(ctx context.Context, pod string) string {
-	logs, err := c.command(context.WithoutCancel(ctx), nil, maxLogTail, "logs", pod, "-c", "prepare", "--tail=5")
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), prepareLogTimeout)
+	defer cancel()
+	logs, err := c.command(logCtx, nil, maxLogTail, "logs", pod, "-c", "prepare", "--tail=5")
 	if err != nil || len(bytes.TrimSpace(logs)) == 0 {
 		return ""
 	}

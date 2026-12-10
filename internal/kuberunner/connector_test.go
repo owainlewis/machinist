@@ -753,3 +753,45 @@ func TestExecutePassesGateStepAndReturnsWaitingResultUnchanged(t *testing.T) {
 		t.Fatalf("result.Checkpoint = %+v", result.Checkpoint)
 	}
 }
+
+func TestPrepareLogBoundsContextAfterCancel(t *testing.T) {
+	var hasDeadline bool
+	var ctxErr error
+	c := Connector{
+		Config: configuration(),
+		run: func(ctx context.Context, input io.Reader, limit int, args ...string) ([]byte, error) {
+			_, hasDeadline = ctx.Deadline()
+			ctxErr = ctx.Err()
+			return []byte("init failed\n"), nil
+		},
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	got := c.prepareLog(cancelled, "pod-1")
+	if got != ": init failed" {
+		t.Fatalf("prepareLog = %q, want %q", got, ": init failed")
+	}
+	if ctxErr != nil {
+		t.Fatalf("prepareLog passed already-cancelled context: %v", ctxErr)
+	}
+	if !hasDeadline {
+		t.Fatal("prepareLog passed unbounded context without deadline")
+	}
+}
+
+func TestServeProxyReturnsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- ServeProxy(ctx, "127.0.0.1:0", []string{"github.com"})
+	}()
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("ServeProxy error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ServeProxy did not exit after context cancellation")
+	}
+}

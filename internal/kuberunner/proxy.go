@@ -2,6 +2,7 @@ package kuberunner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -96,10 +97,17 @@ func ProxyHandler(allowed []string) http.Handler {
 }
 
 func ServeProxy(ctx context.Context, address string, allowed []string) error {
-	server := &http.Server{Addr: address, Handler: ProxyHandler(allowed), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 8192}
-	go func() { <-ctx.Done(); _ = server.Close() }()
+	server := &http.Server{
+		Addr:              address,
+		Handler:           ProxyHandler(allowed),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    8192,
+	}
+	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
+	defer stop()
 	err := server.ListenAndServe()
-	if err == http.ErrServerClosed {
+	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
