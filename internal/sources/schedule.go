@@ -360,12 +360,24 @@ func (s *Schedule) Status(ctx context.Context) ([]AutomationStatus, error) {
 			Prompt:     automation.Prompt,
 			Editable:   item.editable,
 		}
+		latest, latestErr := s.Store.LatestTicketBySource(ctx, source(automation))
+		hasLatest := latestErr == nil
+		if latestErr != nil && !errors.Is(latestErr, tickets.ErrNotFound) {
+			return nil, latestErr
+		}
 		if automation.Cron != nil {
 			status.Schedule = automation.Cron.Expression()
 			status.Timezone = automation.Cron.Timezone()
-			base, found, err := s.base(ctx, automation)
-			if err != nil {
-				return nil, err
+			var base time.Time
+			var found bool
+			if hasLatest {
+				base, found = latest.CreatedAt, true
+			} else {
+				var err error
+				base, found, err = s.Store.Cursor(ctx, scheduleCursor, automation.Name)
+				if err != nil {
+					return nil, err
+				}
 			}
 			if !found {
 				base = s.now()
@@ -373,15 +385,12 @@ func (s *Schedule) Status(ctx context.Context) ([]AutomationStatus, error) {
 			next := automation.Cron.Next(base)
 			status.NextDue = &next
 		}
-		latest, err := s.Store.LatestTicketBySource(ctx, source(automation))
-		if err == nil {
+		if hasLatest {
 			outcome, err := s.Store.LatestMessage(ctx, latest.ID)
 			if err != nil {
 				return nil, err
 			}
 			status.LastTicket = &LastTicket{Ticket: latest, Outcome: outcome}
-		} else if !errors.Is(err, tickets.ErrNotFound) {
-			return nil, err
 		}
 		statuses = append(statuses, status)
 	}
