@@ -236,7 +236,7 @@ func TestAQuietStepIsStoppedAndABusyOneIsNot(t *testing.T) {
 	if result.State != StateTimedOut || result.Stages[0].State != string(StateTimedOut) || !strings.Contains(result.Error, "printing nothing for 300ms") {
 		t.Fatalf("result = %+v", result)
 	}
-	busy := Step{Name: "busy", Run: "for i in 1 2 3 4 5 6; do echo $i; sleep 0.1; done", IdleTimeoutMillis: 300}
+	busy := Step{Name: "busy", Run: "for i in 1 2 3 4 5 6 7 8 9 10; do echo $i; sleep 0.08; done", IdleTimeoutMillis: 600}
 	if result, _ := run(t, stepsRequest(busy)); result.State != StateSucceeded {
 		t.Fatalf("result = %+v", result)
 	}

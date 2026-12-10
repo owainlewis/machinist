@@ -394,6 +394,7 @@ func TestExecuteCancellationCallsDockerRmForce(t *testing.T) {
 		t.Run(fmt.Sprintf("rmFails=%v", rmFails), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
+			started := make(chan struct{})
 			stopped := make(chan struct{})
 			var rmArgs []string
 
@@ -411,6 +412,7 @@ func TestExecuteCancellationCallsDockerRmForce(t *testing.T) {
 				startContainer: func(_ []string, _ ...string) (containerProcess, error) {
 					return &fakeProc{
 						waitFn: func() error {
+							close(started)
 							<-stopped
 							return errors.New("killed")
 						},
@@ -422,7 +424,7 @@ func TestExecuteCancellationCallsDockerRmForce(t *testing.T) {
 			go func() {
 				done <- c.Execute(ctx, fixtureRequest(), t.TempDir())
 			}()
-			time.Sleep(20 * time.Millisecond)
+			<-started
 			cancel()
 			result := <-done
 
@@ -852,9 +854,11 @@ func TestExecuteCancellationBeforeContainerCreationRemovesOrphan(t *testing.T) {
 				containerRunning bool
 				procKilled       bool
 			)
+			started := make(chan struct{})
 			killCh := make(chan struct{})
 			proc := &fakeProc{
 				waitFn: func() error {
+					close(started)
 					// Simulates docker run creating the container after the first rm -f
 					// returned "No such container" and remaining attached until killed.
 					<-killCh
@@ -905,7 +909,7 @@ func TestExecuteCancellationBeforeContainerCreationRemovesOrphan(t *testing.T) {
 			go func() {
 				done <- c.Execute(ctx, fixtureRequest(), t.TempDir())
 			}()
-			time.Sleep(15 * time.Millisecond)
+			<-started
 			cancel()
 			result := <-done
 
