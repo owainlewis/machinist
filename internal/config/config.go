@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -292,7 +293,15 @@ const (
 	defaultGitHubIssuesJobsPerHour = 10
 )
 
-var githubRepoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
+var githubRepoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_.-]{1,100}$`)
+
+func validGitHubRepo(repo string) bool {
+	if !githubRepoPattern.MatchString(repo) || strings.Contains(repo, "..") {
+		return false
+	}
+	_, name, ok := strings.Cut(repo, "/")
+	return ok && name != "." && name != ".."
+}
 
 // GitHubIssues starts jobs from open GitHub issues carrying a trigger label,
 // by polling the GitHub REST API on an interval. It is off until allowed_users
@@ -459,7 +468,8 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if err := applyGitHubDefaults(machinistConfig.GitHub, machinistConfig.Server.configDir); err != nil {
+	machinistConfig.GitHub, err = applyGitHubDefaults(machinistConfig.GitHub, machinistConfig.Server.configDir)
+	if err != nil {
 		return Config{}, err
 	}
 	machinistConfig.GitHubIssues, err = applyGitHubIssuesDefaults(machinistConfig.GitHubIssues, machinistConfig.GitHub, os.Getenv)
@@ -532,7 +542,7 @@ func applyServerDefaults(server Server, getenv func(string) string) (Server, err
 	if server.PublicURL != "" {
 		parsed, err := url.Parse(server.PublicURL)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return Server{}, errors.New("public_url must be an http or https URL")
+			return Server{}, fmt.Errorf("server.public_url: %q must be an http or https URL (for example, https://machinist.example.com)", server.PublicURL)
 		}
 		server.PublicURL = strings.TrimRight(server.PublicURL, "/")
 	}
@@ -552,6 +562,15 @@ func applyServerDefaults(server Server, getenv func(string) string) (Server, err
 			server.Listen = ":" + port
 		} else {
 			server.Listen = defaultListen
+		}
+	} else {
+		_, portStr, err := net.SplitHostPort(server.Listen)
+		if err != nil {
+			return Server{}, fmt.Errorf("server.listen: %q must be host:port (for example, %s)", server.Listen, defaultListen)
+		}
+		p, err := strconv.Atoi(portStr)
+		if err != nil || p < 0 || p > 65535 {
+			return Server{}, fmt.Errorf("server.listen: port %q must be an integer between 0 and 65535 (for example, %s)", portStr, defaultListen)
 		}
 	}
 	if server.TrustedProxyHops < 0 || server.TrustedProxyHops > MaxTrustedProxyHops {
@@ -575,10 +594,10 @@ func applyServerDefaults(server Server, getenv func(string) string) (Server, err
 	if server.RunTimeout != "" {
 		timeout, err := time.ParseDuration(server.RunTimeout)
 		if err != nil {
-			return Server{}, fmt.Errorf("run_timeout: %w", err)
+			return Server{}, fmt.Errorf("server.run_timeout: %w (for example, 60m)", err)
 		}
 		if timeout <= 0 {
-			return Server{}, errors.New("run_timeout must be positive")
+			return Server{}, errors.New("server.run_timeout must be positive (for example, 60m)")
 		}
 		server.runTimeout = timeout
 	}
@@ -593,7 +612,7 @@ func applyServerDefaults(server Server, getenv func(string) string) (Server, err
 		}
 	}
 	if (server.TLSCert == "") != (server.TLSKey == "") {
-		return Server{}, errors.New("tls_cert and tls_key must be set together")
+		return Server{}, errors.New("server: tls_cert and tls_key must be set together")
 	}
 	if getenv != nil {
 		if envDB := strings.TrimSpace(getenv(DatabaseURLEnv)); envDB != "" {
@@ -714,7 +733,7 @@ func applyGitHubIssuesDefaults(ghIssues GitHubIssues, github GitHub, getenv func
 		repos := make([]string, 0, len(ghIssues.Repositories))
 		for _, repo := range ghIssues.Repositories {
 			repo = strings.TrimSpace(repo)
-			if repo == "" || !githubRepoPattern.MatchString(repo) || strings.Contains(repo, "..") {
+			if !validGitHubRepo(repo) {
 				return GitHubIssues{}, fmt.Errorf("github_issues.repositories: invalid repository %q", repo)
 			}
 			canonical := ""
@@ -762,7 +781,7 @@ func applyLinearDefaults(linear Linear, getenv func(string) string) (Linear, err
 		return Linear{}, errors.New("linear: cannot set both pipeline and preset")
 	}
 	if !linear.Enabled() {
-		if linear.AppUserID != "" || linear.Pipeline != "" || linear.Preset != "" || len(linear.AllowedUsers) > 0 {
+		if linear.AppUserID != "" || linear.Pipeline != "" || linear.Preset != "" || len(linear.AllowedUsers) > 0 || linear.PollInterval != "" || linear.MaxJobsPerHour != 0 {
 			return Linear{}, errors.New("linear: set projects or teams to take work from Linear, or remove the linear section")
 		}
 		return linear, nil
@@ -839,13 +858,28 @@ func applyNotifyDefaults(notify Notify, getenv func(string) string) (Notify, err
 	return notify, nil
 }
 
-func applyGitHubDefaults(github GitHub, base string) error {
+func applyGitHubDefaults(github GitHub, base string) (GitHub, error) {
+	github.Handle = strings.TrimSpace(github.Handle)
+	if len(github.Repositories) > 0 {
+		repos := make([]string, 0, len(github.Repositories))
+		for _, repo := range github.Repositories {
+			repo = strings.TrimSpace(repo)
+			if !validGitHubRepo(repo) {
+				return GitHub{}, fmt.Errorf("github.repositories: invalid repository %q (expected owner/name)", repo)
+			}
+			repos = append(repos, repo)
+		}
+		github.Repositories = repos
+	}
 	if github.StewardRetries != nil {
 		if *github.StewardRetries < 0 || *github.StewardRetries > MaxStewardRetries {
-			return fmt.Errorf("github.steward_retries must be between 0 and %d", MaxStewardRetries)
+			return GitHub{}, fmt.Errorf("github.steward_retries must be between 0 and %d", MaxStewardRetries)
 		}
 	}
-	return applyAppDefaults(github.App, base)
+	if err := applyAppDefaults(github.App, base); err != nil {
+		return GitHub{}, err
+	}
+	return github, nil
 }
 
 func applyAppDefaults(app *GitHubApp, base string) error {
