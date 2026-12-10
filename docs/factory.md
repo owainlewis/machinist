@@ -533,7 +533,7 @@ branch update), **PR Steward** automatically shepherds the pull request back to 
 of immediately failing or abandoning it:
 
 - Up to `github.steward_retries` times per job (default `2`, `0` disables, max `5`, persisted
-  in SQLite across control-plane restarts), the control plane clears the old check watch,
+  in the database across control-plane restarts), the control plane clears the old check watch,
   records a timeline entry naming the failed check or conflict, and requeues a follow-up run on
   the **same branch**.
 - The follow-up prompt tells the agent to fetch `origin`, merge the job's target base ref (`origin/<base_branch>` when `base_branch` is set, or `origin/HEAD` otherwise), resolve any

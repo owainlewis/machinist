@@ -37,6 +37,7 @@ The reply is the job, with `201` when it was created and `200` when the key alre
 | `POST /machinist/jobs/{id}/deny` | Denies a job paused at a gate (`state: "waiting"`), cancelling it. Optional JSON body `{"reason": "..."}` (trimmed, max 1024 bytes). Requires `run` scope (`403` for `read` tokens or `viewer` users); returns `409` if the job is not `waiting` |
 | `POST /machinist/jobs/{id}/cancel` | Stops a `queued`, `running`, or `waiting` job. Its pull request stays open |
 | `POST /machinist/jobs/{id}/rerun` | Runs an ended job again, on the same branch, and returns it. Returns `409` while the job is `queued`, `running`, or `waiting` |
+| `DELETE /machinist/jobs/{id}` | Permanently deletes a job and its runs (`204 No Content`). Requires a full operator (`admin`) token; returns `409` while the job is `queued`, `running`, or `waiting` |
 
 ```sh
 # Approve or deny a job waiting at a gate
