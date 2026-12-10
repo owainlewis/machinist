@@ -27,6 +27,12 @@ func PublicAddress(ip netip.Addr) bool {
 }
 
 func ProxyHandler(allowed []string) http.Handler {
+	return proxyHandler(allowed, func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	})
+}
+
+func proxyHandler(allowed []string, lookup func(context.Context, string) ([]netip.Addr, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, port, err := net.SplitHostPort(r.Host)
 		if r.Method != "CONNECT" || err != nil || port != "443" {
@@ -46,7 +52,7 @@ func ProxyHandler(allowed []string) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		ips, err := lookup(ctx, host)
 		if err != nil || len(ips) == 0 {
 			http.Error(w, "destination unavailable", http.StatusBadGateway)
 			return

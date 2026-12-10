@@ -150,7 +150,14 @@ func TestPublicAddressEdgeCases(t *testing.T) {
 }
 
 func TestProxyHandlerRejectsInvalidAndInternalTargets(t *testing.T) {
-	handler := ProxyHandler([]string{"localhost", "nonexistent.invalid"})
+	handler := proxyHandler([]string{"internal.test", "missing.test"}, func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "internal.test":
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		default:
+			return nil, errors.New("no such host")
+		}
+	})
 
 	for _, tc := range []struct {
 		name   string
@@ -158,12 +165,12 @@ func TestProxyHandlerRejectsInvalidAndInternalTargets(t *testing.T) {
 		host   string
 		status int
 	}{
-		{"non-CONNECT rejected", http.MethodGet, "localhost:443", http.StatusForbidden},
-		{"non-443 port rejected", http.MethodConnect, "localhost:80", http.StatusForbidden},
-		{"missing port rejected", http.MethodConnect, "localhost", http.StatusForbidden},
+		{"non-CONNECT rejected", http.MethodGet, "internal.test:443", http.StatusForbidden},
+		{"non-443 port rejected", http.MethodConnect, "internal.test:80", http.StatusForbidden},
+		{"missing port rejected", http.MethodConnect, "internal.test", http.StatusForbidden},
 		{"unapproved host rejected", http.MethodConnect, "evil.example:443", http.StatusForbidden},
-		{"internal loopback denied", http.MethodConnect, "localhost:443", http.StatusForbidden},
-		{"unresolvable host returns 502", http.MethodConnect, "nonexistent.invalid:443", http.StatusBadGateway},
+		{"internal loopback denied", http.MethodConnect, "internal.test:443", http.StatusForbidden},
+		{"unresolvable host returns 502", http.MethodConnect, "missing.test:443", http.StatusBadGateway},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, "http://proxy", nil)
