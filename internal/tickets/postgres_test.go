@@ -533,17 +533,44 @@ func TestPostgresMigrationV10AddsPendingTriggersTable(t *testing.T) {
 }
 
 func TestPostgresMigrationV11AddsBaseBranchColumns(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 11 {
-		t.Fatalf("latest postgres migration = v%d, want v11", last.version)
+	var v11 *postgresMigration
+	for i := range postgresMigrations {
+		if postgresMigrations[i].version == 11 {
+			v11 = &postgresMigrations[i]
+			break
+		}
 	}
-	joined := strings.Join(last.statements, "\n")
+	if v11 == nil {
+		t.Fatal("missing postgres migration v11")
+	}
+	joined := strings.Join(v11.statements, "\n")
 	for _, want := range []string{
 		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS base_branch TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE automations ADD COLUMN IF NOT EXISTS base_branch TEXT NOT NULL DEFAULT ''`,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v11 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV12AddsHotQueryIndexes(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 12 {
+		t.Fatalf("latest postgres migration = v%d, want v12", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`idx_ticket_entries_unposted`,
+		`idx_tickets_state_created`,
+		`idx_tickets_gate_timeout`,
+		`idx_tickets_open_prs`,
+		`idx_runs_ended_at`,
+		`idx_tickets_repo_created`,
+		`idx_tickets_merged_at`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v12 migration missing %q:\n%s", want, joined)
 		}
 	}
 }
