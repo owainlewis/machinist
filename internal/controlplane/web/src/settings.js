@@ -1,5 +1,19 @@
 // The Settings area's pages and words, kept apart from the pages so they can be tested.
 
+// settingsResourceCache keeps the last loaded response per API key so switching
+// Settings tabs renders immediately while revalidating in the background.
+export const settingsResourceCache = new Map();
+let settingsCacheGen = 0;
+
+export function settingsCacheGeneration() {
+  return settingsCacheGen;
+}
+
+export function clearSettingsCache() {
+  settingsCacheGen++;
+  settingsResourceCache.clear();
+}
+
 // settingsPages lists each page by its route and its name in the side nav.
 export const settingsPages = [
   ["overview", "Overview"],

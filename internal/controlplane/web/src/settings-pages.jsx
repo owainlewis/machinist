@@ -11,23 +11,15 @@ import { agentSummary, harnessLabel } from "./agents.js";
 import { relativeTime } from "./display.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
 import { pipelineInputs } from "./new-job.js";
-import { agentFrontMatter, agentOverridden, dayLabel, durationShort, factoryUpdateLine, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
+import { agentFrontMatter, agentOverridden, clearSettingsCache, dayLabel, durationShort, factoryUpdateLine, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, settingsCacheGeneration, settingsResourceCache, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 import { sentence, SettingsHead } from "./setup-page.jsx";
 
-// resourceCache keeps the last loaded response per API key so switching
-// Settings tabs renders immediately while revalidating in the background.
-const resourceCache = new Map();
-let cacheGeneration = 0;
-
-export function clearSettingsCache() {
-  cacheGeneration++;
-  resourceCache.clear();
-}
+export { clearSettingsCache };
 
 // useResource loads what a page shows from one or more API routes.
 export function useResource(paths, onSignedOut, { formatError = sentence } = {}) {
   const key = paths.join(" ");
-  const [data, setDataState] = useState(() => resourceCache.get(key) ?? null);
+  const [data, setDataState] = useState(() => settingsResourceCache.get(key) ?? null);
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -47,32 +39,32 @@ export function useResource(paths, onSignedOut, { formatError = sentence } = {})
     version.current += 1;
     setDataState(prev => {
       const value = typeof next === "function" ? next(prev) : next;
-      if (value === null || value === undefined) resourceCache.delete(key);
-      else resourceCache.set(key, value);
+      if (value === null || value === undefined) settingsResourceCache.delete(key);
+      else settingsResourceCache.set(key, value);
       return value;
     });
     setRefreshing(false);
   }, [key]);
 
   const fetchAll = useCallback(async ({ manual = false, bumpVersion = false } = {}) => {
-    const generation = cacheGeneration;
+    const generation = settingsCacheGeneration();
     if (bumpVersion) version.current += 1;
     const requestVersion = version.current;
     if (manual) setRetrying(true);
     else setRefreshing(true);
     try {
       const found = await Promise.all(key.split(" ").map(path => api(path)));
-      if (!mounted.current || generation !== cacheGeneration || requestVersion !== version.current) return;
-      resourceCache.set(key, found);
+      if (!mounted.current || generation !== settingsCacheGeneration() || requestVersion !== version.current) return;
+      settingsResourceCache.set(key, found);
       setDataState(found);
       setError("");
     } catch (failure) {
-      if (!mounted.current || generation !== cacheGeneration || requestVersion !== version.current) return;
+      if (!mounted.current || generation !== settingsCacheGeneration() || requestVersion !== version.current) return;
       if (failure instanceof SignedOutError) onSignedOutRef.current?.();
       else setError(formatErrorRef.current(failure.message));
     } finally {
       if (manual && mounted.current) setRetrying(false);
-      else if (mounted.current && generation === cacheGeneration && requestVersion === version.current) setRefreshing(false);
+      else if (mounted.current && generation === settingsCacheGeneration() && requestVersion === version.current) setRefreshing(false);
     }
   }, [key]);
 
