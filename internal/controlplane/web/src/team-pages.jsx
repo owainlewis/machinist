@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, LoaderCircle, RefreshCw, Shield, Trash2, UserPlus } from "lucide-react";
+import { Check, Copy, LoaderCircle, RefreshCw, Shield, Trash2, UserPlus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -150,7 +150,7 @@ export function AccountPage({ me, onSignedOut }) {
                 {" · "}Created {dayLabel(sess.created_at)}
               </p>
             </div>
-            <Button variant="outline" size="sm" onClick={() => revoke(sess.id, sess.current)} disabled={Boolean(busyID)} aria-busy={revoking || undefined}>
+            <Button variant="outline" size="sm" aria-label={`Revoke session ${sess.user_agent || "Browser session"}`} onClick={() => revoke(sess.id, sess.current)} disabled={Boolean(busyID)} aria-busy={revoking || undefined}>
               {revoking
                 ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
                 : <Trash2 className="size-3.5" aria-hidden="true" />}
@@ -276,6 +276,13 @@ export function TeamPage({ onSignedOut }) {
     }
   }
 
+  function dismissInviteBanner() {
+    window.clearTimeout(copyTimer.current);
+    setInviteBanner(null);
+    setCopied(false);
+    setCopyError("");
+  }
+
   return <>
     <SettingsHead
       title="Team"
@@ -324,6 +331,10 @@ export function TeamPage({ onSignedOut }) {
           <Button type="button" variant="outline" size="sm" onClick={copyInviteURL}>
             {copied ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
             {copied ? "Copied" : "Copy link"}
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={dismissInviteBanner} aria-label="Dismiss invite link">
+            <X className="size-3.5" aria-hidden="true" />
+            Done
           </Button>
         </div>
         {copyError && <p className="form-error" role="alert">{copyError}</p>}
@@ -379,11 +390,11 @@ export function TeamPage({ onSignedOut }) {
                 <td className="team-actions-cell">
                   <div className="team-actions">
                     {isDisabled
-                      ? <Button variant="outline" size="sm" disabled={anyRowBusy} aria-busy={togglingStatus || undefined} onClick={() => updateMember(member.id, { disabled: false }, "enable")}>
+                      ? <Button variant="outline" size="sm" aria-label={`Re-enable ${member.github_login || member.id}`} disabled={anyRowBusy} aria-busy={togglingStatus || undefined} onClick={() => updateMember(member.id, { disabled: false }, "enable")}>
                         {togglingStatus && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
                         {togglingStatus ? "Re-enabling" : "Re-enable"}
                       </Button>
-                      : <Button variant="outline" size="sm" className="text-danger" disabled={anyRowBusy || isSoleAdmin} aria-busy={togglingStatus || undefined} title={isSoleAdmin ? "At least one active admin is required" : undefined} onClick={() => updateMember(member.id, { disabled: true }, "disable")}>
+                      : <Button variant="outline" size="sm" className="text-danger" aria-label={`Disable ${member.github_login || member.id}`} disabled={anyRowBusy || isSoleAdmin} aria-busy={togglingStatus || undefined} title={isSoleAdmin ? "At least one active admin is required" : undefined} onClick={() => updateMember(member.id, { disabled: true }, "disable")}>
                         {togglingStatus && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
                         {togglingStatus ? "Disabling" : "Disable"}
                       </Button>}
@@ -417,13 +428,13 @@ export function TeamPage({ onSignedOut }) {
                 <td className="ticket-meta">{dayLabel(inv.expires_at)}</td>
                 <td className="team-actions-cell">
                   <div className="team-actions">
-                    <Button variant="ghost" size="sm" disabled={anyRowBusy} aria-busy={regenerating || undefined} onClick={() => regenerateInvite(inv.id)}>
+                    <Button variant="ghost" size="sm" aria-label={`Regenerate invite link for ${target}`} disabled={anyRowBusy} aria-busy={regenerating || undefined} onClick={() => regenerateInvite(inv.id)}>
                       {regenerating
                         ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
                         : <RefreshCw className="size-3.5" aria-hidden="true" />}
                       {regenerating ? "Regenerating" : "Regenerate link"}
                     </Button>
-                    <Button variant="ghost" size="sm" className="text-danger" disabled={anyRowBusy} aria-busy={revoking || undefined} onClick={() => revokeInvite(inv.id)}>
+                    <Button variant="ghost" size="sm" className="text-danger" aria-label={`Revoke invite for ${target}`} disabled={anyRowBusy} aria-busy={revoking || undefined} onClick={() => revokeInvite(inv.id)}>
                       {revoking
                         ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
                         : <Trash2 className="size-3.5" aria-hidden="true" />}

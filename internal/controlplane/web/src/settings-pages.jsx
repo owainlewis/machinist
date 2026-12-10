@@ -490,8 +490,8 @@ export function TokensPage({ onSignedOut }) {
       <div className="token-form-fields">
         <div>
           <label className="field-label" htmlFor="token-name">Name</label>
-          <input id="token-name" className="field-control" value={name} onChange={event => setName(event.target.value)} placeholder="e.g. owain, grokbot, or mac-mini" autoComplete="off" autoFocus disabled={busy} />
-          {nameCheck.error && <p className="form-error">{nameCheck.error}</p>}
+          <input id="token-name" className="field-control" value={name} onChange={event => setName(event.target.value)} placeholder="e.g. owain, grokbot, or mac-mini" autoComplete="off" autoFocus disabled={busy} aria-invalid={Boolean(nameCheck.error) || undefined} aria-describedby={nameCheck.error ? "token-name-error" : undefined} />
+          {nameCheck.error && <p id="token-name-error" className="form-error" role="alert">{nameCheck.error}</p>}
         </div>
         <div>
           <label className="field-label" htmlFor="token-role">Role</label>
@@ -677,6 +677,15 @@ function PipelineCard({ pipeline, isDefault, agentsByName }) {
 }
 
 function StepInspector({ step, index, agentsByName, onClose }) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    const onKeyDown = event => {
+      if (event.key === "Escape") onCloseRef.current?.();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   const kind = stepKind(step);
   const timeout = durationShort(step.timeout_millis || step.gate?.timeout_millis);
   const idleTimeout = durationShort(step.idle_timeout_millis);

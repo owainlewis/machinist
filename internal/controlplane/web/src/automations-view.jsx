@@ -205,6 +205,50 @@ function useEditorOptions(onSignedOut) {
   return { options, loading: !options && !loadError, loadError, retrying, retry };
 }
 
+const focusableSelector = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function useModalFocusTrap(dialogRef, { initialFocusRef, pending, onClose }) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    initialFocusRef.current?.focus();
+    return () => {
+      if (previouslyFocused && previouslyFocused.isConnected) previouslyFocused.focus();
+    };
+  }, [initialFocusRef]);
+
+  useEffect(() => {
+    const onKeyDown = event => {
+      if (event.key === "Escape" && !pending) {
+        onCloseRef.current?.();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusable = Array.from(dialog.querySelectorAll(focusableSelector));
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!dialog.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [dialogRef, pending]);
+}
+
 function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved, onSignedOut }) {
   const editing = Boolean(automation);
   const savedPipeline = automation?.pipeline || automation?.preset || automation?.agent || "";
@@ -222,17 +266,17 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const mounted = useRef(true);
+  const dialogRef = useRef(null);
   const nameRef = useRef(null);
   const promptRef = useRef(null);
-  const onCloseRef = useRef(onClose);
   const varsInitialized = useRef(false);
-  onCloseRef.current = onClose;
 
   useEffect(() => {
     mounted.current = true;
-    (editing ? promptRef : nameRef).current?.focus();
     return () => { mounted.current = false; };
-  }, [editing]);
+  }, []);
+
+  useModalFocusTrap(dialogRef, { initialFocusRef: editing ? promptRef : nameRef, pending, onClose });
 
   useEffect(() => {
     if (!options) return;
@@ -245,14 +289,6 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
       setVars(initialInputValues(pipelineObj, editing && nextPipeline === savedPipeline ? automation?.vars : null));
     }
   }, [options, pipeline, editing, automation, savedPipeline]);
-
-  useEffect(() => {
-    const onKeyDown = event => {
-      if (event.key === "Escape" && !pending) onCloseRef.current?.();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pending]);
 
   function changeHarness(next) {
     setHarness(next);
@@ -298,7 +334,7 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
   }
 
   return <div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget && !pending) onClose(); }}>
-    <div className="modal" role="dialog" aria-modal="true" aria-labelledby="automation-editor-title">
+    <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby="automation-editor-title">
       <header className="modal-head">
         <div>
           <h2 id="automation-editor-title">{editing ? `Edit ${automation.name}` : "New automation"}</h2>
@@ -468,16 +504,16 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const mounted = useRef(true);
+  const dialogRef = useRef(null);
   const textareaRef = useRef(null);
-  const onCloseRef = useRef(onClose);
   const varsInitialized = useRef(false);
-  onCloseRef.current = onClose;
 
   useEffect(() => {
     mounted.current = true;
-    textareaRef.current?.focus();
     return () => { mounted.current = false; };
   }, []);
+
+  useModalFocusTrap(dialogRef, { initialFocusRef: textareaRef, pending, onClose });
 
   useEffect(() => {
     if (!options || varsInitialized.current) return;
@@ -485,14 +521,6 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
     const pipelineObj = options.pipelines.find(item => item.name === pipeline);
     setVars(initialInputValues(pipelineObj, automation.vars));
   }, [options, pipeline, automation]);
-
-  useEffect(() => {
-    const onKeyDown = event => {
-      if (event.key === "Escape" && !pending) onCloseRef.current?.();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pending]);
 
   function changeHarness(next) {
     setHarness(next);
@@ -551,7 +579,7 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
   }
 
   return <div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget && !pending) onClose(); }}>
-    <div className="modal" role="dialog" aria-modal="true" aria-labelledby="automation-run-title">
+    <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby="automation-run-title">
       <header className="modal-head">
         <div>
           <h2 id="automation-run-title">Run {automation.name}</h2>

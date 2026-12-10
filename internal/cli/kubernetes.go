@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/dockerrunner"
 	"github.com/owainlewis/machinist/internal/kuberunner"
@@ -15,7 +17,7 @@ func newKubernetesCommand(options *commandOptions) *cobra.Command {
 			return err
 		}
 		if cfg.Kubernetes == nil {
-			return cmd.Help()
+			return errors.New("runner.yaml has no kubernetes: section configured; see docs/runners.md#kubernetes-runner")
 		}
 		return (kuberunner.Connector{Config: *cfg.Kubernetes}).Install(cmd.Context())
 	}})
