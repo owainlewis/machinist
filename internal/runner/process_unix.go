@@ -160,6 +160,49 @@ func ownedProcesses(owner string) ([]int, error) {
 	return result, nil
 }
 
+// StopRunProcesses stops the step processes that a run directory records as
+// owned by a runner that stopped without cleanup. It kills only processes that
+// carry one of the recorded owner tokens, then waits briefly and reports an
+// error if any of them is still running. It returns the number it signalled.
+func StopRunProcesses(runDirectory string) (int, error) {
+	owners, err := ReadProcessOwners(runDirectory)
+	if err != nil {
+		return 0, err
+	}
+	killed := 0
+	for _, owner := range owners {
+		pids, err := ownedProcesses(owner)
+		if err != nil {
+			return killed, err
+		}
+		for _, pid := range pids {
+			if e := syscall.Kill(pid, syscall.SIGKILL); e == nil {
+				killed++
+			} else if !errors.Is(e, syscall.ESRCH) {
+				return killed, fmt.Errorf("stop owned process %d: %w", pid, e)
+			}
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		remaining := 0
+		for _, owner := range owners {
+			pids, err := ownedProcesses(owner)
+			if err != nil {
+				return killed, err
+			}
+			remaining += len(pids)
+		}
+		if remaining == 0 {
+			return killed, nil
+		}
+		if time.Now().After(deadline) {
+			return killed, fmt.Errorf("%d owned processes are still running", remaining)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // signalProcessGroup sends sig to the command's process group, so a shell
 // step's children get it too.
 func signalProcessGroup(process *os.Process, sig syscall.Signal) error {
