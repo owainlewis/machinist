@@ -122,6 +122,28 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
+const maxStderrBytes = 64 << 10
+
+// cappedBuffer stores up to limit bytes and silently discards overflow so
+// noisy command stderr cannot exhaust memory or abort subprocess writes.
+type cappedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if rem := b.limit - b.buf.Len(); rem > 0 {
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *cappedBuffer) Bytes() []byte { return b.buf.Bytes() }
+
 func (c *Client) run(ctx context.Context, repository, operation string, input []byte, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -146,7 +168,7 @@ func (c *Client) run(ctx context.Context, repository, operation string, input []
 		command.Stdin = bytes.NewReader(input)
 	}
 	var stdout limitedBuffer
-	var stderr bytes.Buffer
+	stderr := cappedBuffer{limit: maxStderrBytes}
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err = command.Run()
 	if err == nil {

@@ -375,3 +375,18 @@ func TestSubprocessSemaphoreCancelsCleanlyWhenFull(t *testing.T) {
 		t.Fatalf("expected timeout error while semaphore full, got: %v", err)
 	}
 }
+
+func TestCappedStderrBufferBoundsMemoryWithoutWriteError(t *testing.T) {
+	buf := cappedBuffer{limit: 16}
+	n, err := buf.Write([]byte("0123456789"))
+	if err != nil || n != 10 {
+		t.Fatalf("first Write = (%d, %v), want (10, nil)", n, err)
+	}
+	n, err = buf.Write([]byte("ABCDEFGHIJKLMN"))
+	if err != nil || n != 14 {
+		t.Fatalf("overflow Write = (%d, %v), want (14, nil)", n, err)
+	}
+	if got := string(buf.Bytes()); got != "0123456789ABCDEF" {
+		t.Fatalf("Bytes() = %q, want %q", got, "0123456789ABCDEF")
+	}
+}

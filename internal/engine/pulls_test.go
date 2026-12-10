@@ -816,3 +816,23 @@ func TestReloadStewardFallbackDistinguishesNotFoundFromDBError(t *testing.T) {
 		}
 	})
 }
+
+func TestEngineLogfIsSafeForConcurrentWriters(t *testing.T) {
+	var buf bytes.Buffer
+	e := New(Options{Log: &buf})
+	done := make(chan struct{})
+	for i := range 8 {
+		go func(id int) {
+			for j := range 20 {
+				e.logf("worker %d line %d\n", id, j)
+			}
+			done <- struct{}{}
+		}(i)
+	}
+	for range 8 {
+		<-done
+	}
+	if lines := strings.Count(buf.String(), "\n"); lines != 160 {
+		t.Fatalf("logged %d lines, want 160", lines)
+	}
+}
