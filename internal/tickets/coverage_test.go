@@ -457,4 +457,16 @@ func TestParseTimeOrZeroAndLedgerMalformedTimestamps(t *testing.T) {
 	if figs.Elapsed != 0 {
 		t.Fatalf("Elapsed = %v, want 0", figs.Elapsed)
 	}
+
+	// Valid started_at with malformed non-null ended_at is also skipped (not counted as still running).
+	if _, err := store.q().ExecContext(ctx, `UPDATE runs SET started_at=?, ended_at=? WHERE id=?`, "2026-05-01T12:00:00Z", "corrupt-end", claimed.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+	figs, err = store.TicketFigures(ctx, ticket.ID)
+	if err != nil {
+		t.Fatalf("TicketFigures with malformed ended_at: %v", err)
+	}
+	if figs.Elapsed != 0 {
+		t.Fatalf("Elapsed with malformed ended_at = %v, want 0", figs.Elapsed)
+	}
 }
