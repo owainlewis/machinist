@@ -1808,4 +1808,12 @@ func TestIngestRunEventsBatchDuplicateAndConflict(t *testing.T) {
 	if err != nil || len(page.Events) != 2 || page.Cursor != 2 {
 		t.Fatalf("RunEvents after rejected batch = (%+v, %v), want 2 events", page, err)
 	}
+
+	// Corrupt stored JSON must return an error instead of collapsing to "null" and matching.
+	if _, err := store.q().ExecContext(ctx, `UPDATE run_activity_events SET body='{' WHERE run=? AND sequence=1`, claim.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.IngestRunEvents(ctx, claim.Run.ID, []json.RawMessage{ev1}); err == nil || !strings.Contains(err.Error(), "invalid JSON") {
+		t.Fatalf("expected invalid JSON error for corrupt stored event, got: %v", err)
+	}
 }

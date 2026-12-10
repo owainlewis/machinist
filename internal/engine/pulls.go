@@ -267,8 +267,13 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 				return nil
 			}
 			current, loadErr := e.Store.Ticket(ctx, ticket.ID)
-			if loadErr != nil ||
-				current.State != tickets.StatePRReady ||
+			if loadErr != nil {
+				if errors.Is(loadErr, tickets.ErrNotFound) {
+					return nil
+				}
+				return loadErr
+			}
+			if current.State != tickets.StatePRReady ||
 				current.Shipping == "" ||
 				!sameTime(current.PRStateAt, ticket.PRStateAt) ||
 				current.StewardRetries < maxRetries {

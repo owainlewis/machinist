@@ -463,7 +463,9 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	}
 	if os.Getuid() == 0 {
 		_, uid, gid := c.containerUser()
-		_ = os.Chown(filepath.Join(dirs.Exchange, "request.json"), uid, gid)
+		if err := os.Chown(filepath.Join(dirs.Exchange, "request.json"), uid, gid); err != nil {
+			return failure(fmt.Errorf("chown run request: %w", err))
+		}
 	}
 
 	allowance := c.setupAllowance
