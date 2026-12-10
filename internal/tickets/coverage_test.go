@@ -423,3 +423,38 @@ func TestStoreCursorLastReportMarkPostedStillShippingAndSanitizeDSN(t *testing.T
 		t.Fatal("unrelated error should pass through unchanged")
 	}
 }
+
+func TestParseTimeOrZeroAndLedgerMalformedTimestamps(t *testing.T) {
+	valid := "2026-05-01T12:00:00Z"
+	if got := parseTimeOrZero(valid); got.IsZero() || got.Year() != 2026 {
+		t.Fatalf("parseTimeOrZero(valid) = %v", got)
+	}
+	if got := parseTimeOrZero("not-a-timestamp"); !got.IsZero() {
+		t.Fatalf("parseTimeOrZero(invalid) = %v, want zero time", got)
+	}
+	if got := parseTimeOrZero(""); !got.IsZero() {
+		t.Fatalf("parseTimeOrZero(empty) = %v, want zero time", got)
+	}
+
+	// Ledger elapsed calculation skips malformed started_at/ended_at instead of panicking.
+	ctx := t.Context()
+	store := openStore(t)
+	ticket := createTicket(t, store, "ledger:malformed")
+	if _, err := store.QueueRun(ctx, ticket.ID, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := store.ClaimRun(ctx, "runner-1", []string{"claude"}, time.Now().Add(time.Hour), nil)
+	if err != nil || claimed == nil {
+		t.Fatalf("ClaimRun: %v", err)
+	}
+	if _, err := store.q().ExecContext(ctx, `UPDATE runs SET started_at=?, ended_at=? WHERE id=?`, "corrupt-start", "corrupt-end", claimed.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+	figs, err := store.TicketFigures(ctx, ticket.ID)
+	if err != nil {
+		t.Fatalf("TicketFigures with malformed run timestamps: %v", err)
+	}
+	if figs.Elapsed != 0 {
+		t.Fatalf("Elapsed = %v, want 0", figs.Elapsed)
+	}
+}

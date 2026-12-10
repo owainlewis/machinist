@@ -89,11 +89,17 @@ func (s *Store) elapsed(ctx context.Context, where string, arguments ...any) (ma
 		if err := rows.Scan(&ticketID, &started, &ended); err != nil {
 			return nil, err
 		}
+		start := parseTime(started)
+		if start == nil {
+			continue
+		}
 		end := now
 		if ended.Valid {
-			end = *parseTime(ended)
+			if parsed := parseTime(ended); parsed != nil {
+				end = *parsed
+			}
 		}
-		if ran := end.Sub(*parseTime(started)); ran > 0 {
+		if ran := end.Sub(*start); ran > 0 {
 			elapsed[ticketID] += ran
 		}
 	}

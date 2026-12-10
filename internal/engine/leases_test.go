@@ -97,3 +97,37 @@ func TestLeasesSurviveControlPlaneRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestExpireLeasesPrunesRunConfigsWithoutExpiredLeases(t *testing.T) {
+	e := newEngine(t)
+	newTicket(t, e, "api")
+	req := assignRun(t, e)
+
+	e.mu.RLock()
+	_, pinnedBefore := e.runConfigs[req.RunID]
+	e.mu.RUnlock()
+	if !pinnedBefore {
+		t.Fatalf("expected run %s to be pinned in e.runConfigs after Assign", req.RunID)
+	}
+
+	// Simulate another replica completing the run directly in the store while its
+	// lease is still valid (so ExpireLeases returns 0 expired leases).
+	if _, _, err := e.Store.CompleteRun(t.Context(), tickets.RunCompletion{
+		RunID:  req.RunID,
+		Status: tickets.RunSucceeded,
+	}, func(tickets.Ticket, string) tickets.Transition {
+		return tickets.Transition{State: tickets.StateDone}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.expireLeases(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.RLock()
+	_, pinnedAfter := e.runConfigs[req.RunID]
+	e.mu.RUnlock()
+	if pinnedAfter {
+		t.Fatalf("expected run %s to be pruned from e.runConfigs even with 0 expired leases", req.RunID)
+	}
+}

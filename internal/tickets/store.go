@@ -728,6 +728,13 @@ func parseTime(value sql.NullString) *time.Time {
 	return &parsed
 }
 
+func parseTimeOrZero(value string) time.Time {
+	if parsed := parseTime(sql.NullString{String: value, Valid: true}); parsed != nil {
+		return *parsed
+	}
+	return time.Time{}
+}
+
 func nullableInt(value int) any {
 	if value == 0 {
 		return nil
@@ -807,8 +814,8 @@ func scanTicketWithPrefix(row scanner, prefix ...any) (Ticket, error) {
 	}
 	ticket.MergedAt = parseTime(merged)
 	ticket.PRStateAt = parseTime(prStateAt)
-	ticket.CreatedAt = *parseTime(sql.NullString{String: created, Valid: true})
-	ticket.UpdatedAt = *parseTime(sql.NullString{String: updated, Valid: true})
+	ticket.CreatedAt = parseTimeOrZero(created)
+	ticket.UpdatedAt = parseTimeOrZero(updated)
 	gate.WaitingSince = parseTime(gateWaitingSince)
 	gate.TimeoutAt = parseTime(gateTimeoutAt)
 	gate.DecidedAt = parseTime(gateDecidedAt)
@@ -1033,7 +1040,7 @@ func loadEntries(ctx context.Context, q querier, ticketID string) ([]Entry, erro
 		if err := rows.Scan(&entry.ID, &entry.TicketID, &entry.Kind, &entry.Author, &entry.Body, &created, &consumed, &posted); err != nil {
 			return nil, err
 		}
-		entry.CreatedAt = *parseTime(sql.NullString{String: created, Valid: true})
+		entry.CreatedAt = parseTimeOrZero(created)
 		entry.ConsumedByRun = consumed.String
 		entry.PostedAt = parseTime(posted)
 		entries = append(entries, entry)
@@ -2877,7 +2884,7 @@ func (s *Store) ListTokens(ctx context.Context) ([]TokenInfo, error) {
 		if err := rows.Scan(&info.Name, &info.Role, &info.Scope, &info.Prefix, &created, &used, &revoked); err != nil {
 			return nil, err
 		}
-		info.CreatedAt = *parseTime(sql.NullString{String: created, Valid: true})
+		info.CreatedAt = parseTimeOrZero(created)
 		info.LastUsedAt, info.RevokedAt = parseTime(used), parseTime(revoked)
 		tokens = append(tokens, info)
 	}
