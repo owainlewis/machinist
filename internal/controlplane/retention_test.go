@@ -287,3 +287,29 @@ func TestReloadUpdatesRetentionSettingsLive(t *testing.T) {
 		t.Fatalf("reloaded retention = (%d, %d), want (14, 3)", st.config.Server.EffectiveRetentionDays(), st.config.Server.EffectiveCheckpointRetentionDays())
 	}
 }
+
+func TestPruneAuthOnceLogsDBErrorAndSkipsCancelledContext(t *testing.T) {
+	fakegh.Install(t, testConfig().GitHub.Handle)
+	store := openTestStore(t)
+
+	var logs syncBuffer
+	srv, err := New(testConfig(), store, testFactory(), "v1", &logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Close()
+
+	// Cancelled context must not log spurious errors during shutdown.
+	cancelledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	srv.pruneAuthOnce(cancelledCtx)
+	if got := logs.String(); got != "" {
+		t.Fatalf("cancelled pruneAuthOnce logged %q, want empty", got)
+	}
+
+	// Active context with failing DB must log the auth prune failure.
+	srv.pruneAuthOnce(t.Context())
+	if got := logs.String(); !strings.Contains(got, "machinist: auth prune failed:") {
+		t.Fatalf("pruneAuthOnce log = %q, want auth prune failed", got)
+	}
+}

@@ -127,6 +127,20 @@ func (c Connector) containerUser() (string, int, int) {
 	return defaultContainerUser()
 }
 
+func writeRequestFile(exchangeDir string, body []byte, asRoot bool, containerUser func() (string, int, int), chownFn func(string, int, int) error) error {
+	path := filepath.Join(exchangeDir, "request.json")
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		return fmt.Errorf("write run request: %w", err)
+	}
+	if asRoot {
+		_, uid, gid := containerUser()
+		if err := chownFn(path, uid, gid); err != nil {
+			return fmt.Errorf("chown run request: %w", err)
+		}
+	}
+	return nil
+}
+
 func defaultContainerUser() (string, int, int) {
 	uid, gid := os.Getuid(), os.Getgid()
 	if uid <= 0 {
@@ -458,14 +472,8 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	if err != nil {
 		return failure(fmt.Errorf("encode run request: %w", err))
 	}
-	if err := os.WriteFile(filepath.Join(dirs.Exchange, "request.json"), requestBody, 0o600); err != nil {
-		return failure(fmt.Errorf("write run request: %w", err))
-	}
-	if os.Getuid() == 0 {
-		_, uid, gid := c.containerUser()
-		if err := os.Chown(filepath.Join(dirs.Exchange, "request.json"), uid, gid); err != nil {
-			return failure(fmt.Errorf("chown run request: %w", err))
-		}
+	if err := writeRequestFile(dirs.Exchange, requestBody, os.Getuid() == 0, c.containerUser, os.Chown); err != nil {
+		return failure(err)
 	}
 
 	allowance := c.setupAllowance

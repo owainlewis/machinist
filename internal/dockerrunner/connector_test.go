@@ -1305,3 +1305,16 @@ func TestSweepOrphansRemovesOnlyScopedManagedContainers(t *testing.T) {
 		}
 	})
 }
+
+func TestWriteRequestFilePropagatesChownErrorWhenRoot(t *testing.T) {
+	dir := t.TempDir()
+	wantErr := errors.New("operation not permitted")
+	err := writeRequestFile(dir, []byte(`{"run_id":"r_1"}`), true, func() (string, int, int) {
+		return "1000:1000", 1000, 1000
+	}, func(string, int, int) error {
+		return wantErr
+	})
+	if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "chown run request") {
+		t.Fatalf("writeRequestFile err = %v, want wrapped chown error", err)
+	}
+}
