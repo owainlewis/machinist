@@ -12,6 +12,7 @@ import os
 import pathlib
 import platform
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -290,6 +291,28 @@ class InstallScriptTest(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual((self.install_dir / "machinist").read_bytes(), b"#!/bin/sh\necho root-nightly\n")
+
+    def test_installer_fails_before_download_when_checksum_tool_missing(self):
+        fake_bin = pathlib.Path(self.tmp.name) / "no-sha-bin"
+        fake_bin.mkdir()
+        for tool in ("sh", "curl", "tar"):
+            target = shutil.which(tool)
+            self.assertIsNotNone(target, f"expected {tool} on PATH")
+            (fake_bin / tool).symlink_to(target)
+
+        res = self.run_installer({
+            "PATH": str(fake_bin),
+            "MACHINIST_VERSION": "v0.5.0",
+        })
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("need sha256sum or shasum", res.stderr)
+        self.assertNotIn("Downloading Machinist", res.stdout)
+
+    def test_installer_suggests_version_override_when_release_api_fails(self):
+        # /api/releases/latest is not registered, so the local server returns 404.
+        res = self.run_installer()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("MACHINIST_VERSION=vX.Y.Z", res.stderr)
 
 
 if __name__ == "__main__":
