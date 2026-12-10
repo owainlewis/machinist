@@ -293,7 +293,15 @@ const (
 	defaultGitHubIssuesJobsPerHour = 10
 )
 
-var githubRepoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
+var githubRepoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_.-]{1,100}$`)
+
+func validGitHubRepo(repo string) bool {
+	if !githubRepoPattern.MatchString(repo) || strings.Contains(repo, "..") {
+		return false
+	}
+	_, name, ok := strings.Cut(repo, "/")
+	return ok && name != "." && name != ".."
+}
 
 // GitHubIssues starts jobs from open GitHub issues carrying a trigger label,
 // by polling the GitHub REST API on an interval. It is off until allowed_users
@@ -725,7 +733,7 @@ func applyGitHubIssuesDefaults(ghIssues GitHubIssues, github GitHub, getenv func
 		repos := make([]string, 0, len(ghIssues.Repositories))
 		for _, repo := range ghIssues.Repositories {
 			repo = strings.TrimSpace(repo)
-			if repo == "" || !githubRepoPattern.MatchString(repo) || strings.Contains(repo, "..") {
+			if !validGitHubRepo(repo) {
 				return GitHubIssues{}, fmt.Errorf("github_issues.repositories: invalid repository %q", repo)
 			}
 			canonical := ""
@@ -856,7 +864,7 @@ func applyGitHubDefaults(github GitHub, base string) (GitHub, error) {
 		repos := make([]string, 0, len(github.Repositories))
 		for _, repo := range github.Repositories {
 			repo = strings.TrimSpace(repo)
-			if repo == "" || !githubRepoPattern.MatchString(repo) || strings.Contains(repo, "..") {
+			if !validGitHubRepo(repo) {
 				return GitHub{}, fmt.Errorf("github.repositories: invalid repository %q (expected owner/name)", repo)
 			}
 			repos = append(repos, repo)

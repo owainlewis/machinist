@@ -150,6 +150,7 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 		{"notify:\n  email: ops@example.com\n", "unknown key email"},
 		{"github:\n  repositories: [https://github.com/owner/repo]\n", "github.repositories"},
 		{"github:\n  repositories: [owner/..]\n", "github.repositories"},
+		{"github:\n  repositories: [owner/.]\n", "github.repositories"},
 		{"github:\n  steward_retries: -1\n", "github.steward_retries"},
 		{"github:\n  steward_retries: 6\n", "github.steward_retries"},
 		{"linear:\n  poll_interval: 60s\n", "set projects or teams"},
@@ -163,6 +164,18 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 		if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Fatalf("%q: error = %v", test.body, err)
 		}
+	}
+}
+
+func TestLoadConfigAllowsDotPrefixedGitHubRepositories(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeTestFile(t, path, "github:\n  handle: bot\n  repositories:\n    - owner/.github\n")
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig rejected owner/.github: %v", err)
+	}
+	if len(loaded.GitHub.Repositories) != 1 || loaded.GitHub.Repositories[0] != "owner/.github" {
+		t.Fatalf("repositories = %v, want [owner/.github]", loaded.GitHub.Repositories)
 	}
 }
 
