@@ -72,15 +72,20 @@ func TestSandboxFailureModesAndStepEnvironment(t *testing.T) {
 		t.Fatalf("invalid json error = %v", err)
 	}
 
-	// Cancelled context maps failure to StateCancelled.
+	// Cancelled context maps failure to StateCancelled. Pass a regular file under
+	// t.TempDir() as root so PrepareWorkspace fails hermetically even as root.
 	t.Setenv("GH_TOKEN", "")
+	notADir := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(notADir, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	cancelledRes := runRequest(ctx, runner.RunRequest{
-		RunID:       "run_cancel",
+		RunID:       fixtureRun,
 		GitHubToken: "invalid-not-needed",
 		Repository:  "owner/repo",
-	}, t.TempDir(), "/nonexistent-root/cannot-create", t.TempDir())
+	}, t.TempDir(), notADir, t.TempDir())
 	if cancelledRes.State != runner.StateCancelled {
 		t.Fatalf("cancelled runRequest state = %q, want cancelled (err=%q)", cancelledRes.State, cancelledRes.Error)
 	}
