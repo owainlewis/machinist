@@ -718,18 +718,32 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 		hasMore = page.HasMore
 	}
 
+	matchedIDs := make([]string, len(matched))
+	for i, ticket := range matched {
+		matchedIDs[i] = ticket.ID
+	}
+	runsByTicket, err := s.store.RunsByTicketIDs(ctx, matchedIDs)
+	if err != nil {
+		return nil, err
+	}
+	var runningIDs []string
+	for _, ticket := range matched {
+		if mcpJobState(ticket, runsByTicket[ticket.ID]) == JobRunning {
+			runningIDs = append(runningIDs, ticket.ID)
+		}
+	}
+	stepsByTicket, err := s.store.CurrentStepsByTicketIDs(ctx, runningIDs)
+	if err != nil {
+		return nil, err
+	}
+
 	jobs := make([]mcpJobSummary, 0, len(matched))
 	for _, ticket := range matched {
-		runs, err := s.store.Runs(ctx, ticket.ID)
-		if err != nil {
-			return nil, err
-		}
+		runs := runsByTicket[ticket.ID]
 		state := mcpJobState(ticket, runs)
 		var currentStep string
 		if state == JobRunning {
-			if currentStep, err = s.store.CurrentStep(ctx, ticket.ID); err != nil {
-				return nil, err
-			}
+			currentStep = stepsByTicket[ticket.ID]
 		}
 		jobs = append(jobs, mcpJobSummary{
 			ID:          ticket.ID,
