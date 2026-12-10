@@ -1,6 +1,7 @@
 package tickets
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -16,17 +17,21 @@ import (
 // maxAction bounds the action a running job shows. maxPartial bounds the
 // unfinished line kept between output events.
 const (
-	maxAction  = 200
-	maxPartial = 4 << 10
+	maxAction           = 200
+	maxPartial          = 4 << 10
+	partialBase64Prefix = "base64:"
 )
+
+var actionPrefixBytes = []byte(harness.ActionPrefix)
 
 // progress is where a running run has got to: the step it is on, when that
 // step started, and the last action the step's agent named. partial is the
-// step's stdout after its last newline, because an output event ends wherever
-// a pipe read ended, not at the end of a line.
+// step's raw stdout bytes after its last newline, because an output event ends
+// wherever a pipe read ended, not at the end of a line or UTF-8 rune boundary.
 type progress struct {
-	step, stepStartedAt, action, partial string
-	changed                              bool
+	step, stepStartedAt, action string
+	partial                     []byte
+	changed                     bool
 }
 
 // note moves progress on by one stored event. Only a step's start and its
@@ -34,32 +39,93 @@ type progress struct {
 func (p *progress) note(event protocol.RunEvent) {
 	switch {
 	case event.Type == "step.started":
-		p.step, _ = strings.CutPrefix(event.Message, "name=")
-		p.stepStartedAt, p.action, p.partial, p.changed = event.Time, "", "", true
+		step, _ := strings.CutPrefix(event.Message, "name=")
+		p.step = sanitizePostgresText(step)
+		p.stepStartedAt = sanitizePostgresText(event.Time)
+		p.action, p.partial, p.changed = "", nil, true
 	case event.Type == "process.output" && event.Encoding == "base64" && (event.Stream == "" || event.Stream == "stdout"):
 		data, err := base64.StdEncoding.DecodeString(event.Data)
 		if err != nil {
 			return
 		}
-		text := p.partial + string(data)
-		end := strings.LastIndexByte(text, '\n')
-		if action := lastAction(text[:end+1]); action != "" {
-			p.action = action
+		buf := data
+		if len(p.partial) > 0 {
+			buf = make([]byte, len(p.partial)+len(data))
+			copy(buf, p.partial)
+			copy(buf[len(p.partial):], data)
 		}
-		p.partial = text[end+1:]
-		if len(p.partial) > maxPartial {
-			p.partial = ""
+		end := bytes.LastIndexByte(buf, '\n')
+		if end >= 0 {
+			if action := lastAction(buf[:end+1]); action != "" {
+				p.action = action
+			}
+		}
+		rem := buf[end+1:]
+		if len(rem) == 0 || len(rem) > maxPartial {
+			p.partial = nil
+		} else {
+			p.partial = append([]byte(nil), rem...)
 		}
 		p.changed = true
 	}
 }
 
-// lastAction is the last line in text that names an action.
-func lastAction(text string) string {
+// isPostgresText reports whether b is valid UTF-8 without NUL bytes, which
+// PostgreSQL TEXT columns reject with SQLSTATE 22021.
+func isPostgresText(b []byte) bool {
+	return utf8.Valid(b) && bytes.IndexByte(b, 0) < 0
+}
+
+// sanitizePostgresText returns a PostgreSQL TEXT-safe string by replacing
+// invalid UTF-8 sequences and stripping NUL bytes. Already-safe strings are
+// returned unchanged without allocation.
+func sanitizePostgresText(s string) string {
+	if utf8.ValidString(s) && strings.IndexByte(s, 0) < 0 {
+		return s
+	}
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, string(utf8.RuneError))
+	}
+	if strings.IndexByte(s, 0) >= 0 {
+		s = strings.ReplaceAll(s, "\x00", "")
+	}
+	return s
+}
+
+// encodePartial encodes raw partial stdout bytes into ASCII for safe storage in
+// the run_progress.partial TEXT column on both SQLite and PostgreSQL.
+func encodePartial(partial []byte) string {
+	if len(partial) == 0 {
+		return ""
+	}
+	return partialBase64Prefix + base64.StdEncoding.EncodeToString(partial)
+}
+
+// decodePartial decodes a stored run_progress.partial value, falling back to
+// the literal bytes for rows persisted by earlier versions before base64 framing.
+func decodePartial(stored string) []byte {
+	if stored == "" {
+		return nil
+	}
+	if encoded, ok := strings.CutPrefix(stored, partialBase64Prefix); ok {
+		if decoded, err := base64.StdEncoding.DecodeString(encoded); err == nil {
+			return decoded
+		}
+	}
+	return []byte(stored)
+}
+
+// lastAction is the last line in data that names an action with valid, NUL-free UTF-8.
+func lastAction(data []byte) string {
 	found := ""
-	for _, line := range strings.Split(text, "\n") {
-		if text, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), harness.ActionPrefix); ok && utf8.ValidString(text) {
-			found = strings.TrimSpace(text)
+	for _, line := range bytes.Split(data, []byte{'\n'}) {
+		line = bytes.TrimRight(line, "\r")
+		rest, ok := bytes.CutPrefix(line, actionPrefixBytes)
+		if !ok || !isPostgresText(rest) {
+			continue
+		}
+		if trimmed := strings.TrimSpace(string(rest)); trimmed != "" {
+			found = trimmed
 		}
 	}
 	if runes := []rune(found); len(runes) > maxAction {
@@ -71,12 +137,17 @@ func lastAction(text string) string {
 func loadProgress(ctx context.Context, tx querier, runID string) (progress, error) {
 	var p progress
 	var started sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT step,step_started_at,action,partial FROM run_progress WHERE run=?`, runID).Scan(&p.step, &started, &p.action, &p.partial)
+	var partial string
+	err := tx.QueryRowContext(ctx, `SELECT step,step_started_at,action,partial FROM run_progress WHERE run=?`, runID).Scan(&p.step, &started, &p.action, &partial)
 	if err == sql.ErrNoRows {
 		return progress{}, nil
 	}
+	if err != nil {
+		return progress{}, err
+	}
 	p.stepStartedAt = started.String
-	return p, err
+	p.partial = decodePartial(partial)
+	return p, nil
 }
 
 func saveProgress(ctx context.Context, tx querier, runID string, p progress) error {
@@ -85,7 +156,7 @@ func saveProgress(ctx context.Context, tx querier, runID string, p progress) err
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO run_progress(run,step,step_started_at,action,partial) VALUES(?,?,?,?,?)
   ON CONFLICT(run) DO UPDATE SET step=excluded.step,step_started_at=excluded.step_started_at,action=excluded.action,partial=excluded.partial`,
-		runID, p.step, nullable(p.stepStartedAt), p.action, p.partial)
+		runID, sanitizePostgresText(p.step), nullable(sanitizePostgresText(p.stepStartedAt)), sanitizePostgresText(p.action), encodePartial(p.partial))
 	return err
 }
 
@@ -115,7 +186,7 @@ func (s *Store) CurrentStep(ctx context.Context, ticketID string) (string, error
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
-	return step, err
+	return sanitizePostgresText(step), err
 }
 
 // RunProgress is where a run is (or got to): the current or last step name,
@@ -135,6 +206,8 @@ func (s *Store) RunProgress(ctx context.Context, runID string) (RunProgress, err
 	if err == sql.ErrNoRows {
 		return RunProgress{}, nil
 	}
+	p.Step = sanitizePostgresText(p.Step)
+	p.Action = sanitizePostgresText(p.Action)
 	p.StepStartedAt = parseTime(started)
 	return p, err
 }
