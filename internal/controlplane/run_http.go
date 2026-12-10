@@ -85,15 +85,7 @@ func jobState(ticket tickets.Ticket, runs []tickets.Run) string {
 	}
 }
 
-func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
-	runs, err := s.store.Runs(r.Context(), ticket.ID)
-	if err != nil {
-		return job{}, err
-	}
-	key, err := s.store.RequestKey(r.Context(), ticket.ID)
-	if err != nil {
-		return job{}, err
-	}
+func (s *Server) buildJob(ticket tickets.Ticket, runs []tickets.Run, key, currentStep string) job {
 	if ticket.Source == "run" {
 		key = strings.TrimPrefix(key, "run:")
 	}
@@ -114,6 +106,7 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 		RunsOn:            effectiveRunsOnFrom(s.factoryForTicket(ticket), ticket),
 		Title:             ticket.Title,
 		State:             jobState(ticket, runs),
+		CurrentStep:       currentStep,
 		Gate:              ticket.Gate,
 		ParentID:          ticket.ParentTicketID,
 		PRNumber:          ticket.PRNumber,
@@ -124,11 +117,6 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 		CreatedBy:         ticket.CreatedBy,
 		CreatedAt:         ticket.CreatedAt,
 		UpdatedAt:         ticket.UpdatedAt,
-	}
-	if view.State == JobRunning {
-		if view.CurrentStep, err = s.store.CurrentStep(r.Context(), ticket.ID); err != nil {
-			return job{}, err
-		}
 	}
 	for _, run := range runs {
 		if run.Tokens != nil {
@@ -142,7 +130,25 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 			view.CostUSD = &total
 		}
 	}
-	return view, nil
+	return view
+}
+
+func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
+	runs, err := s.store.Runs(r.Context(), ticket.ID)
+	if err != nil {
+		return job{}, err
+	}
+	key, err := s.store.RequestKey(r.Context(), ticket.ID)
+	if err != nil {
+		return job{}, err
+	}
+	var currentStep string
+	if jobState(ticket, runs) == JobRunning {
+		if currentStep, err = s.store.CurrentStep(r.Context(), ticket.ID); err != nil {
+			return job{}, err
+		}
+	}
+	return s.buildJob(ticket, runs, key, currentStep), nil
 }
 
 func (s *Server) writeJob(w http.ResponseWriter, r *http.Request, status int, ticket tickets.Ticket) {
@@ -184,20 +190,41 @@ func requestOrigin(r *http.Request) string {
 }
 
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request, _ string) {
+	ctx := r.Context()
 	query := r.URL.Query()
-	found, err := s.store.ListTickets(r.Context(), tickets.TicketFilter{Repo: query.Get("repo"), Source: query.Get("source")})
+	found, err := s.store.ListTickets(ctx, tickets.TicketFilter{Repo: query.Get("repo"), Source: query.Get("source")})
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	ids := make([]string, len(found))
+	for i, ticket := range found {
+		ids[i] = ticket.ID
+	}
+	runsByTicket, err := s.store.RunsByTicketIDs(ctx, ids)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	keysByTicket, err := s.store.RequestKeysByTicketIDs(ctx, ids)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	var runningIDs []string
+	for _, ticket := range found {
+		if jobState(ticket, runsByTicket[ticket.ID]) == JobRunning {
+			runningIDs = append(runningIDs, ticket.ID)
+		}
+	}
+	stepsByTicket, err := s.store.CurrentStepsByTicketIDs(ctx, runningIDs)
 	if err != nil {
 		writeTicketError(w, err)
 		return
 	}
 	jobs := make([]job, 0, len(found))
 	for _, ticket := range found {
-		view, err := s.job(r, ticket)
-		if err != nil {
-			writeTicketError(w, err)
-			return
-		}
-		jobs = append(jobs, view)
+		jobs = append(jobs, s.buildJob(ticket, runsByTicket[ticket.ID], keysByTicket[ticket.ID], stepsByTicket[ticket.ID]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
 }
