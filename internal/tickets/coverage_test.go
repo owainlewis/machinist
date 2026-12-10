@@ -107,6 +107,28 @@ func TestEventStepNameAndRunProgressQueries(t *testing.T) {
 	if got, err := store.RunStepAt(ctx, runID, 6); err != nil || got != "verify" {
 		t.Fatalf("RunStepAt(6) = (%q, %v), want verify", got, err)
 	}
+
+	// Legacy rows inserted prior to event_type (event_type='') remain queryable.
+	legacyRun := "run_legacy_events_0001"
+	for _, row := range []struct {
+		seq  int64
+		body string
+	}{
+		{1, `{"sequence":1,"type":"step.started","message":"name=legacy-init"}`},
+		{2, `{"sequence":2,"type":"process.output","encoding":"base64","data":"aGkK"}`},
+		{3, `{"sequence":3,"type":"stage.started","message":"name=legacy-ship kind=shell"}`},
+	} {
+		if _, err := store.q().ExecContext(ctx, `INSERT INTO run_activity_events(run,sequence,body,event_type) VALUES(?,?,?,?)`, legacyRun, row.seq, row.body, ""); err != nil {
+			t.Fatalf("insert legacy row: %v", err)
+		}
+	}
+	legacySteps, err := store.RunStartedSteps(ctx, legacyRun)
+	if err != nil || strings.Join(legacySteps, ",") != "legacy-init,legacy-ship" {
+		t.Fatalf("legacy RunStartedSteps = (%v, %v)", legacySteps, err)
+	}
+	if got, err := store.RunStepAt(ctx, legacyRun, 2); err != nil || got != "legacy-init" {
+		t.Fatalf("legacy RunStepAt(2) = (%q, %v)", got, err)
+	}
 }
 
 func TestTrackerJobsAndMarkReported(t *testing.T) {

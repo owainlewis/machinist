@@ -555,11 +555,17 @@ func TestPostgresMigrationV11AddsBaseBranchColumns(t *testing.T) {
 }
 
 func TestPostgresMigrationV12AddsHotQueryIndexes(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 12 {
-		t.Fatalf("latest postgres migration = v%d, want v12", last.version)
+	var v12 *postgresMigration
+	for i := range postgresMigrations {
+		if postgresMigrations[i].version == 12 {
+			v12 = &postgresMigrations[i]
+			break
+		}
 	}
-	joined := strings.Join(last.statements, "\n")
+	if v12 == nil {
+		t.Fatal("v12 postgres migration not found")
+	}
+	joined := strings.Join(v12.statements, "\n")
 	for _, want := range []string{
 		`idx_ticket_entries_unposted`,
 		`idx_tickets_state_created`,
@@ -571,6 +577,22 @@ func TestPostgresMigrationV12AddsHotQueryIndexes(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v12 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV13AddsEventTypeIndex(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 13 {
+		t.Fatalf("latest postgres migration = v%d, want v13", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`ALTER TABLE run_activity_events ADD COLUMN IF NOT EXISTS event_type TEXT NOT NULL DEFAULT ''`,
+		`idx_run_activity_events_step_started`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v13 migration missing %q:\n%s", want, joined)
 		}
 	}
 }

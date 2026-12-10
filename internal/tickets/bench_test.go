@@ -207,3 +207,88 @@ func BenchmarkIngestRunEventsBatch(b *testing.B) {
 		}
 	}
 }
+
+func seedEventsForBench(b *testing.B) (*Store, string) {
+	b.Helper()
+	ctx := context.Background()
+	store := openBenchStore(b)
+	t, _, err := store.CreateTicket(ctx, NewTicket{
+		Source:    "web",
+		Origin:    OriginWeb,
+		Repo:      "owner/repo",
+		Title:     "event query bench",
+		Body:      "body",
+		Agent:     "default",
+		SourceKey: "bench-step-events",
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := store.QueueRun(ctx, t.ID, "claude"); err != nil {
+		b.Fatal(err)
+	}
+	claim, err := store.ClaimRun(ctx, "bench-runner", []string{"claude"}, time.Now().Add(time.Hour), nil)
+	if err != nil || claim == nil {
+		b.Fatalf("ClaimRun = %v, %v", claim, err)
+	}
+	const totalEvents = 2000
+	stepAt := map[int64]string{1: "checkout", 400: "code", 900: "verify", 1400: "review", 1800: "ship"}
+	batch := make([]json.RawMessage, 0, 100)
+	for seq := int64(1); seq <= totalEvents; seq++ {
+		var raw []byte
+		if name, ok := stepAt[seq]; ok {
+			raw, _ = json.Marshal(map[string]any{
+				"sequence": seq,
+				"type":     "step.started",
+				"time":     "2026-04-15T12:00:00Z",
+				"message":  "name=" + name,
+			})
+		} else {
+			raw, _ = json.Marshal(map[string]any{
+				"sequence": seq,
+				"type":     "process.output",
+				"encoding": "base64",
+				"stream":   "stdout",
+				"data":     "aGVsbG8gd29ybGQgZnJvbSBhZ2VudCBsb2cgbGluZSB3aXRoIHNvbWUgdGV4dCBwYXlsb2FkIGluc2lkZQo=",
+			})
+		}
+		batch = append(batch, raw)
+		if len(batch) == 100 || seq == totalEvents {
+			if _, err := store.IngestRunEvents(ctx, claim.Run.ID, batch); err != nil {
+				b.Fatal(err)
+			}
+			batch = batch[:0]
+		}
+	}
+	return store, claim.Run.ID
+}
+
+func BenchmarkRunStartedSteps(b *testing.B) {
+	ctx := context.Background()
+	store, runID := seedEventsForBench(b)
+	b.ResetTimer()
+	for range b.N {
+		steps, err := store.RunStartedSteps(ctx, runID)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(steps) != 5 {
+			b.Fatalf("len(steps) = %d, want 5", len(steps))
+		}
+	}
+}
+
+func BenchmarkRunStepAt(b *testing.B) {
+	ctx := context.Background()
+	store, runID := seedEventsForBench(b)
+	b.ResetTimer()
+	for range b.N {
+		step, err := store.RunStepAt(ctx, runID, 1500)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if step != "review" {
+			b.Fatalf("step = %q, want review", step)
+		}
+	}
+}
