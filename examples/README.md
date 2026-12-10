@@ -28,6 +28,12 @@
 `balanced`, `fast-startup`, and `strict-fintech`). See [Merge policies](../docs/merge-policies.md).
 
 `pipelines/` holds copy-paste pipeline recipes (cross-model review, spec with approval gate,
-`on_merge` staged deploy, parameterized `inputs` with `trigger`, and PR-only observe mode).
+`on_merge` staged deploy, parameterized `inputs` with `trigger`, PR-only observe mode, and
+`rsi-observe.yaml` for reviewed PR-only RSI runs).
 They are not installed by `machinist init`; copy the ones you want into `factory/pipelines/` and
 run `machinist reload`. See [Pipeline recipes](../docs/pipelines.md).
+
+`automations/` holds copy-paste scheduled automation recipes (such as `rsi-nightly.md`, which runs
+one bounded RSI tick per weekday via `rsi-observe.yaml` against `RSI.md` and `principles.md`). Copy
+the pipeline into `factory/pipelines/` and the automation into `factory/automations/`, then run
+`machinist reload`. See [Automations](../docs/factory.md#automations).
