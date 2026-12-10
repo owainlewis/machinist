@@ -44,13 +44,13 @@ any merge-gate verdict, and live output for every run. **Run again** adds an ent
 queues a new run on the same branch (and failed runs with a saved checkpoint can resume from a
 specific step). The **New job** form renders fields for any declared pipeline inputs and sends
 `POST /machinist/run`. Jobs start from the web app, [run API](docs/run-api.md),
-[MCP](docs/mcp.md) (`POST /mcp`), automations, linked triggers (`trigger:` / `on_merge:`), or
-[Linear](docs/linear.md).
+[MCP](docs/mcp.md) (`POST /mcp`), automations, linked triggers (`trigger:` / `on_merge:`),
+[GitHub Issues](docs/github-issues.md), or [Linear](docs/linear.md).
 
 ```mermaid
 flowchart LR
     Assign[Web app, Run API, MCP] --> Intake
-    Schedule[Automations & Linear] --> Intake
+    Schedule[Automations, GitHub Issues & Linear] --> Intake
     Intake --> Store[(SQLite or PostgreSQL)]
     Store --> Engine[Job engine & PR Steward]
     Engine --> Queue[Run queue]
@@ -148,8 +148,8 @@ The full state table is in the
 Work comes from the web app (**New job** and **Automations**), the [run API](docs/run-api.md)
 (`POST /machinist/run`), [MCP](docs/mcp.md) (`POST /mcp`, using bearer tokens with `read` or
 `run` scope), automation schedules, linked child triggers (`trigger:` steps and `on_merge:`),
-and [Linear](docs/linear.md). Each job records its source (`web`, `api`, `mcp`, `schedule`,
-`trigger`, or `linear`) and a link to the original issue or parent job when there is one; see
+[GitHub Issues](docs/github-issues.md), and [Linear](docs/linear.md). Each job records its source (`web`, `api`, `mcp`, `schedule`,
+`trigger`, `github`, or `linear`) and a link to the original issue or parent job when there is one; see
 [job sources](docs/designs/issue-sources.md).
 
 A tracker such as Linear implements `sources.Tracker`. `sources.Poller` polls every minute,
@@ -163,7 +163,8 @@ or `waiting` job. Sent updates live in `tracker_reports`, and the read position 
 cursor.
 
 Each request has a unique source key, so sending it twice has no effect. Machinist does not
-read GitHub comments. Every minute `engine.CheckPRs` checks GitHub for the pull request on each
+read GitHub pull request comments (when [GitHub Issues](docs/github-issues.md) intake is enabled,
+it does read follow-up comments from `allowed_users` on labeled issues). Every minute `engine.CheckPRs` checks GitHub for the pull request on each
 `pr_ready` job's branch. A merge or close moves the job to `done` with `pr_state` and
 `pr_state_at` set, fires any `on_merge` triggers on merge (passing `MACHINIST_MERGE_SHA`), and
 the tracker reports it on the next poll.
@@ -233,7 +234,7 @@ internal/config        YAML configuration loading and validation for control pla
 internal/tickets       jobs (tickets), runs, automations, users, sessions, invites, tokens, leases, in SQLite or PostgreSQL
 internal/engine        job state machine, run queue, leases, PR Steward, webhooks and posted messages
 internal/ship          merge-gate evaluation, check watcher, branch updates and merge handoff
-internal/sources       schedules, Linear poller and the single intake path
+internal/sources       schedules, GitHub Issues and Linear pollers, and the single intake path
 internal/ghclient      gh CLI wrapper, with no shell
 internal/githubapp     short-lived, one-repository tokens and bot identity from a GitHub App
 internal/githubauth    process-scoped GitHub credential environment for runners

@@ -88,7 +88,7 @@ github:
 | `auth.bootstrap_admin` | First admin account in `github:<login>` format. Overridden by `MACHINIST_BOOTSTRAP_ADMIN`. Inert after the first admin signs in |
 | `github.handle` | The bot's login. Use a dedicated account. With a GitHub App, runs commit as the app's bot account instead |
 | `github.repositories` | Repositories Machinist works on. You can also add them on Settings → Projects, with no restart. File-backed automations name repositories listed here; UI-managed automations and `linear.projects` / `linear.teams` can also use repositories added on Settings → Projects |
-| `github.auto_merge` | Controls auto-merge for pull requests. On (`true`) by default: the control plane merges low-risk pull requests once checks pass, `review` accepted the change, and `merge-gate` approved them as `low` risk. Medium- and high-risk pull requests stay open for a person. Set `false` for **observe mode**: `merge-gate` comments its verdict without merging. Steps see it as `MACHINIST_AUTO_MERGE` |
+| `github.auto_merge` | Controls auto-merge for pull requests. On (`true`) by default: the control plane merges low-risk pull requests once checks pass and `merge-gate` approved them as `low` risk (plus `review` accepted the change in pipelines that include a review step). Medium- and high-risk pull requests stay open for a person. Set `false` for **observe mode**: `merge-gate` comments its verdict without merging. Steps see it as `MACHINIST_AUTO_MERGE` |
 | `github.steward_retries` | Maximum automatic **PR Steward** retries per job when an open pull request fails CI or hits a merge conflict (`DIRTY` or a conflicting branch update). Defaults to `2`; `0` disables; max `5`. Never runs if a person pushed commits after the review |
 | `github.app.id` | The [GitHub App](github-app.md)'s App ID. Gives each run a short-lived token |
 | `github.app.private_key_file` | The app's private key file. Keep it out of git |
@@ -144,8 +144,9 @@ The `default` pipeline runs a read-only `merge-gate` step after `publish` and be
 triage each pull request's blast radius before handing it to the control plane:
 
 - **`github.auto_merge: true` (default):** Enables auto-merge for low-risk approved pull
-  requests. The control plane merges a pull request only when CI checks pass, `review`
-  accepted the change, and `merge-gate` approved it as `low` risk. Medium- and high-risk
+  requests. The control plane merges a pull request only when CI checks pass and `merge-gate`
+  approved it as `low` risk (plus `review` accepted the change in pipelines that run a review
+  step without `--without-review`). Medium- and high-risk
   changes stay open for human review with the gate's judgment posted as a PR comment.
 - **`github.auto_merge: false` (observe mode):** Runs `merge-gate` in **observe mode**. The
   gate still evaluates every pull request and posts its judgment comment (`approve` or
@@ -170,6 +171,7 @@ See [Runners](runners.md) for each type.
 | `token_file` | A file holding this runner's token |
 | `data_directory` | Workspaces and activity, removed after each run |
 | `slots` | How many runs at once |
+| `labels` | Optional host tags advertised by this runner (for example `[macos, arm64]`) for matching pipeline or job `runs_on` requirements. See [Runners](runners.md#targeting-hosts-with-labels) |
 | `env` | Variables passed from the runner's environment to every step. See [Runners](runners.md#what-steps-can-use) |
 | `login` | Give steps the OS user's home, so a tool can use its login. Local runners only |
 | `docker.*` | Makes this a hardened Docker container runner (with optional `runtime: runsc` for gVisor) |
