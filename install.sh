@@ -109,6 +109,9 @@ if (matches.length) {
 
 need_cmd curl
 need_cmd tar
+if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+  fail "need sha256sum or shasum to verify download checksum"
+fi
 
 os_raw=$(uname -s)
 case "$os_raw" in
@@ -146,10 +149,14 @@ release_base_clean=$(printf '%s' "$RELEASE_BASE" | sed 's:/*$::')
 
 if [ -z "$VERSION" ]; then
   if [ "$CHANNEL" = "nightly" ]; then
-    VERSION=$(fetch "$api_base_clean/releases?per_page=30" | extract_latest_nightly)
+    release_json=$(fetch "$api_base_clean/releases?per_page=30") \
+      || fail "could not fetch release list from ${api_base_clean} (if rate-limited by GitHub, set MACHINIST_VERSION=vX.Y.Z)"
+    VERSION=$(printf '%s' "$release_json" | extract_latest_nightly)
     [ -n "$VERSION" ] || fail "no nightly release found"
   else
-    VERSION=$(fetch "$api_base_clean/releases/latest" | extract_latest_stable)
+    release_json=$(fetch "$api_base_clean/releases/latest") \
+      || fail "could not fetch latest release from ${api_base_clean} (if rate-limited by GitHub, set MACHINIST_VERSION=vX.Y.Z)"
+    VERSION=$(printf '%s' "$release_json" | extract_latest_stable)
     [ -n "$VERSION" ] || fail "could not determine latest stable release"
   fi
 fi

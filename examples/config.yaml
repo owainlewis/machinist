@@ -16,9 +16,9 @@ server:
 github:
   handle: machinist-bot
   repositories: []
-  # Auto-merge low-risk pull requests once checks pass, review accepts, and
-  # merge-gate approves. Set false for observe mode (merge-gate still comments
-  # its verdict without merging).
+  # Auto-merge low-risk pull requests once checks pass, merge-gate approves, and
+  # any configured review step accepts. Set false for observe mode (merge-gate
+  # still comments its verdict without merging).
   auto_merge: true
   # Automatic PR Steward retries when a pull request fails CI or hits a merge
   # conflict (0 disables, max 5).
