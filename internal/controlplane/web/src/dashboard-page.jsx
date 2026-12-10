@@ -645,6 +645,20 @@ export function DashboardPage({ role = "admin", onSignedOut }) {
     setDays(ranges[ranges.length - 1]);
   }, []);
 
+  const tabRefs = useRef({});
+  const onTabKeyDown = useCallback((event, index) => {
+    let nextIndex = -1;
+    if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
+    else if (event.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = tabs.length - 1;
+    if (nextIndex < 0) return;
+    event.preventDefault();
+    const [nextKey] = tabs[nextIndex];
+    setTab(nextKey);
+    tabRefs.current[nextKey]?.focus();
+  }, []);
+
   const loading = !stats && !error;
   const repos = availableRepos(stats, repo);
   const showRefreshing = Boolean(stats && refreshing);
@@ -669,8 +683,8 @@ export function DashboardPage({ role = "admin", onSignedOut }) {
       </div>
     </header>
     {emptyState !== "workspace" && <div className="dashboard-tabs" role="tablist" aria-label="Dashboard sections">
-      {tabs.map(([key, label]) => <button key={key} type="button" role="tab" id={`tab-${key}`} aria-selected={tab === key} aria-controls={`panel-${key}`}
-        className={tab === key ? "dashboard-tab dashboard-tab-active" : "dashboard-tab"} onClick={() => setTab(key)}>{label}</button>)}
+      {tabs.map(([key, label], index) => <button key={key} ref={node => { tabRefs.current[key] = node; }} type="button" role="tab" id={`tab-${key}`} tabIndex={tab === key ? 0 : -1} aria-selected={tab === key} aria-controls={`panel-${key}`}
+        className={tab === key ? "dashboard-tab dashboard-tab-active" : "dashboard-tab"} onClick={() => setTab(key)} onKeyDown={event => onTabKeyDown(event, index)}>{label}</button>)}
     </div>}
     {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
     {loading && <DashboardSkeleton tab={tab} />}

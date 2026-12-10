@@ -25,6 +25,11 @@ func newInviteCommand(options *commandOptions) *cobra.Command {
 		Short: "Create a targeted invite and print its one-time URL",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
+			hasGitHub := strings.TrimSpace(githubLogin) != ""
+			hasEmail := strings.TrimSpace(email) != ""
+			if hasGitHub == hasEmail {
+				return errors.New("specify exactly one of --github or --email")
+			}
 			cfg, err := config.LoadConfig(options.configPath)
 			if err != nil {
 				return err
