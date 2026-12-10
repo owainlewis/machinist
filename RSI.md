@@ -38,7 +38,7 @@ Hard rails:
 - Follow WORKFLOW.md, principles.md, VISION.md, and SECURITY.md on every PR.
 - Never weaken tests, staticcheck, go vet, -race, timeouts, sandboxes, or CI gates.
 - Preserve all public CLI flags, HTTP/MCP endpoints, config schemas, and SQLite/PostgreSQL compatibility. Log breaking improvements for human review instead of shipping them.
-- Circuit breakers: at most 2 fix attempts per PR; stop after [10] merged PRs, when no remaining item clears principles.md Section 3 (Stop Rule), or immediately after 2 consecutive failed or abandoned PRs.
+- Circuit breakers: at most 2 fix attempts per PR; stop after [10] PRs are opened (whether merged or left open for review), when no remaining item clears principles.md Section 3 (Stop Rule), or immediately after 2 consecutive failed or abandoned PRs.
 
 Setup before PR 1:
 1. Confirm `just check` passes on `origin/main`.
