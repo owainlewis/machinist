@@ -68,9 +68,13 @@ func (c *Client) Post(ctx context.Context, path string, input, output any) error
 	return c.PostWithTimeout(ctx, c.timeout, path, input, output)
 }
 
-// PostWithTimeout sends input as JSON using timeout (when positive) as the
-// per-request deadline. A 204 response leaves output unchanged.
+// PostWithTimeout sends input as JSON using timeout (falling back to the
+// client's default timeout when non-positive) as the per-request deadline. A
+// 204 response leaves output unchanged.
 func (c *Client) PostWithTimeout(ctx context.Context, timeout time.Duration, path string, input, output any) error {
+	if timeout <= 0 {
+		timeout = c.timeout
+	}
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -96,6 +100,9 @@ func (c *Client) PostWithTimeout(ctx context.Context, timeout time.Duration, pat
 		return &ResponseError{Status: response.StatusCode, Body: strings.TrimSpace(string(message))}
 	}
 	if output == nil || response.StatusCode == http.StatusNoContent {
+		if response.StatusCode != http.StatusNoContent {
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4<<10))
+		}
 		return nil
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes)).Decode(output); err != nil {

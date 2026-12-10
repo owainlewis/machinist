@@ -171,10 +171,30 @@ func (s *Server) runLeaderSupervisorWithDrain(ctx context.Context, drainCtx cont
 		}
 	}
 
-	for {
-		if ctx.Err() != nil {
-			break
+	stepDown := func() bool {
+		if !leading {
+			return true
 		}
+		workerCancel()
+		if drainCtx != nil {
+			select {
+			case <-workerDone:
+				leading = false
+				return true
+			case <-drainCtx.Done():
+				return false
+			}
+		}
+		select {
+		case <-workerDone:
+			leading = false
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+
+	for ctx.Err() == nil {
 		attemptStart := nowFn().UTC()
 		rpcTimeout := cfg.rpcTimeout
 		if leading {
@@ -184,7 +204,9 @@ func (s *Server) runLeaderSupervisorWithDrain(ctx context.Context, drainCtx cont
 				if s.log != nil {
 					fmt.Fprintf(s.log, "machinist: leader lease %q reached safety margin without renewal, stepping down\n", cfg.leaseName)
 				}
-				stopWorkers(0, nil)
+				if !stepDown() {
+					break
+				}
 				continue
 			}
 			if remaining < rpcTimeout {
@@ -215,7 +237,9 @@ func (s *Server) runLeaderSupervisorWithDrain(ctx context.Context, drainCtx cont
 				if s.log != nil {
 					fmt.Fprintf(s.log, "machinist: lost leader lease %q (%s), stepping down\n", cfg.leaseName, cfg.holderID)
 				}
-				stopWorkers(0, nil)
+				if !stepDown() {
+					break
+				}
 			}
 			nextWait = cfg.acquireInterval
 		default:
@@ -230,11 +254,16 @@ func (s *Server) runLeaderSupervisorWithDrain(ctx context.Context, drainCtx cont
 					if s.log != nil {
 						fmt.Fprintf(s.log, "machinist: leader lease %q nearing expiry after DB errors, stepping down\n", cfg.leaseName)
 					}
-					stopWorkers(0, nil)
+					if !stepDown() {
+						break
+					}
 				} else if remaining := stepDownAt.Sub(now); remaining < nextWait {
 					nextWait = remaining
 				}
 			}
+		}
+		if ctx.Err() != nil || (drainCtx != nil && drainCtx.Err() != nil) {
+			break
 		}
 
 		// Never sleep past the proactive step-down margin while leading.
