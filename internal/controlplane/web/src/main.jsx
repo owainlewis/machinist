@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 
 import { createRoot } from "react-dom/client";
 import { CalendarClock, ChartColumn, LoaderCircle, LogOut, Rows3, Server, Settings2 } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
+import { RouteErrorBoundary } from "@/components/ui/route-error-boundary";
 import { cn } from "@/lib/utils";
 import { redirectFor, routeFromHash, settingsHref } from "@/routes";
 import { createStatusLoader } from "@/status-loader";
@@ -246,15 +247,17 @@ function App() {
       </div>
     </aside>
     <main className="app-main">
-      <Suspense fallback={<PageRouteSkeleton />}>
-        {route.view === "jobs" && <JobsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
-        {route.view === "automations" && <AutomationsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
-        {route.view === "new" && role !== "viewer" && <NewJobPage role={role} onSignedOut={signedOut} />}
-        {route.view === "job" && <JobPage key={route.jobID} jobID={route.jobID} role={role} onSignedOut={signedOut} />}
-        {route.view === "dashboard" && <DashboardPage role={role} onSignedOut={signedOut} />}
-        {route.view === "settings" && <SettingsPage page={route.page} setup={setup} me={session.me} role={role} onSignedOut={signedOut} onSetupChange={setSetup} />}
-        {route.view === "runners" && <RunnersPage runners={status.runners} queue={status.queue} loaded={loaded} error={error} role={role} onChange={() => loader.current.refresh()} onSignedOut={signedOut} />}
-      </Suspense>
+      <RouteErrorBoundary resetKey={`${route.view}:${route.jobID || route.page || ""}`}>
+        <Suspense fallback={<PageRouteSkeleton />}>
+          {route.view === "jobs" && <JobsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
+          {route.view === "automations" && <AutomationsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
+          {route.view === "new" && role !== "viewer" && <NewJobPage role={role} onSignedOut={signedOut} />}
+          {route.view === "job" && <JobPage key={route.jobID} jobID={route.jobID} role={role} onSignedOut={signedOut} />}
+          {route.view === "dashboard" && <DashboardPage role={role} onSignedOut={signedOut} />}
+          {route.view === "settings" && <SettingsPage page={route.page} setup={setup} me={session.me} role={role} onSignedOut={signedOut} onSetupChange={setSetup} />}
+          {route.view === "runners" && <RunnersPage runners={status.runners} queue={status.queue} loaded={loaded} error={error} role={role} onChange={() => loader.current.refresh()} onSignedOut={signedOut} />}
+        </Suspense>
+      </RouteErrorBoundary>
     </main>
   </div>;
 }
