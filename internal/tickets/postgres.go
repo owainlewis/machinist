@@ -372,6 +372,13 @@ var postgresMigrations = []postgresMigration{
 			`CREATE INDEX IF NOT EXISTS idx_tickets_merged_at ON tickets(merged_at) WHERE merged_at IS NOT NULL`,
 		},
 	},
+	{
+		version: 13,
+		statements: []string{
+			`ALTER TABLE run_activity_events ADD COLUMN IF NOT EXISTS event_type TEXT NOT NULL DEFAULT ''`,
+			`CREATE INDEX IF NOT EXISTS idx_run_activity_events_step_started ON run_activity_events(run, sequence) WHERE event_type IN ('step.started', 'stage.started', '')`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

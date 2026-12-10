@@ -168,7 +168,7 @@ func EventStepName(event protocol.RunEvent) (string, bool) {
 // RunStartedSteps returns the names of the steps that have started in a run,
 // in order.
 func (s *Store) RunStartedSteps(ctx context.Context, runID string) ([]string, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT body FROM run_activity_events WHERE run=? AND (body LIKE '%"step.started"%' OR body LIKE '%"stage.started"%') ORDER BY sequence`, runID)
+	rows, err := s.q().QueryContext(ctx, `SELECT body FROM run_activity_events WHERE run=? AND event_type IN ('step.started', 'stage.started', '') AND (event_type <> '' OR body LIKE '%"step.started"%' OR body LIKE '%"stage.started"%') ORDER BY sequence`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +196,7 @@ func (s *Store) RunStepAt(ctx context.Context, runID string, atSeq int64) (strin
 	if atSeq <= 0 {
 		return "", nil
 	}
-	rows, err := s.q().QueryContext(ctx, `SELECT body FROM run_activity_events WHERE run=? AND sequence<=? AND (body LIKE '%"step.started"%' OR body LIKE '%"stage.started"%') ORDER BY sequence DESC`, runID, atSeq)
+	rows, err := s.q().QueryContext(ctx, `SELECT body FROM run_activity_events WHERE run=? AND sequence<=? AND event_type IN ('step.started', 'stage.started', '') AND (event_type <> '' OR body LIKE '%"step.started"%' OR body LIKE '%"stage.started"%') ORDER BY sequence DESC`, runID, atSeq)
 	if err != nil {
 		return "", err
 	}

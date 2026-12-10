@@ -114,7 +114,7 @@ CREATE TABLE IF NOT EXISTS runners (
 CREATE TABLE IF NOT EXISTS source_cursors (source TEXT NOT NULL, repo TEXT NOT NULL, cursor TEXT NOT NULL, PRIMARY KEY(source, repo));
 CREATE TABLE IF NOT EXISTS tracker_reports (ticket_id TEXT NOT NULL, kind TEXT NOT NULL, reported_at TEXT NOT NULL, PRIMARY KEY(ticket_id, kind));
 CREATE TABLE IF NOT EXISTS ignored_source_keys (key TEXT PRIMARY KEY, created_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS run_activity_events (run TEXT NOT NULL, sequence INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(run, sequence));
+CREATE TABLE IF NOT EXISTS run_activity_events (run TEXT NOT NULL, sequence INTEGER NOT NULL, body TEXT NOT NULL, event_type TEXT NOT NULL DEFAULT '', PRIMARY KEY(run, sequence));
 CREATE TABLE IF NOT EXISTS run_progress (run TEXT PRIMARY KEY, step TEXT NOT NULL DEFAULT '', step_started_at TEXT, action TEXT NOT NULL DEFAULT '', partial TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS run_stages (
   run TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT '',
@@ -630,6 +630,10 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = addColumns(db, "run_activity_events", "event_type TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// Backfill monotonic seq for upgraded SQLite databases, reconcile any
 	// pre-existing duplicate working scheduled tickets before creating the
 	// partial unique index, and install seq indexes (including leading seq
@@ -651,6 +655,7 @@ func openSQLite(path string) (*Store, error) {
 		`CREATE INDEX IF NOT EXISTS idx_runs_ended_at ON runs(ended_at) WHERE ended_at IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS idx_tickets_repo_created ON tickets(repo, created_at DESC, id DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_tickets_merged_at ON tickets(merged_at) WHERE merged_at IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_run_activity_events_step_started ON run_activity_events(run, sequence) WHERE event_type IN ('step.started', 'stage.started', '')`,
 		`UPDATE runs SET status='cancelled' WHERE status='queued' AND ticket_id IN (
 			SELECT t.id FROM tickets t
 			WHERE t.source LIKE 'schedule:%' AND t.state='working'
@@ -2537,8 +2542,9 @@ func (s *Store) IngestRunEvents(ctx context.Context, runID string, events []json
 		}
 		startCursor := cursor
 		type pendingEvent struct {
-			sequence int64
-			body     string
+			sequence  int64
+			body      string
+			eventType string
 		}
 		pending := make([]pendingEvent, 0, len(events))
 		for _, raw := range events {
@@ -2576,20 +2582,20 @@ func (s *Store) IngestRunEvents(ctx context.Context, runID string, events []json
 			if event.Sequence != cursor+1 {
 				return fmt.Errorf("event sequence gap after %d", cursor)
 			}
-			pending = append(pending, pendingEvent{sequence: event.Sequence, body: string(raw)})
+			pending = append(pending, pendingEvent{sequence: event.Sequence, body: string(raw), eventType: event.Type})
 			cursor = event.Sequence
 			now.note(event)
 		}
 		if len(pending) > 0 {
 			var sb strings.Builder
-			sb.WriteString(`INSERT INTO run_activity_events(run,sequence,body) VALUES `)
-			args := make([]any, 0, len(pending)*3)
+			sb.WriteString(`INSERT INTO run_activity_events(run,sequence,body,event_type) VALUES `)
+			args := make([]any, 0, len(pending)*4)
 			for i, ev := range pending {
 				if i > 0 {
 					sb.WriteByte(',')
 				}
-				sb.WriteString(`(?,?,?)`)
-				args = append(args, runID, ev.sequence, ev.body)
+				sb.WriteString(`(?,?,?,?)`)
+				args = append(args, runID, ev.sequence, ev.body, ev.eventType)
 			}
 			if _, err = tx.ExecContext(ctx, sb.String(), args...); err != nil {
 				return err
