@@ -21,10 +21,10 @@ func TestSandboxRunsStepsAndWritesResultAtomic(t *testing.T) {
 	home := t.TempDir()
 
 	req := runner.RunRequest{
-		RunID:      fixtureRun,
-		TicketID:   "t_1",
-		Repository: "owner/repo",
-		Branch:     "machinist/t_1",
+		RunID:         fixtureRun,
+		TicketID:      "t_1",
+		Repository:    "owner/repo",
+		Branch:        "machinist/t_1",
 		Steps:         []runner.Step{{Name: "hello", Run: "echo sandbox-ok"}},
 		TimeoutMillis: 10_000,
 		GitName:       "bot",
