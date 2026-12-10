@@ -266,12 +266,11 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 					ticket.ID, number, attempt, maxRetries, stewardLogReason(look.Steward))
 				return nil
 			}
-			current, loadErr := e.Store.Ticket(ctx, ticket.ID)
-			if loadErr != nil ||
-				current.State != tickets.StatePRReady ||
-				current.Shipping == "" ||
-				!sameTime(current.PRStateAt, ticket.PRStateAt) ||
-				current.StewardRetries < maxRetries {
+			current, proceed, err := reloadStewardFallback(ctx, e.Store.Ticket, ticket, maxRetries)
+			if err != nil {
+				return err
+			}
+			if !proceed {
 				return nil
 			}
 			ticket = current
@@ -332,6 +331,23 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		e.deliverTriggersBestEffort(ctx, updated.ID)
 	}
 	return nil
+}
+
+func reloadStewardFallback(ctx context.Context, load func(context.Context, string) (tickets.Ticket, error), ticket tickets.Ticket, maxRetries int) (tickets.Ticket, bool, error) {
+	current, loadErr := load(ctx, ticket.ID)
+	if loadErr != nil {
+		if errors.Is(loadErr, tickets.ErrNotFound) {
+			return tickets.Ticket{}, false, nil
+		}
+		return tickets.Ticket{}, false, loadErr
+	}
+	if current.State != tickets.StatePRReady ||
+		current.Shipping == "" ||
+		!sameTime(current.PRStateAt, ticket.PRStateAt) ||
+		current.StewardRetries < maxRetries {
+		return tickets.Ticket{}, false, nil
+	}
+	return current, true, nil
 }
 
 func sameTime(a, b *time.Time) bool {

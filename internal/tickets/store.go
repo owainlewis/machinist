@@ -2,6 +2,7 @@
 package tickets
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -2553,11 +2554,21 @@ func (s *Store) IngestRunEvents(ctx context.Context, runID string, events []json
 					return err
 				}
 				var left, right any
-				_ = json.Unmarshal([]byte(previous), &left)
-				_ = json.Unmarshal(raw, &right)
-				a, _ := json.Marshal(left)
-				b, _ := json.Marshal(right)
-				if string(a) != string(b) {
+				if err := json.Unmarshal([]byte(previous), &left); err != nil {
+					return fmt.Errorf("stored event sequence %d invalid JSON: %w", event.Sequence, err)
+				}
+				if err := json.Unmarshal(raw, &right); err != nil {
+					return errors.New("invalid run event")
+				}
+				a, err := json.Marshal(left)
+				if err != nil {
+					return fmt.Errorf("normalize stored event %d: %w", event.Sequence, err)
+				}
+				b, err := json.Marshal(right)
+				if err != nil {
+					return errors.New("invalid run event")
+				}
+				if !bytes.Equal(a, b) {
 					return errors.New("event sequence payload conflict")
 				}
 				continue

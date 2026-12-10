@@ -531,7 +531,7 @@ func DecodeStrict(path string, body []byte, target any) error {
 		return fmt.Errorf("parse config %q: %w", path, err)
 	}
 	var extra any
-	if decoder.Decode(&extra) != io.EOF {
+	if !errors.Is(decoder.Decode(&extra), io.EOF) {
 		return fmt.Errorf("parse config %q: only one YAML document is allowed", path)
 	}
 	return nil

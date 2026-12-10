@@ -1448,7 +1448,7 @@ func validateTriggers(presets map[string]Preset, names []string) error {
 	var visit func(name string, path []string) error
 	visit = func(name string, path []string) error {
 		state[name] = visiting
-		nextPath := append(path, name)
+		nextPath := slices.Concat(path, []string{name})
 		for _, edge := range presetTriggerEdges(presets[name]) {
 			switch state[edge.target] {
 			case visiting:
