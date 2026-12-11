@@ -89,15 +89,15 @@ Use these pillars to prioritize high-leverage work in descending impact order:
 
 ## 5. RSI Pull Request Protocol
 
-Every PR created by an autonomous RSI loop must:
+Every PR created by an autonomous RSI loop (see [RSI.md](RSI.md) and [WORKFLOW.md](WORKFLOW.md)) must:
 
-1. Branch from up-to-date `main` using `rsi/<short-kebab-slug>`.
+1. Branch from up-to-date `origin/main` using `rsi/<short-kebab-slug>`.
 2. Carry the GitHub label `RSI` (create it once if missing).
-3. Use a Conventional Commit title and include a concise PR description with:
+3. Use a Conventional Commit title and follow `.github/PULL_REQUEST_TEMPLATE.md` with:
    - **Problem:** concrete user or engineering issue observed.
-   - **Change:** minimal summary of what changed and why.
-   - **Proof:** exact commands run (`just check`, targeted tests, and PostgreSQL or browser verification when relevant) and before/after measurements when applicable.
-   - **Principles check:** confirmation that no `VISION.md` out-of-scope rule, `SECURITY.md` trust invariant, or Anti-Fluff rule was violated.
-4. Pass an explicit self-review of `git diff main...HEAD` against Section 3 before pushing.
-5. Wait for all required GitHub Actions checks (`Linux checks`, `macOS checks`, `PostgreSQL 16 tests`, and `check`) to pass, then squash-merge cleanly and delete the branch.
-6. Never push directly to `main`, never force-push shared history, and never merge a PR with failing or pending required checks.
+   - **Changes:** minimal summary of what changed and why.
+   - **Verification:** exact commands run (`just check`, targeted tests, benchmarks, independent review verdict, and `Not verified:` for anything skipped).
+   - **Risks:** blast radius, `VISION.md` / `SECURITY.md` / Anti-Fluff confirmation, and rollback command (`git revert <merge-sha>`).
+4. Pass `just check` and a fresh read-only diff review of `git diff origin/main...HEAD` (per [WORKFLOW.md](WORKFLOW.md#4-run-a-fresh-read-only-review)) before pushing, fixing every confirmed P1 and P2 issue.
+5. Wait for all required GitHub Actions checks (`Linux checks`, `macOS checks`, `PostgreSQL 16 tests`, and `check`) and review threads to pass. Leave the PR open for human review unless squash-merge is explicitly authorized with branch protection and independent review satisfied.
+6. Never push directly to `main`, never force-push shared history, never bypass branch protection, never merge a PR with failing or pending checks, and never infer production deploy authority from merge authority.

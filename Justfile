@@ -64,7 +64,24 @@ staticcheck:
     go run honnef.co/go/tools/cmd/staticcheck@{{staticcheck_version}} ./...
 
 format-check:
-    files="$(gofmt -l $(git ls-files '*.go'))"; test -z "$files" || { printf '%s\n' "$files"; exit 1; }
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp="$(mktemp)"
+    trap 'rm -f "$tmp"' EXIT
+    git ls-files -z --cached --others --exclude-standard -- '*.go' > "$tmp"
+    go_files=()
+    while IFS= read -r -d '' file; do
+        if [ -f "$file" ]; then
+            go_files+=("$file")
+        fi
+    done < "$tmp"
+    if [ "${#go_files[@]}" -gt 0 ]; then
+        files="$(gofmt -l -- "${go_files[@]}")"
+        if [ -n "$files" ]; then
+            printf '%s\n' "$files"
+            exit 1
+        fi
+    fi
 
 # Add the notes for a new version to CHANGELOG.md, for the release-prep PR.
 release-notes version:

@@ -139,6 +139,83 @@ func TestExampleConfigsAndFactoryLoad(t *testing.T) {
 			}
 		}
 	})
+
+	// Starter automation recipes.
+	t.Run("examples/automations", func(t *testing.T) {
+		matches, err := filepath.Glob(filepath.Join(root, "examples", "automations", "*.md"))
+		if err != nil {
+			t.Fatalf("glob automations: %v", err)
+		}
+		if len(matches) == 0 {
+			t.Fatal("no automation recipes found in examples/automations")
+		}
+		tmpFactory := t.TempDir()
+		if err := os.CopyFS(tmpFactory, os.DirFS(filepath.Join(root, "examples", "factory"))); err != nil {
+			t.Fatalf("copy examples/factory: %v", err)
+		}
+		pipelineFiles, err := filepath.Glob(filepath.Join(root, "examples", "pipelines", "*.yaml"))
+		if err != nil {
+			t.Fatalf("glob pipelines: %v", err)
+		}
+		for _, src := range pipelineFiles {
+			body, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatalf("read %s: %v", src, err)
+			}
+			dst := filepath.Join(tmpFactory, "pipelines", filepath.Base(src))
+			if err := os.WriteFile(dst, body, 0o644); err != nil {
+				t.Fatalf("write %s: %v", dst, err)
+			}
+		}
+		agentFiles, err := filepath.Glob(filepath.Join(root, "examples", "pipelines", "agents", "*.md"))
+		if err != nil {
+			t.Fatalf("glob pipeline agents: %v", err)
+		}
+		for _, src := range agentFiles {
+			body, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatalf("read %s: %v", src, err)
+			}
+			dst := filepath.Join(tmpFactory, "agents", filepath.Base(src))
+			if err := os.WriteFile(dst, body, 0o644); err != nil {
+				t.Fatalf("write %s: %v", dst, err)
+			}
+		}
+		autoDir := filepath.Join(tmpFactory, "automations")
+		if err := os.MkdirAll(autoDir, 0o755); err != nil {
+			t.Fatalf("mkdir automations: %v", err)
+		}
+		for _, src := range matches {
+			body, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatalf("read %s: %v", src, err)
+			}
+			dst := filepath.Join(autoDir, filepath.Base(src))
+			if err := os.WriteFile(dst, body, 0o644); err != nil {
+				t.Fatalf("write %s: %v", dst, err)
+			}
+		}
+		loaded, err := factory.Load(tmpFactory)
+		if err != nil {
+			t.Fatalf("factory.Load(examples/automations): %v", err)
+		}
+		if err := loaded.Validate("default", []string{"owainlewis/machinist"}); err != nil {
+			t.Fatalf("factory.Validate(examples/automations): %v", err)
+		}
+		var rsi *factory.Automation
+		for i := range loaded.Automations {
+			if loaded.Automations[i].Name == "rsi-nightly" {
+				rsi = &loaded.Automations[i]
+				break
+			}
+		}
+		if rsi == nil {
+			t.Fatal("rsi-nightly automation missing from loaded examples/automations")
+		}
+		if rsi.Cron == nil || rsi.Repo != "owainlewis/machinist" || rsi.Preset != "rsi-observe" || strings.TrimSpace(rsi.Prompt) == "" {
+			t.Fatalf("unexpected rsi-nightly automation: %+v", *rsi)
+		}
+	})
 }
 
 func TestWorkedExamplePipelinesLoad(t *testing.T) {
@@ -374,6 +451,27 @@ func TestPipelineGalleryLoads(t *testing.T) {
 		t.Fatalf("pr-only-observe merge step = %+v, want MACHINIST_AUTO_MERGE=false with --without-review --require-gate", mergeStep)
 	}
 
+	// RSI observe recipe.
+	rsiObserve, ok := loaded.Pipeline("rsi-observe")
+	if !ok {
+		t.Fatal("rsi-observe pipeline missing")
+	}
+	if rsiObserve.Extends != "default" {
+		t.Fatalf("rsi-observe.Extends = %q, want default", rsiObserve.Extends)
+	}
+	wantRSISteps := []string{"checkout", "implement", "review", "revise", "publish", "label-rsi", "merge-gate", "merge"}
+	gotRSISteps := make([]string, 0, len(rsiObserve.Steps))
+	for _, s := range rsiObserve.Steps {
+		gotRSISteps = append(gotRSISteps, s.Name)
+	}
+	if !slices.Equal(gotRSISteps, wantRSISteps) {
+		t.Fatalf("rsi-observe steps = %v, want %v", gotRSISteps, wantRSISteps)
+	}
+	rsiMerge := rsiObserve.Steps[len(rsiObserve.Steps)-1]
+	if rsiMerge.Name != "merge" || !strings.Contains(rsiMerge.Run, "MACHINIST_AUTO_MERGE=false") || !strings.Contains(rsiMerge.Run, "--require-gate") {
+		t.Fatalf("rsi-observe merge step = %+v, want MACHINIST_AUTO_MERGE=false with --require-gate", rsiMerge)
+	}
+
 	// Verify standalone recipes also load cleanly on their own without needing
 	// unrelated gallery pipelines.
 	for _, tc := range []struct {
@@ -384,6 +482,7 @@ func TestPipelineGalleryLoads(t *testing.T) {
 		{pipeline: "spec-and-build.yaml", agents: []string{"spec.md"}},
 		{pipeline: "staged-deploy.yaml"},
 		{pipeline: "pr-only-observe.yaml"},
+		{pipeline: "rsi-observe.yaml"},
 	} {
 		t.Run("standalone/"+tc.pipeline, func(t *testing.T) {
 			soloDir := t.TempDir()
