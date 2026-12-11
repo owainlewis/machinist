@@ -98,6 +98,6 @@ Every PR created by an autonomous RSI loop (see [RSI.md](RSI.md) and [WORKFLOW.m
    - **Changes:** minimal summary of what changed and why.
    - **Verification:** exact commands run (`just check`, targeted tests, benchmarks, independent review verdict, and `Not verified:` for anything skipped).
    - **Risks:** blast radius, `VISION.md` / `SECURITY.md` / Anti-Fluff confirmation, and rollback command (`git revert <merge-sha>`).
-4. Pass `just check` and a fresh read-only diff review of `git diff origin/main...HEAD` (per [WORKFLOW.md](WORKFLOW.md#4-run-a-fresh-read-only-review)) before pushing, fixing every confirmed P1 and P2 issue.
+4. Pass `just check` and a fresh read-only diff review of `git diff origin/main...HEAD` (per [WORKFLOW.md](WORKFLOW.md)) before pushing, fixing every confirmed P1 and P2 issue.
 5. Wait for all required GitHub Actions checks (`Linux checks`, `macOS checks`, `PostgreSQL 16 tests`, and `check`) and review threads to pass. Leave the PR open for human review unless squash-merge is explicitly authorized with branch protection and independent review satisfied.
 6. Never push directly to `main`, never force-push shared history, never bypass branch protection, never merge a PR with failing or pending checks, and never infer production deploy authority from merge authority.
