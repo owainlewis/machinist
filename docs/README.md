@@ -2,6 +2,8 @@
 
 Start with the [quick start](../README.md#quick-start).
 
+See [Machinist terminology](../TERMINOLOGY.md) for the names used across the app, CLI and API.
+
 ## Use Machinist
 
 | Guide | Use it to |
