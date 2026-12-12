@@ -292,3 +292,25 @@ func BenchmarkRunStepAt(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkIdleRunnerPoll models one slot polling every two seconds.
+func BenchmarkIdleRunnerPoll(b *testing.B) {
+	store := openBenchStore(b)
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return now })
+	changes := func() int64 {
+		var n int64
+		if err := store.q().QueryRowContext(b.Context(), "SELECT total_changes()").Scan(&n); err != nil {
+			b.Fatal(err)
+		}
+		return n
+	}
+	start := changes()
+	for b.Loop() {
+		if err := store.RecordRunner(b.Context(), "idle", "local", []string{"claude"}, nil, 1, true); err != nil {
+			b.Fatal(err)
+		}
+		now = now.Add(2 * time.Second)
+	}
+	b.ReportMetric(float64(changes()-start)/float64(b.N), "writes/poll")
+}

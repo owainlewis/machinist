@@ -242,3 +242,39 @@ func TestQueuedSpecsCountsWaitingRunsByPreset(t *testing.T) {
 		t.Fatalf("specs = %+v", specs)
 	}
 }
+
+func TestRecordRunnerSkipsRecentUnchangedPolls(t *testing.T) {
+	store := openStore(t)
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return now })
+	start := now
+	poll := func(want time.Time, kind, harness, label string, slots int, probed bool) {
+		t.Helper()
+		if err := store.RecordRunner(t.Context(), "idle", kind, []string{harness}, []string{label}, slots, probed); err != nil {
+			t.Fatal(err)
+		}
+		runners, _ := fleet(t, store)
+		got := runners[0]
+		if !got.LastContact.Equal(want) || got.Kind != kind || got.Harnesses[0] != harness || got.Labels[0] != strings.ToLower(label) || got.Slots != slots || got.Probed != probed {
+			t.Fatalf("poll at %v: runner %+v, want contact %v", now, got, want)
+		}
+	}
+	poll(start, "local", "claude", "linux", 1, false)
+	// An earlier poll may arrive late from another slot.
+	now = start.Add(-time.Second)
+	poll(start, "local", "claude", "linux", 1, false)
+	now = start.Add(9 * time.Second)
+	poll(start, "local", "claude", "Linux", 1, false)
+	now = start.Add(10 * time.Second)
+	poll(now, "local", "claude", "linux", 1, false)
+	now = now.Add(time.Second)
+	poll(now, "docker", "claude", "linux", 1, false)
+	now = now.Add(time.Second)
+	poll(now, "docker", "codex", "linux", 1, false)
+	now = now.Add(time.Second)
+	poll(now, "docker", "codex", "arm", 1, false)
+	now = now.Add(time.Second)
+	poll(now, "docker", "codex", "arm", 2, false)
+	now = now.Add(time.Second)
+	poll(now, "docker", "codex", "arm", 2, true)
+}
