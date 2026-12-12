@@ -118,6 +118,18 @@ func (d *Daemon) InstalledHarnesses() ([]string, bool) {
 // Run serves every slot until ctx ends. A slot polls only when it is free, so
 // the number of slots is the concurrency limit.
 func (d *Daemon) Run(ctx context.Context) error {
+	if d.config.Kind() == "local" {
+		// Only a local runner has step processes on this host to recover. Holding
+		// the lock for the whole run keeps a second runner off this directory.
+		unlock, err := d.lockDataDirectory()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if ctx.Err() == nil {
+			d.recoverLostRuns(ctx)
+		}
+	}
 	if ctx.Err() == nil {
 		if sweeper, ok := d.executor.(orphanSweeper); ok {
 			if err := sweeper.SweepOrphans(ctx, d.log); err != nil && ctx.Err() == nil {
@@ -241,7 +253,9 @@ func (d *Daemon) keepLease(ctx context.Context, runID string, stopRun context.Ca
 	}
 }
 
-func (d *Daemon) report(ctx context.Context, runID string, result runner.RunResult) {
+// report sends a run's result to the control plane and returns the error that
+// ended the attempt, if any. Callers that delete the run's files must check it.
+func (d *Daemon) report(ctx context.Context, runID string, result runner.RunResult) error {
 	eventBudget := min(d.retryBudget(), defaultEventRetryTimeout)
 	if err := d.retry(ctx, callTimeout, eventBudget, func(call context.Context) error {
 		return d.flushRunEvents(call, runID)
@@ -267,7 +281,9 @@ func (d *Daemon) report(ctx context.Context, runID string, result runner.RunResu
 		return d.client.PostWithTimeout(call, attemptTimeout, "/api/v1/runs/"+runID+"/complete", completion, nil)
 	}); err != nil {
 		fmt.Fprintf(d.log, "machinist: report run %s: %v\n", runID, err)
+		return err
 	}
+	return nil
 }
 
 func (d *Daemon) completionTimeout() time.Duration {

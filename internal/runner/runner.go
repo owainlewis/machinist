@@ -168,6 +168,10 @@ func Execute(ctx context.Context, options Options) (result Result, returnErr err
 	if err != nil {
 		return completeFailure(&result, log, runDirectory, err)
 	}
+	// Record the owner before the process starts, so a killed runner can find it.
+	if err := recordProcessOwner(runDirectory, processOwner); err != nil {
+		return completeFailure(&result, log, runDirectory, err)
+	}
 	command.Env = append(command.Env, "MACHINIST_PROCESS_OWNER="+processOwner)
 	configureProcess(command)
 
