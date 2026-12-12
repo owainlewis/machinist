@@ -9,6 +9,7 @@ Use the [self-improvement skill](.agents/skills/self-improvement/SKILL.md) for s
 Use this mode for nightly or weekday scheduled runs inside Machinist:
 
 1. Copy [examples/pipelines/rsi-observe.yaml](examples/pipelines/rsi-observe.yaml) into `factory/pipelines/rsi-observe.yaml` and [examples/automations/rsi-nightly.md](examples/automations/rsi-nightly.md) into `factory/automations/rsi-nightly.md`, then run `machinist reload`.
+   For existing installations, update the copied prompt to use `PRINCIPLES.md` and the self-improvement skill in place of numbered sections. Preserve local schedule settings and reload.
 2. In this pipeline, `checkout` prepares `$MACHINIST_BRANCH` (`machinist/<job-id>`), `implement` stays on `$MACHINIST_BRANCH` and commits **one** improvement locally (or leaves zero commits and writes its audit summary to `$MACHINIST_DIR/result.md` when nothing clears the selection criteria), `review` and `revise` run a fresh read-only review pass, `publish` pushes and opens the PR, `label-rsi` applies the `RSI` label, `merge-gate` evaluates risk locally without GitHub tokens, and `merge` runs with `MACHINIST_AUTO_MERGE=false` so every nightly PR waits for human review.
 3. Rotate across the seven [improvement areas](.agents/skills/self-improvement/SKILL.md#improvement-areas).
 4. On minimal headless runners that do not install `just` or a browser, run the check commands from `Justfile` directly and skip browser-requiring Web UI changes.
