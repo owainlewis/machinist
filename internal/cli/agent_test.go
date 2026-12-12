@@ -303,3 +303,45 @@ printf '{"type":"result","num_turns":1,"total_cost_usd":0.42,"usage":{"input_tok
 		t.Fatalf("usage.json = %+v", usage)
 	}
 }
+
+func TestClaudeBackgroundWait(t *testing.T) {
+	const key = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"
+	control := t.TempDir()
+	t.Setenv("MACHINIST_DIR", control)
+	t.Setenv("MACHINIST_HARNESS", "")
+	t.Setenv("MACHINIST_MODEL", "")
+	if err := os.Mkdir(filepath.Join(control, "agents"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a headless CLI that exits successfully even when its own
+	// wait ceiling stops background work before the step deadline.
+	for name, body := range map[string]string{
+		"prompt.md":       "Build it.",
+		"agents/build.md": "---\nharness: claude\n---\nDelegate and wait.",
+		"claude":          "#!/bin/sh\necho wait=$CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS\n",
+		"codex":           "#!/bin/sh\necho wait=$CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS\n",
+	} {
+		if err := os.WriteFile(filepath.Join(control, name), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", control)
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		code := Execute(t.Context(), []string{"agent", "build"}, strings.NewReader(""), &out, &stderr, "test")
+		if code != 0 || out.String() != "wait="+want+"\n" {
+			t.Fatalf("expected wait=%s, got code=%d stdout=%q stderr=%q", want, code, out.String(), stderr.String())
+		}
+	}
+	check("0")
+	t.Setenv("MACHINIST_HARNESS", "codex")
+	check("")
+	t.Setenv("MACHINIST_HARNESS", "claude")
+	t.Setenv(key, "35000")
+	check("35000")
+}
