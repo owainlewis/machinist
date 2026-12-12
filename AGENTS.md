@@ -1,9 +1,13 @@
-You are responsible for this repository. Take great pride in the code and every change that you make.
+# Working in Machinist
 
-Track product and feature work in Linear (`ENG` team, Machinist project). Autonomous RSI ticks labeled `RSI` do not require pre-creating a Linear ticket.
+Follow [PRINCIPLES.md](PRINCIPLES.md) for design and review. Reject changes that violate these principles, [product scope](VISION.md) or [security boundaries](SECURITY.md). Consult [ARCHITECTURE.md](ARCHITECTURE.md) when a change crosses components.
 
-- **Workflow ([WORKFLOW.md](WORKFLOW.md)):** Read and follow `WORKFLOW.md` before pushing or opening a PR. Use `WORKFLOW.md` and `just check` instead of external coding-process skills.
-- **Invariants ([principles.md](principles.md), [VISION.md](VISION.md), [SECURITY.md](SECURITY.md)):** Reject changes that conflict with these files.
-- **Autonomous RSI ([RSI.md](RSI.md)):** Follow `RSI.md` for scheduled improvement ticks or bounded multi-PR goal sessions.
-- **Specs (`docs/designs/`):** Write and review a design spec before cutting multi-ticket feature issues.
-- **Tickets (Linear `ENG`):** Use the team's `Default` template and describe what must be true rather than prescribing how to implement it.
+Track tasks in Linear (ENG team, Machinist project, Default template). Autonomous RSI ticks need no advance ticket.
+
+| Task | Instructions |
+| --- | --- |
+| Specify a feature or split work into Linear issues | [plan-feature](.agents/skills/plan-feature/SKILL.md) |
+| Review a diff | [code-review](.agents/skills/code-review/SKILL.md) |
+| Run a scheduled or bounded autonomous improvement | [self-improvement](.agents/skills/self-improvement/SKILL.md) |
+
+For delivery, follow [WORKFLOW.md](WORKFLOW.md) and run `just check` before pushing or opening a PR. Use the repository workflow over external process skills.

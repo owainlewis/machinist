@@ -2,22 +2,15 @@
 
 Use this runbook to run bounded, autonomous improvement work on `owainlewis/machinist`, either as a **scheduled 1-PR Machinist automation** (recommended for steady-state maintenance) or as a **bounded multi-PR goal sprint**.
 
-Every RSI change must follow [WORKFLOW.md](WORKFLOW.md), [principles.md](principles.md), [VISION.md](VISION.md), and [SECURITY.md](SECURITY.md).
+Use the [self-improvement skill](.agents/skills/self-improvement/SKILL.md) for selection, verification and stopping rules. Every RSI change must follow [WORKFLOW.md](WORKFLOW.md), [PRINCIPLES.md](PRINCIPLES.md), [VISION.md](VISION.md), and [SECURITY.md](SECURITY.md).
 
 ## Mode 1: Scheduled 1-PR Machinist automation (recommended)
 
 Use this mode for nightly or weekday scheduled runs inside Machinist:
 
 1. Copy [examples/pipelines/rsi-observe.yaml](examples/pipelines/rsi-observe.yaml) into `factory/pipelines/rsi-observe.yaml` and [examples/automations/rsi-nightly.md](examples/automations/rsi-nightly.md) into `factory/automations/rsi-nightly.md`, then run `machinist reload`.
-2. In this pipeline, `checkout` prepares `$MACHINIST_BRANCH` (`machinist/<job-id>`), `implement` stays on `$MACHINIST_BRANCH` and commits **one** improvement locally (or leaves zero commits and writes its audit summary to `$MACHINIST_DIR/result.md` when nothing clears the Anti-Fluff Gate), `review` and `revise` run a fresh read-only review pass, `publish` pushes and opens the PR, `label-rsi` applies the `RSI` label, `merge-gate` evaluates risk locally without GitHub tokens, and `merge` runs with `MACHINIST_AUTO_MERGE=false` so every nightly PR waits for human review.
-3. Rotate across the seven pillars in Section 4 of [principles.md](principles.md):
-   1. Correctness & Reliability
-   2. Security & Trust Boundaries
-   3. Speed & Resource Efficiency
-   4. UX & Craft (Web UI + CLI + API/MCP)
-   5. Onboarding, Deployments & Documentation
-   6. Test Coverage Depth
-   7. Structural Simplicity
+2. In this pipeline, `checkout` prepares `$MACHINIST_BRANCH` (`machinist/<job-id>`), `implement` stays on `$MACHINIST_BRANCH` and commits **one** improvement locally (or leaves zero commits and writes its audit summary to `$MACHINIST_DIR/result.md` when nothing clears the selection criteria), `review` and `revise` run a fresh read-only review pass, `publish` pushes and opens the PR, `label-rsi` applies the `RSI` label, `merge-gate` evaluates risk locally without GitHub tokens, and `merge` runs with `MACHINIST_AUTO_MERGE=false` so every nightly PR waits for human review.
+3. Rotate across the seven [improvement areas](.agents/skills/self-improvement/SKILL.md#improvement-areas).
 4. On minimal headless runners that do not install `just` or a browser, run the check commands from `Justfile` directly and skip browser-requiring Web UI changes.
 
 ## Mode 2: Bounded multi-PR goal sprint (interactive or agent CLI)
@@ -25,7 +18,7 @@ Use this mode for nightly or weekday scheduled runs inside Machinist:
 Paste this prompt into an interactive autonomous goal session when running a dedicated improvement push outside Machinist's pipeline:
 
 ```text
-Improve owainlewis/machinist across the seven pillars in principles.md Section 4:
+Improve owainlewis/machinist across the seven pillars in .agents/skills/self-improvement/SKILL.md:
 Correctness & Reliability, Security & Trust Boundaries, Speed & Resource Efficiency,
 UX & Craft, Onboarding/Deployments/Docs, Test Coverage Depth, and Structural Simplicity.
 
@@ -35,10 +28,10 @@ Authority:
 - Never push directly to main, never force-push main, never bypass branch protection, never run destructive database migrations, and never deploy to production unless a separate deployment and rollback runbook is explicitly authorized.
 
 Hard rails:
-- Follow WORKFLOW.md, principles.md, VISION.md, and SECURITY.md on every PR.
+- Follow WORKFLOW.md, PRINCIPLES.md, VISION.md, and SECURITY.md on every PR.
 - Never weaken tests, staticcheck, go vet, -race, timeouts, sandboxes, or CI gates.
 - Preserve all public CLI flags, HTTP/MCP endpoints, config schemas, and SQLite/PostgreSQL compatibility. Log breaking improvements for human review instead of shipping them.
-- Circuit breakers: at most 2 fix attempts per PR; stop after [10] PRs are opened (whether merged or left open for review), when no remaining item clears principles.md Section 3 (Stop Rule), or immediately after 2 consecutive failed or abandoned PRs.
+- Circuit breakers: at most 2 fix attempts per PR; stop after [10] PRs are opened (whether merged or left open for review), when no remaining item clears the self-improvement skill selection criteria, or immediately after 2 consecutive failed or abandoned PRs.
 
 Setup before PR 1:
 1. Confirm `just check` passes on `origin/main`.
@@ -58,6 +51,8 @@ Final report:
 - Ordered per-PR revert commands (`git revert <merge-sha>`, newest first) rather than a commit range.
 - Deferred breaking or architectural items for Linear ENG tickets.
 ```
+
+In each RSI PR, include exact checks, independent review verdict, any `Not verified:` items, affected components, scope and security checks, selection evidence and rollback (`git revert <merge-sha>`).
 
 ## Safety and circuit breakers
 
