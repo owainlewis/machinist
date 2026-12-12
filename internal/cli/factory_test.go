@@ -274,3 +274,32 @@ func TestInitAndUpgradePreserveLegacyPresetsLayout(t *testing.T) {
 		t.Fatalf("Check after upgrade = %+v, err = %v", updates, err)
 	}
 }
+
+func TestFactoryValidateOffline(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "team")
+	writeConfigFile(t, root, "pipelines/build.yaml", "description: Run checks.\nsteps:\n  - name: verify\n    run: exit 1\n")
+	validate := func(want string, args ...string) {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		code := Execute(t.Context(), append([]string{"factory", "validate"}, args...), strings.NewReader(""), &out, &stderr, "test")
+		if want == "" {
+			if code != 0 || !strings.Contains(out.String(), root) {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), stderr.String())
+			}
+		} else if code == 0 || !strings.Contains(stderr.String(), want) {
+			t.Fatalf("want failure containing %q, exit %d, stderr %q", want, code, stderr.String())
+		}
+	}
+	validate("", root)
+	cfg := writeConfigFile(t, dir, "config.yaml", "server:\n  factory: team\n  database: unused.db\n  default_pipeline: build\ngithub:\n  handle: bot\n")
+	validate("", "--config", cfg)
+	if _, err := os.Stat(filepath.Join(dir, "unused.db")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected database: %v", err)
+	}
+	validate("default_pipeline", "--config", writeConfigFile(t, dir, "other.yaml", "server:\n  factory: team\ngithub:\n  handle: bot\n"))
+	validate("--config", root, "--config", cfg)
+	writeConfigFile(t, root, "agents/review.md", "---\nharness: claude\ntypo: true\n---\nReview.\n")
+	validate("review", root)
+	validate("typo", "--config", cfg)
+}

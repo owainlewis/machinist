@@ -28,7 +28,42 @@ func newFactoryCommand(options *commandOptions) *cobra.Command {
 		},
 	}
 	upgrade.Flags().BoolVar(&force, "force", false, "overwrite edited files with the shipped versions")
-	root.AddCommand(upgrade)
+	validate := &cobra.Command{
+		Use:   "validate [directory]",
+		Short: "Check factory files offline without running any steps",
+		Long: "Check the factory from config.yaml, including the default pipeline and automation repositories. " +
+			"Pass a directory to check factory files alone, without loading config.yaml.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var cfg config.Config
+			var dir string
+			if len(args) == 1 {
+				if cmd.Flags().Changed("config") {
+					return fmt.Errorf("choose a factory directory or --config, not both")
+				}
+				dir = args[0]
+			} else {
+				var err error
+				cfg, err = config.LoadConfig(options.configPath)
+				if err != nil {
+					return err
+				}
+				dir = cfg.Server.Factory
+			}
+			loaded, err := factory.Load(dir)
+			if err != nil {
+				return fmt.Errorf("load factory %s: %w", dir, err)
+			}
+			if len(args) == 0 {
+				if err := loaded.Validate(cfg.Server.EffectiveDefaultPipeline(), cfg.GitHub.Repositories); err != nil {
+					return fmt.Errorf("validate factory %s: %w", dir, err)
+				}
+			}
+			fmt.Fprintf(options.stdout, "Valid factory files in %s\n", dir)
+			return nil
+		},
+	}
+	root.AddCommand(upgrade, validate)
 	return root
 }
 
