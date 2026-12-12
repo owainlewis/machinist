@@ -390,6 +390,13 @@ func TestIngestRunEventsLegacyRunProgressCompatibility(t *testing.T) {
 			t.Fatalf("CurrentStep: %v", err)
 		}
 		assertPostgresSafeText(t, "CurrentStep", step)
+		steps, err := store.CurrentStepsByTicketIDs(ctx, []string{ticket.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if steps[ticket.ID] != step {
+			t.Fatalf("batch step = %q, want CurrentStep %q", steps[ticket.ID], step)
+		}
 
 		if err := store.RecordRunner(ctx, "runner-1", "local", []string{"claude"}, nil, 1, false); err != nil {
 			t.Fatalf("RecordRunner: %v", err)

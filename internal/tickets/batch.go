@@ -197,7 +197,7 @@ func (s *Store) CurrentStepsByTicketIDs(ctx context.Context, ticketIDs []string)
 				return nil, err
 			}
 			if _, exists := out[tid]; !exists {
-				out[tid] = step
+				out[tid] = sanitizePostgresText(step)
 			}
 		}
 		if err := rows.Err(); err != nil {
