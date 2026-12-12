@@ -142,6 +142,8 @@ func (s *Store) Fleet(ctx context.Context) ([]Runner, Queue, error) {
 		if err := rows.Scan(&runner, &job.RunID, &job.TicketID, &job.Title, &job.Preset, &job.Harness, &job.Model, &job.Kind, &job.Reviewer, &started, &job.Step, &stepStarted, &job.Action); err != nil {
 			return nil, Queue{}, err
 		}
+		job.Step = sanitizePostgresText(job.Step)
+		job.Action = sanitizePostgresText(job.Action)
 		job.StepStartedAt = parseTime(stepStarted)
 		if at := parseTime(started); at != nil {
 			job.StartedAt = *at
