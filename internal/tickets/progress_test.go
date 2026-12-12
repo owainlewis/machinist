@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -327,6 +328,13 @@ func TestIngestRunEventsLegacyRunProgressCompatibility(t *testing.T) {
 		}
 	})
 
+	t.Run("legacy base64 text remains literal", func(t *testing.T) {
+		const legacy = "base64:SGVsbG8="
+		if got := string(decodePartial(legacy)); got != legacy {
+			t.Fatalf("legacy partial decoded as %q, want %q", got, legacy)
+		}
+	})
+
 	t.Run("literal base64 prefix on stdout does not confuse partial decoding", func(t *testing.T) {
 		store := openStore(t)
 		claim := claimRun(t, store, createTicket(t, store, "progress:literal-b64"))
@@ -353,10 +361,12 @@ func TestIngestRunEventsLegacyRunProgressCompatibility(t *testing.T) {
 	})
 
 	t.Run("pre-existing sqlite row with raw NUL and invalid UTF-8 is sanitized on read and rewrite", func(t *testing.T) {
-		store := openStore(t)
-		if store.dialect != dialectSQLite {
-			t.Skip("SQLite-only legacy corrupt row test")
+		// Only SQLite can contain this legacy row. Exercise it on every CI job.
+		store, err := Open(filepath.Join(t.TempDir(), "legacy.db"))
+		if err != nil {
+			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = store.Close() })
 		ticket := createTicket(t, store, "progress:legacy-sqlite-corrupt")
 		claim := claimRun(t, store, ticket)
 		runID := claim.Run.ID

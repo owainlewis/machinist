@@ -17,9 +17,11 @@ import (
 // maxAction bounds the action a running job shows. maxPartial bounds the
 // unfinished line kept between output events.
 const (
-	maxAction           = 200
-	maxPartial          = 4 << 10
-	partialBase64Prefix = "base64:"
+	maxAction  = 200
+	maxPartial = 4 << 10
+	// Legacy partials contain only bytes after the last newline, so even
+	// literal base64 output cannot be mistaken for an encoded row.
+	partialBase64Prefix = "\nbase64:"
 )
 
 var actionPrefixBytes = []byte(harness.ActionPrefix)
