@@ -90,16 +90,30 @@ func (Codex) Format(r io.Reader, w io.Writer, cwd string) (*Usage, error) {
 				if e.Item.ExitCode != nil && *e.Item.ExitCode != 0 {
 					return []string{fmt.Sprintf("  failed with status %d", *e.Item.ExitCode)}, true
 				}
+				if e.Item.Status == "failed" {
+					return []string{ActionPrefix + "Command failed: " + firstLine(e.Item.Command, 160)}, true
+				}
 			case "file_change":
+				label := "Edit "
+				if e.Item.Status == "failed" {
+					if len(e.Item.Changes) == 0 {
+						return []string{ActionPrefix + "File change failed"}, true
+					}
+					label = "Edit failed: "
+				}
 				lines := make([]string, 0, len(e.Item.Changes))
 				for _, change := range e.Item.Changes {
-					lines = append(lines, ActionPrefix+"Edit "+relative(cwd, change.Path))
+					lines = append(lines, ActionPrefix+label+relative(cwd, change.Path))
 				}
 				return lines, true
 			case "web_search":
 				return []string{ActionPrefix + "Search the web for " + firstLine(e.Item.Query, 120)}, true
 			case "mcp_tool_call":
-				return []string{ActionPrefix + "Use " + e.Item.Server + " " + e.Item.Tool}, true
+				label := "Use "
+				if e.Item.Status == "failed" {
+					label = "Tool failed: "
+				}
+				return []string{ActionPrefix + label + e.Item.Server + " " + e.Item.Tool}, true
 			case "error":
 				return []string{"Error: " + firstLine(e.Item.Text, 200)}, true
 			}
