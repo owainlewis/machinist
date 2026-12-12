@@ -105,6 +105,33 @@ func TestCodexFormatTurnsEventsIntoLines(t *testing.T) {
 	}
 }
 
+func TestCodexReportsFailedActionsAndContinues(t *testing.T) {
+	const stream = `{"type":"item.completed","item":{"type":"command_execution","command":"go test","exit_code":null,"status":"failed"}}
+{"type":"item.completed","item":{"type":"file_change","changes":[{"path":"/work/main.go","kind":"update"}],"status":"failed"}}
+{"type":"item.completed","item":{"type":"file_change","changes":[],"status":"failed"}}
+{"type":"item.completed","item":{"type":"mcp_tool_call","server":"tracker","tool":"lookup","status":"failed","arguments":{"query":"private"}}}
+{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}
+`
+	var out bytes.Buffer
+	usage, err := Codex{}.Format(strings.NewReader(stream), &out, "/work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join([]string{
+		ActionPrefix + "Command failed: go test",
+		ActionPrefix + "Edit failed: main.go",
+		ActionPrefix + "File change failed",
+		ActionPrefix + "Tool failed: tracker lookup",
+		"Finished turn 1",
+	}, "\n") + "\n"
+	if out.String() != want {
+		t.Fatalf("output =\n%s\nwant\n%s", out.String(), want)
+	}
+	if usage == nil || usage.Tokens != 15 {
+		t.Fatalf("usage = %+v", usage)
+	}
+}
+
 const piStream = `{"type":"agent_start"}
 {"type":"turn_start"}
 {"type":"tool_execution_start","toolCallId":"c1","toolName":"read","args":{"path":"/work/upload.go"}}
