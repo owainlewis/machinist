@@ -42,8 +42,12 @@ func (d *Daemon) lockDataDirectory() (func(), error) {
 func (d *Daemon) recoverLostRuns(ctx context.Context) {
 	entries, err := os.ReadDir(filepath.Join(d.config.DataDirectory, "runs"))
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(d.log, "machinist: cannot list abandoned runs: %v\n", err)
+		}
 		return
 	}
+	var stopped []string
 	for _, entry := range entries {
 		runID := entry.Name()
 		if !entry.IsDir() || !runner.ValidRunID(runID) {
@@ -55,15 +59,25 @@ func (d *Daemon) recoverLostRuns(ctx context.Context) {
 			continue
 		}
 		fmt.Fprintf(d.log, "machinist: recovering run %s left by a previous runner (%d leftover processes stopped)\n", runID, killed)
+		stopped = append(stopped, runID)
+	}
+	// Network retries can outlast another run's lease. Stop every known
+	// process before the first report so a replacement cannot overlap it.
+	for _, runID := range stopped {
+		if ctx.Err() != nil {
+			return
+		}
 		reported := d.report(ctx, runID, runner.RunResult{State: runner.StateCancelled, Error: "the runner restarted and lost this run"})
 		var response *ResponseError
 		if reported != nil && !(errors.As(reported, &response) && response.Stopped()) {
 			fmt.Fprintf(d.log, "machinist: keeping run %s for the next start: reporting it failed\n", runID)
 			continue
 		}
-		for _, dir := range []string{d.runDirectory(runID), filepath.Join(d.config.DataDirectory, "work", runID)} {
+		// Remove the recovery record last so failed cleanup can be retried.
+		for _, dir := range []string{filepath.Join(d.config.DataDirectory, "work", runID), d.runDirectory(runID)} {
 			if err := os.RemoveAll(dir); err != nil {
 				fmt.Fprintf(d.log, "machinist: remove %s: %v\n", dir, err)
+				break
 			}
 		}
 	}

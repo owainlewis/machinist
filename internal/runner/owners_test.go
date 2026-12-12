@@ -2,10 +2,13 @@ package runner
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -76,5 +79,29 @@ func TestReadProcessOwnersAcceptsOnlyRecordsItWrote(t *testing.T) {
 				t.Fatalf("error echoes the malformed record: %v", err)
 			}
 		})
+	}
+}
+
+// Even with no visible owner marker, a live process must block cleanup.
+func TestRecoveryRequiresStepLockRelease(t *testing.T) {
+	dir := t.TempDir()
+	if err := recordProcessOwner(dir, "owner_0123456789abcdef0123456789abcdef"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sleep", "300")
+	cmd.Env = []string{}
+	if err := startOwnedCommand(cmd, dir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	if _, err := StopRunProcesses(dir); !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Fatalf("cleanup with live unmarked step: got %v, want lock contention", err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	if _, err := StopRunProcesses(dir); err != nil {
+		t.Fatalf("cleanup after step exit: %v", err)
 	}
 }

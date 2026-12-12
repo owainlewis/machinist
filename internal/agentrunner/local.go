@@ -76,6 +76,11 @@ func (l *Local) Execute(ctx context.Context, request runner.RunRequest) runner.R
 	if !runner.ValidRunID(request.RunID) {
 		return failure(fmt.Errorf("invalid run ID %q", request.RunID))
 	}
+	// Recovery must be able to find a run even if the daemon dies while
+	// preparing its workspace, before RunSteps opens the event log.
+	if err := os.MkdirAll(filepath.Join(l.config.DataDirectory, "runs", request.RunID), 0o700); err != nil {
+		return failure(err)
+	}
 	root := filepath.Join(l.config.DataDirectory, "work", request.RunID)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return failure(err)

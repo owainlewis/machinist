@@ -26,12 +26,20 @@ const (
 	recoveryEnv = "MACHINIST_RUN_ID=" + lostRun
 )
 
+func TestRecoveryChild(t *testing.T) {
+	if os.Getenv("MACHINIST_RECOVERY_CHILD") == "1" {
+		time.Sleep(5 * time.Minute)
+	}
+}
+
 // startTaggedSleep starts a process in its own group with the given environment,
 // as a step process of a run would be. The test kills it at cleanup.
 func startTaggedSleep(t *testing.T, env ...string) (*exec.Cmd, <-chan struct{}) {
 	t.Helper()
-	cmd := exec.Command("sleep", "300")
-	cmd.Env = append(os.Environ(), env...)
+	// Use a user executable like the agent CLI. macOS can hide the environment
+	// of /bin/sleep, covered separately by the live owner lock test.
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRecoveryChild$")
+	cmd.Env = append(append(os.Environ(), "MACHINIST_RECOVERY_CHILD=1"), env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -251,4 +259,89 @@ func TestDaemonRefusesADataDirectoryAnotherRunnerUses(t *testing.T) {
 	if err := second.Run(t.Context()); err == nil {
 		t.Fatal("a second runner on the same data directory started")
 	}
+}
+
+// A slow control plane must not leave other runs working past lease expiry.
+func TestRecoveryStopsAllRunsBeforeFirstReport(t *testing.T) {
+	data := t.TempDir()
+	leaveRunBehind(t, data, lostOwner)
+	const first = "run_000000000000000000000000"
+	if err := os.MkdirAll(filepath.Join(data, "runs", first), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, exited := startTaggedSleep(t, recoveryEnv, "MACHINIST_PROCESS_OWNER="+lostOwner)
+	reporting, release := make(chan struct{}, 1), make(chan struct{})
+	plane := newFakeControlPlane()
+	startRecovery(t, data, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/"+first+"/complete") {
+			reporting <- struct{}{}
+			<-release
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		plane.ServeHTTP(w, r)
+	}), 0)
+	defer close(release)
+	select {
+	case <-reporting:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first report did not start")
+	}
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("later step still running during first report")
+	}
+}
+
+func TestRecoveryTracksWorkspacePreparation(t *testing.T) {
+	local, data := newLocal(t, config.Runner{})
+	// Observe the directories during setup, before RunSteps has started.
+	local.getenv = func(key string) string {
+		if key == "GH_TOKEN" {
+			for _, name := range []string{"runs", "work"} {
+				if _, err := os.Stat(filepath.Join(data, name, localRun)); err != nil {
+					t.Errorf("missing %s directory during setup: %v", name, err)
+				}
+			}
+		}
+		return ""
+	}
+	if result := local.Execute(t.Context(), localRequest()); result.State != runner.StateFailed {
+		t.Fatalf("expected missing token to stop setup, got %s", result.State)
+	}
+	plane := newFakeControlPlane()
+	startRecovery(t, data, plane, 0)
+	waitUntil(t, "poll after recovery", func() bool { return plane.polls.Load() > 0 })
+	if got := plane.completion(localRun).State; got != string(runner.StateCancelled) {
+		t.Fatalf("setup interruption reported as %q", got)
+	}
+}
+
+func TestRecoveryRetriesWorkCleanup(t *testing.T) {
+	data := t.TempDir()
+	runDir := filepath.Join(data, "runs", lostRun)
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A symlink loop makes cleanup fail even if the tests run as root.
+	work := filepath.Join(data, "work")
+	if err := os.Symlink("work", work); err != nil {
+		t.Fatal(err)
+	}
+	plane := newFakeControlPlane()
+	stop := startRecovery(t, data, plane, 0)
+	waitUntil(t, "poll after failed cleanup", func() bool { return plane.polls.Load() > 0 })
+	stop()
+	if _, err := os.Stat(runDir); err != nil {
+		t.Fatalf("lost recovery record after cleanup failure: %v", err)
+	}
+	if err := os.Remove(work); err != nil {
+		t.Fatal(err)
+	}
+	startRecovery(t, data, completionStatus{plane: plane, status: http.StatusConflict}, 0)
+	waitUntil(t, "successful cleanup", func() bool {
+		_, err := os.Stat(runDir)
+		return os.IsNotExist(err)
+	})
 }

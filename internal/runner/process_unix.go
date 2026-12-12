@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -160,6 +161,22 @@ func ownedProcesses(owner string) ([]int, error) {
 	return result, nil
 }
 
+// A system executable can hide its environment from ps on macOS. Keep a
+// shared lock in the child as independent evidence that a step is still
+// alive. It conveys no write access and is never used to select a PID.
+func startOwnedCommand(cmd *exec.Cmd, dir string) error {
+	file, err := os.Open(filepath.Join(dir, processOwnersFile))
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("lock step owner record: %w", err)
+	}
+	cmd.ExtraFiles = append(cmd.ExtraFiles, file)
+	return cmd.Start()
+}
+
 // StopRunProcesses stops the step processes that a run directory records as
 // owned by a runner that stopped without cleanup. It kills only processes that
 // carry one of the recorded owner tokens, then waits briefly and reports an
@@ -194,6 +211,16 @@ func StopRunProcesses(runDirectory string) (int, error) {
 			remaining += len(pids)
 		}
 		if remaining == 0 {
+			if len(owners) > 0 {
+				file, err := os.Open(filepath.Join(runDirectory, processOwnersFile))
+				if err != nil {
+					return killed, err
+				}
+				defer file.Close()
+				if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+					return killed, fmt.Errorf("step owner record is still in use: %w", err)
+				}
+			}
 			return killed, nil
 		}
 		if time.Now().After(deadline) {
