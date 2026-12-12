@@ -55,9 +55,12 @@ func newFactoryCommand(options *commandOptions) *cobra.Command {
 				return fmt.Errorf("load factory %s: %w", dir, err)
 			}
 			if len(args) == 0 {
-				if err := loaded.Validate(cfg.Server.EffectiveDefaultPipeline(), cfg.GitHub.Repositories); err != nil {
-					return fmt.Errorf("validate factory %s: %w", dir, err)
-				}
+				err = loaded.Validate(cfg.Server.EffectiveDefaultPipeline(), cfg.GitHub.Repositories)
+			} else {
+				err = loaded.ValidateAutomations()
+			}
+			if err != nil {
+				return fmt.Errorf("validate factory %s: %w", dir, err)
 			}
 			fmt.Fprintf(options.stdout, "Valid factory files in %s\n", dir)
 			return nil

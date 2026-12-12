@@ -1541,13 +1541,23 @@ func (f *Factory) Validate(defaultPipeline string, repositories []string) error 
 	if _, err := def.ResolveVars(nil); err != nil {
 		return fmt.Errorf("default_pipeline %q: %w", defaultPipeline, err)
 	}
+	if err := f.ValidateAutomations(); err != nil {
+		return err
+	}
+	for _, automation := range f.Automations {
+		if !slices.Contains(repositories, automation.Repo) {
+			return fmt.Errorf("automation %s: repository %q is not in github.repositories", automation.Name, automation.Repo)
+		}
+	}
+	return nil
+}
+
+// ValidateAutomations checks pipeline references and inputs without deployment settings.
+func (f *Factory) ValidateAutomations() error {
 	for _, automation := range f.Automations {
 		preset, ok := f.Preset(automation.Preset)
 		if !ok {
 			return fmt.Errorf("automation %s: pipeline %q is not in the factory", automation.Name, automation.Preset)
-		}
-		if !slices.Contains(repositories, automation.Repo) {
-			return fmt.Errorf("automation %s: repository %q is not in github.repositories", automation.Name, automation.Repo)
 		}
 		if _, err := preset.ResolveVars(automation.Vars); err != nil {
 			return fmt.Errorf("automation %s: %w", automation.Name, err)

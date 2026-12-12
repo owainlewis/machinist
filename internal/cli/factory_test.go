@@ -299,6 +299,14 @@ func TestFactoryValidateOffline(t *testing.T) {
 	}
 	validate("default_pipeline", "--config", writeConfigFile(t, dir, "other.yaml", "server:\n  factory: team\ngithub:\n  handle: bot\n"))
 	validate("--config", root, "--config", cfg)
+	automation := "automations/test.md"
+	writeConfigFile(t, root, automation, "---\nrepo: owner/repo\npipeline: missing\n---\nTest.\n")
+	validate("missing", root)
+	writeConfigFile(t, root, automation, "---\nrepo: owner/repo\npipeline: build\nvars:\n  unexpected: value\n---\nTest.\n")
+	validate("unexpected", root)
+	writeConfigFile(t, root, automation, "---\nrepo: owner/repo\npipeline: build\n---\nTest.\n")
+	validate("", root)
+	validate("github.repositories", "--config", cfg)
 	writeConfigFile(t, root, "agents/review.md", "---\nharness: claude\ntypo: true\n---\nReview.\n")
 	validate("review", root)
 	validate("typo", "--config", cfg)
