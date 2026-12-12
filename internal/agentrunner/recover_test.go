@@ -318,6 +318,25 @@ func TestRecoveryTracksWorkspacePreparation(t *testing.T) {
 	}
 }
 
+func TestRecoveryPreservesLegacyRunWithEventsButNoOwners(t *testing.T) {
+	data := t.TempDir()
+	runDir, workDir := leaveRunBehind(t, data)
+	if err := os.WriteFile(filepath.Join(runDir, "events.jsonl"), []byte("{\"type\":\"process.started\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plane := newFakeControlPlane()
+	startRecovery(t, data, plane, 0)
+	waitUntil(t, "poll after recovery", func() bool { return plane.polls.Load() > 0 })
+	if got := plane.completion(lostRun).State; got != "" {
+		t.Fatalf("reported legacy run as %q without ownership evidence", got)
+	}
+	for _, dir := range []string{runDir, workDir} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("legacy run directory lost: %v", err)
+		}
+	}
+}
+
 func TestRecoveryRetriesWorkCleanup(t *testing.T) {
 	data := t.TempDir()
 	runDir := filepath.Join(data, "runs", lostRun)

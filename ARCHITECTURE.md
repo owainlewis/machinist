@@ -190,7 +190,8 @@ its data directory. It stops processes with recorded owner markers across all ru
 reporting cancellations, so a slow report cannot delay stopping another run. A shared lock
 inherited by each step blocks cleanup if its marker is invisible but the lock is still held.
 Recovery retains the run record for the next start when stopping, reporting or workspace
-cleanup fails. This is best-effort cleanup. A process that drops both the marker and the
+cleanup fails. Runs with events but no owner records are left for operator inspection
+after upgrades. This is best-effort cleanup. A process that drops both the marker and the
 inherited file descriptor cannot be identified. The normal lease timeout still applies.
 
 Each poll reports the runner kind (`local`, `docker`, `docker (runsc)`, or `kubernetes`), its

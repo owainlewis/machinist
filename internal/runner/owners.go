@@ -38,8 +38,8 @@ func recordProcessOwner(runDirectory, owner string) error {
 }
 
 // ReadProcessOwners returns the process owners recorded for a run directory. A
-// missing or empty record means no step process of the run was started. A
-// malformed record is an error: the run's processes cannot be accounted for.
+// missing or empty record supplies no evidence of ownership. A malformed
+// record is an error: the run's processes cannot be accounted for.
 func ReadProcessOwners(runDirectory string) ([]string, error) {
 	raw, err := os.ReadFile(filepath.Join(runDirectory, processOwnersFile))
 	if errors.Is(err, fs.ErrNotExist) {

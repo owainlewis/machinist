@@ -186,6 +186,16 @@ func StopRunProcesses(runDirectory string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if len(owners) == 0 {
+		// Older daemons wrote events but no owner records. A live step may
+		// still be using this workspace after an upgrade.
+		if _, err := os.Lstat(filepath.Join(runDirectory, "events.jsonl")); err == nil {
+			return 0, errors.New("run has events but no process owner records")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return 0, err
+		}
+		return 0, nil
+	}
 	killed := 0
 	for _, owner := range owners {
 		pids, err := ownedProcesses(owner)
@@ -211,15 +221,13 @@ func StopRunProcesses(runDirectory string) (int, error) {
 			remaining += len(pids)
 		}
 		if remaining == 0 {
-			if len(owners) > 0 {
-				file, err := os.Open(filepath.Join(runDirectory, processOwnersFile))
-				if err != nil {
-					return killed, err
-				}
-				defer file.Close()
-				if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-					return killed, fmt.Errorf("step owner record is still in use: %w", err)
-				}
+			file, err := os.Open(filepath.Join(runDirectory, processOwnersFile))
+			if err != nil {
+				return killed, err
+			}
+			defer file.Close()
+			if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+				return killed, fmt.Errorf("step owner record is still in use: %w", err)
 			}
 			return killed, nil
 		}
