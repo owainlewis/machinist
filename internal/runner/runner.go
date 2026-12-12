@@ -168,6 +168,10 @@ func Execute(ctx context.Context, options Options) (result Result, returnErr err
 	if err != nil {
 		return completeFailure(&result, log, runDirectory, err)
 	}
+	// Record the owner before the process starts, so a killed runner can find it.
+	if err := recordProcessOwner(runDirectory, processOwner); err != nil {
+		return completeFailure(&result, log, runDirectory, err)
+	}
 	command.Env = append(command.Env, "MACHINIST_PROCESS_OWNER="+processOwner)
 	configureProcess(command)
 
@@ -193,7 +197,7 @@ func Execute(ctx context.Context, options Options) (result Result, returnErr err
 		return completeOutcome(&result, log, runDirectory, StateCancelled, 130, errors.New("run cancelled"))
 	}
 
-	if err := command.Start(); err != nil {
+	if err := startOwnedCommand(command, runDirectory); err != nil {
 		closeFiles(stdinReader, stdinWriter, stdoutReader, stdoutWriter, stderrReader, stderrWriter)
 		return completeFailure(&result, log, runDirectory, fmt.Errorf("start command %q: %w", options.Command.Args[0], err))
 	}

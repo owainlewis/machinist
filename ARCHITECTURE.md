@@ -184,7 +184,15 @@ the control plane: poll, heartbeat, events, and complete. The last three check t
 belongs to that runner's token. A fifth route, `github-token`, gives a local runner a fresh
 GitHub App token before each step. Operator tokens cannot call runner routes. Each run has a
 10-minute lease stored in the database and renewed by heartbeats, so runs outlive control-plane
-restarts and a lost runner's job moves to another runner when the lease expires.
+restarts and a lost runner's job moves to another runner when the lease expires. A local runner
+that restarts after being killed is the exception: before it polls, it recovers each run left in
+its data directory. It stops processes with recorded owner markers across all runs before
+reporting cancellations, so a slow report cannot delay stopping another run. A shared lock
+inherited by each step blocks cleanup if its marker is invisible but the lock is still held.
+Recovery retains the run record for the next start when stopping, reporting or workspace
+cleanup fails. Runs with events but no owner records are left for operator inspection
+after upgrades. This is best-effort cleanup. A process that drops both the marker and the
+inherited file descriptor cannot be identified. The normal lease timeout still applies.
 
 Each poll reports the runner kind (`local`, `docker`, `docker (runsc)`, or `kubernetes`), its
 slot count, and its harnesses. Runs are queued for the `steps` harness. A local runner checks

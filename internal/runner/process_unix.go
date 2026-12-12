@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -158,6 +159,83 @@ func ownedProcesses(owner string) ([]int, error) {
 		}
 	}
 	return result, nil
+}
+
+// A system executable can hide its environment from ps on macOS. Keep a
+// shared lock in the child as independent evidence that a step is still
+// alive. It conveys no write access and is never used to select a PID.
+func startOwnedCommand(cmd *exec.Cmd, dir string) error {
+	file, err := os.Open(filepath.Join(dir, processOwnersFile))
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("lock step owner record: %w", err)
+	}
+	cmd.ExtraFiles = append(cmd.ExtraFiles, file)
+	return cmd.Start()
+}
+
+// StopRunProcesses stops the step processes that a run directory records as
+// owned by a runner that stopped without cleanup. It kills only processes that
+// carry one of the recorded owner tokens, then waits briefly and reports an
+// error if any of them is still running. It returns the number it signalled.
+func StopRunProcesses(runDirectory string) (int, error) {
+	owners, err := ReadProcessOwners(runDirectory)
+	if err != nil {
+		return 0, err
+	}
+	if len(owners) == 0 {
+		// Older daemons wrote events but no owner records. A live step may
+		// still be using this workspace after an upgrade.
+		if _, err := os.Lstat(filepath.Join(runDirectory, "events.jsonl")); err == nil {
+			return 0, errors.New("run has events but no process owner records")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return 0, err
+		}
+		return 0, nil
+	}
+	killed := 0
+	for _, owner := range owners {
+		pids, err := ownedProcesses(owner)
+		if err != nil {
+			return killed, err
+		}
+		for _, pid := range pids {
+			if e := syscall.Kill(pid, syscall.SIGKILL); e == nil {
+				killed++
+			} else if !errors.Is(e, syscall.ESRCH) {
+				return killed, fmt.Errorf("stop owned process %d: %w", pid, e)
+			}
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		remaining := 0
+		for _, owner := range owners {
+			pids, err := ownedProcesses(owner)
+			if err != nil {
+				return killed, err
+			}
+			remaining += len(pids)
+		}
+		if remaining == 0 {
+			file, err := os.Open(filepath.Join(runDirectory, processOwnersFile))
+			if err != nil {
+				return killed, err
+			}
+			defer file.Close()
+			if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+				return killed, fmt.Errorf("step owner record is still in use: %w", err)
+			}
+			return killed, nil
+		}
+		if time.Now().After(deadline) {
+			return killed, fmt.Errorf("%d owned processes are still running", remaining)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // signalProcessGroup sends sig to the command's process group, so a shell
