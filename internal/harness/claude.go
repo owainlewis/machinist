@@ -34,10 +34,10 @@ type event struct {
 	Message struct {
 		Content []block `json:"content"`
 	} `json:"message"`
-	IsError    bool    `json:"is_error"`
-	NumTurns   int     `json:"num_turns"`
-	DurationMS int64   `json:"duration_ms"`
-	TotalCost  float64 `json:"total_cost_usd"`
+	IsError    bool     `json:"is_error"`
+	NumTurns   int      `json:"num_turns"`
+	DurationMS int64    `json:"duration_ms"`
+	TotalCost  *float64 `json:"total_cost_usd"`
 	Usage      struct {
 		Input         int64 `json:"input_tokens"`
 		Output        int64 `json:"output_tokens"`
@@ -76,7 +76,12 @@ func Format(r io.Reader, w io.Writer, cwd string) (*Usage, error) {
 		}
 		if parsed.Type == "result" {
 			u := parsed.Usage
-			usage = &Usage{Tokens: u.Input + u.Output + u.CacheCreation + u.CacheRead, Cost: parsed.TotalCost}
+			usage = &Usage{Tokens: u.Input + u.Output + u.CacheCreation + u.CacheRead}
+			if parsed.TotalCost != nil {
+				usage.Cost = *parsed.TotalCost
+			} else {
+				usage.CostUnknown = usage.Tokens > 0
+			}
 		}
 		return describe(parsed, cwd), true
 	})
@@ -114,8 +119,8 @@ func describe(e event, cwd string) []string {
 		return rateLimit(e)
 	case "result":
 		summary := fmt.Sprintf("Finished after %d turns in %s", e.NumTurns, (time.Duration(e.DurationMS) * time.Millisecond).Round(time.Second))
-		if e.TotalCost > 0 {
-			summary += fmt.Sprintf(", $%.2f", e.TotalCost)
+		if e.TotalCost != nil && *e.TotalCost > 0 {
+			summary += fmt.Sprintf(", $%.2f", *e.TotalCost)
 		}
 		if e.IsError {
 			summary = "Stopped (" + e.Subtype + ") after " + strings.TrimPrefix(summary, "Finished after ")

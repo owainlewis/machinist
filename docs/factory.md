@@ -625,8 +625,14 @@ Finished after 12 turns in 3m10s, $0.42
 
 Lines that start with `▸` are actions. The job page shows the latest one as what a running
 job is doing. `machinist agent` also records the tokens and cost the agent reports, so the
-job page and the dashboard can count them. Codex and agy report tokens but no cost, so their
-steps show the cost as not reported, and a total that leaves them out ends in `+`. An agent
+job page and the dashboard can count them. The runner collects usage at the end of
+a step. The [Run API](run-api.md) adds it to the job totals when the run ends. A zero
+token count during a long build does not tell you whether the agent is idle. Check
+the latest action and step log for progress.
+
+If Claude reports tokens without a price, the step shows “cost not reported”, just
+as it does for Codex and agy. An explicit zero price counts as a known cost. A
+partial total ends in `+`. An agent
 with no `model:` shows the model its harness said it started with. To run some other command from
 a `run` step with the same live lines, wrap it: `machinist agent-log -- <command>`. Output
 that is not Claude Code's stream passes through unchanged.
