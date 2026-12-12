@@ -95,6 +95,14 @@ A step that hits either timeout gets SIGTERM and five seconds to exit cleanly be
 killed. Usage a harness reported before then is kept; one that reports cost only when it
 finishes, such as Claude Code, shows none.
 
+Claude Code can stop background subagents after ten minutes of waiting and still exit
+successfully. For Claude agents, `machinist agent` sets
+[`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`](https://code.claude.com/docs/en/env-vars) to
+`0` unless the step environment already supplies a value. Claude Code 2.1.182 and later
+then wait for background work, subject to Machinist's idle and execution timeouts.
+This setting does not apply to direct shell calls to `claude`. A successful exit alone
+cannot prove a change was made. Check required outputs in a shell step before publishing.
+
 ### Extending pipelines and overriding harness or model
 
 To run the same steps on another harness or model without copying agent prompts or

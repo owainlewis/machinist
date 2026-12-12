@@ -36,7 +36,14 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 			argv, stdin := agent.Command(system, task)
 			usagePath := filepath.Join(control, harness.UsageFile)
 			harness.RecordAgent(usagePath, protocol.Agent{Name: agent.Name, Harness: agent.Harness, Model: agent.Model})
-			code, err := harness.Run(command.Context(), agent.Format(), argv, strings.NewReader(stdin), options.stdout, options.stderr, usagePath)
+			// Claude can stop background work after ten minutes and still exit
+			// successfully. Leave the deadline to the runner unless overridden.
+			var env []string
+			const wait = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"
+			if _, set := os.LookupEnv(wait); agent.Harness == "claude" && !set {
+				env = append(env, wait+"=0")
+			}
+			code, err := harness.Run(command.Context(), agent.Format(), argv, strings.NewReader(stdin), options.stdout, options.stderr, usagePath, env...)
 			if err != nil {
 				return fmt.Errorf("agent %s: %w", agent.Name, err)
 			}
