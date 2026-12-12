@@ -775,11 +775,20 @@ func (s *Server) Serve(ctx context.Context, onListening func(net.Addr)) error {
 	return err
 }
 
+func (s *Server) pruneAuthOnce(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	if err := s.store.PruneExpiredAuth(ctx); err != nil && ctx.Err() == nil && s.log != nil {
+		fmt.Fprintf(s.log, "machinist: auth prune failed: %v\n", err)
+	}
+}
+
 func (s *Server) runAuthPrune(ctx context.Context) {
 	if s.store == nil {
 		return
 	}
-	_ = s.store.PruneExpiredAuth(ctx)
+	s.pruneAuthOnce(ctx)
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
@@ -787,7 +796,7 @@ func (s *Server) runAuthPrune(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			_ = s.store.PruneExpiredAuth(ctx)
+			s.pruneAuthOnce(ctx)
 		}
 	}
 }

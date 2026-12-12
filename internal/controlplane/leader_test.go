@@ -241,3 +241,68 @@ func TestLeaderSupervisorStepsDownAtSafetyMarginOnDBError(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestLeaderSupervisorStepDownRespectsDrainContext(t *testing.T) {
+	fakegh.Install(t, testConfig().GitHub.Handle)
+	store := openTestStore(t)
+
+	s, err := New(testConfig(), store, testFactory(), "v1", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	stepDownTriggered := make(chan struct{}, 1)
+	unblock := make(chan struct{})
+	defer close(unblock)
+
+	s.bgWorkers = func(ctx context.Context) {
+		started <- struct{}{}
+		<-ctx.Done()
+		select {
+		case stepDownTriggered <- struct{}{}:
+		default:
+		}
+		<-unblock // stuck worker during mid-loop step-down
+	}
+	s.leaderCfg = leaderConfig{
+		holderID:        "cp_mid_stuck",
+		ttl:             400 * time.Millisecond,
+		renewInterval:   80 * time.Millisecond,
+		acquireInterval: 50 * time.Millisecond,
+		rpcTimeout:      2 * time.Second,
+		safetyMargin:    150 * time.Millisecond,
+		releaseTimeout:  time.Second,
+		drainTimeout:    100 * time.Millisecond,
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	drainCtx, cancelDrain := context.WithCancel(context.Background())
+	defer cancelDrain()
+	done := make(chan struct{})
+	go func() { defer close(done); s.runLeaderSupervisorWithDrain(ctx, drainCtx) }()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("leader did not start")
+	}
+
+	// Trigger mid-loop step-down by closing the store.
+	_ = store.Close()
+	select {
+	case <-stepDownTriggered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("leader did not attempt mid-loop step-down")
+	}
+
+	// Now simulate shutdown drain budget expiring while worker is stuck.
+	cancel()
+	cancelDrain()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("leader supervisor hung past drainCtx cancellation during mid-loop step-down")
+	}
+}

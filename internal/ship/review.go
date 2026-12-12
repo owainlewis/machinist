@@ -7,12 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 )
 
 // ReviewFile is the file the review step writes in the control directory.
 const ReviewFile = "review.json"
+
+const maxReviewFileBytes = 64 << 10
 
 // The verdicts a review can give.
 const (
@@ -43,10 +44,7 @@ var ErrNoReview = errors.New("the review step wrote no review.json")
 // ReadReview reads and checks review.json in the control directory.
 func ReadReview(control string) (Review, error) {
 	var review Review
-	body, err := os.ReadFile(filepath.Join(control, ReviewFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return review, ErrNoReview
-	}
+	body, err := readBoundedControlFile(filepath.Join(control, ReviewFile), ReviewFile, maxReviewFileBytes, ErrNoReview)
 	if err != nil {
 		return review, err
 	}

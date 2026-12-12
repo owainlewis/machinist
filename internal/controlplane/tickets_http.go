@@ -403,17 +403,34 @@ func (s *Server) childJobViews(ctx context.Context, parentID string, stateOf fun
 	if len(children) == 0 {
 		return nil, nil
 	}
+	childIDs := make([]string, len(children))
+	for i, child := range children {
+		childIDs[i] = child.ID
+	}
+	runsByTicket, err := s.store.RunsByTicketIDs(ctx, childIDs)
+	if err != nil {
+		return nil, err
+	}
+	keysByTicket, err := s.store.RequestKeysByTicketIDs(ctx, childIDs)
+	if err != nil {
+		return nil, err
+	}
+	var messageIDs []string
+	for _, child := range children {
+		if child.State == tickets.StateFailed || child.State == tickets.StateCancelled {
+			messageIDs = append(messageIDs, child.ID)
+		}
+	}
+	messagesByTicket, err := s.store.LatestMessagesByTicketIDs(ctx, messageIDs)
+	if err != nil {
+		return nil, err
+	}
+
 	views := make([]childJobView, 0, len(children))
 	for _, child := range children {
-		runs, err := s.store.Runs(ctx, child.ID)
-		if err != nil {
-			return nil, err
-		}
+		runs := runsByTicket[child.ID]
 		state := stateOf(child, runs)
-		requestKey, err := s.store.RequestKey(ctx, child.ID)
-		if err != nil {
-			return nil, err
-		}
+		requestKey := keysByTicket[child.ID]
 		var runnerName, summary, gateStep, gateMessage string
 		var startedSteps []string
 		if len(runs) > 0 {
@@ -430,11 +447,7 @@ func (s *Server) childJobViews(ctx context.Context, parentID string, stateOf fun
 			}
 		}
 		if summary == "" && (child.State == tickets.StateFailed || child.State == tickets.StateCancelled) {
-			msg, err := s.store.LatestMessage(ctx, child.ID)
-			if err != nil {
-				return nil, err
-			}
-			summary = strings.TrimSpace(msg)
+			summary = strings.TrimSpace(messagesByTicket[child.ID])
 		}
 		if child.State == tickets.StateWaiting && child.Gate != nil {
 			gateStep = child.Gate.Step

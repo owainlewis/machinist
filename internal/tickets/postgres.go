@@ -360,6 +360,25 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE automations ADD COLUMN IF NOT EXISTS base_branch TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		version: 12,
+		statements: []string{
+			`CREATE INDEX IF NOT EXISTS idx_ticket_entries_unposted ON ticket_entries(id) WHERE kind='message' AND posted_at IS NULL`,
+			`CREATE INDEX IF NOT EXISTS idx_tickets_state_created ON tickets(state, created_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_tickets_gate_timeout ON tickets(gate_timeout_at, id) WHERE state='waiting' AND gate_timeout_at IS NOT NULL`,
+			`CREATE INDEX IF NOT EXISTS idx_tickets_open_prs ON tickets(created_at) WHERE pr_number IS NOT NULL AND pr_number > 0 AND (pr_state IS NULL OR pr_state = '' OR pr_state = 'open')`,
+			`CREATE INDEX IF NOT EXISTS idx_runs_ended_at ON runs(ended_at) WHERE ended_at IS NOT NULL`,
+			`CREATE INDEX IF NOT EXISTS idx_tickets_repo_created ON tickets(repo, created_at DESC, id DESC)`,
+			`CREATE INDEX IF NOT EXISTS idx_tickets_merged_at ON tickets(merged_at) WHERE merged_at IS NOT NULL`,
+		},
+	},
+	{
+		version: 13,
+		statements: []string{
+			`ALTER TABLE run_activity_events ADD COLUMN IF NOT EXISTS event_type TEXT NOT NULL DEFAULT ''`,
+			`CREATE INDEX IF NOT EXISTS idx_run_activity_events_step_started ON run_activity_events(run, sequence) WHERE event_type IN ('step.started', 'stage.started', '')`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

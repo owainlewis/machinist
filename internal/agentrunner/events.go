@@ -33,7 +33,11 @@ func (d *Daemon) flushRunEvents(ctx context.Context, runID string) error {
 		Offset int64 `json:"offset"`
 	}
 	var ack checkpoint
-	if body, err := os.ReadFile(cursorPath); err == nil {
+	body, err := os.ReadFile(cursorPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read event acknowledgment: %w", err)
+	}
+	if err == nil {
 		if err = json.Unmarshal(body, &ack); err != nil {
 			return fmt.Errorf("invalid event acknowledgment: %w", err)
 		}
@@ -63,13 +67,40 @@ func (d *Daemon) flushRunEvents(ctx context.Context, runID string) error {
 	reader := bufio.NewReaderSize(file, 128<<10)
 	readOffset, safeOffset, batchEnd := offset, offset, offset
 	save := func(nextCursor, nextOffset int64) error {
-		body, _ := json.Marshal(checkpoint{Cursor: nextCursor, Offset: nextOffset})
-		if err := os.WriteFile(cursorPath+".tmp", body, 0o600); err != nil {
+		body, err := json.Marshal(checkpoint{Cursor: nextCursor, Offset: nextOffset})
+		if err != nil {
 			return err
 		}
-		if err := os.Rename(cursorPath+".tmp", cursorPath); err != nil {
+		tmp, err := os.CreateTemp(filepath.Dir(cursorPath), ".events-ack-*")
+		if err != nil {
 			return err
 		}
+		tmpPath := tmp.Name()
+		cleanup := true
+		defer func() {
+			if cleanup {
+				_ = os.Remove(tmpPath)
+			}
+		}()
+		if err := tmp.Chmod(0o600); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		if _, err := tmp.Write(body); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		if err := tmp.Close(); err != nil {
+			return err
+		}
+		if err := os.Rename(tmpPath, cursorPath); err != nil {
+			return err
+		}
+		cleanup = false
 		cursor, offset = nextCursor, nextOffset
 		return nil
 	}

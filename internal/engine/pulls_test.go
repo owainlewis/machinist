@@ -776,3 +776,63 @@ func TestRerunAfterEndedPRHandlesNewPRAndMultipleReruns(t *testing.T) {
 		}
 	})
 }
+
+func TestReloadStewardFallbackDistinguishesNotFoundFromDBError(t *testing.T) {
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := tickets.Ticket{
+		ID:        "t_steward_err",
+		State:     tickets.StatePRReady,
+		Shipping:  `{"head":"abc"}`,
+		PRStateAt: &now,
+	}
+
+	t.Run("not found is a clean no-op", func(t *testing.T) {
+		_, proceed, err := reloadStewardFallback(t.Context(), func(context.Context, string) (tickets.Ticket, error) {
+			return tickets.Ticket{}, tickets.ErrNotFound
+		}, base, 2)
+		if err != nil || proceed {
+			t.Fatalf("got (proceed=%v, err=%v), want (false, nil)", proceed, err)
+		}
+	})
+
+	t.Run("transient DB error is propagated", func(t *testing.T) {
+		wantErr := errors.New("database locked")
+		_, proceed, err := reloadStewardFallback(t.Context(), func(context.Context, string) (tickets.Ticket, error) {
+			return tickets.Ticket{}, wantErr
+		}, base, 2)
+		if !errors.Is(err, wantErr) || proceed {
+			t.Fatalf("got (proceed=%v, err=%v), want (false, %v)", proceed, err, wantErr)
+		}
+	})
+
+	t.Run("exhausted retries proceeds with refreshed ticket", func(t *testing.T) {
+		exhausted := base
+		exhausted.StewardRetries = 2
+		got, proceed, err := reloadStewardFallback(t.Context(), func(context.Context, string) (tickets.Ticket, error) {
+			return exhausted, nil
+		}, base, 2)
+		if err != nil || !proceed || got.StewardRetries != 2 {
+			t.Fatalf("got (%+v, %v, %v), want exhausted ticket with proceed=true", got, proceed, err)
+		}
+	})
+}
+
+func TestEngineLogfIsSafeForConcurrentWriters(t *testing.T) {
+	var buf bytes.Buffer
+	e := New(Options{Log: &buf})
+	done := make(chan struct{})
+	for i := range 8 {
+		go func(id int) {
+			for j := range 20 {
+				e.logf("worker %d line %d\n", id, j)
+			}
+			done <- struct{}{}
+		}(i)
+	}
+	for range 8 {
+		<-done
+	}
+	if lines := strings.Count(buf.String(), "\n"); lines != 160 {
+		t.Fatalf("logged %d lines, want 160", lines)
+	}
+}

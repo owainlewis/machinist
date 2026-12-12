@@ -23,7 +23,11 @@ slots: 2
 env: [ANTHROPIC_API_KEY, OPENAI_API_KEY]
 
 kubernetes:
+  context: prod-cluster
+  namespace: machinist
   kubeconfig: cluster/config
+  image: ghcr.io/owainlewis/machinist-runner@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  proxy_url: http://egress-proxy:3128
   secret: agent-credentials
   allowed_hosts: [proxy.golang.org]
 `)
@@ -99,6 +103,12 @@ func TestLoadRunnerRejectsInvalidConfiguration(t *testing.T) {
 		{runnerBase + "docker:\n  image: img:latest\n  pids_limit: -5\n", "pids_limit must be positive"},
 		{runnerBase + "docker:\n  image: img:latest\n  env: [BAD=VAR]\n", "invalid environment variable"},
 		{runnerBase + "docker:\n  image: img:latest\n  harnesses: [unknown]\n", "unknown harness"},
+		{runnerBase + "kubernetes:\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n", "kubernetes.context"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: BAD_NS\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n", "kubernetes.namespace"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: BAD_SECRET\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n", "kubernetes.secret"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r:latest\n  proxy_url: http://proxy:3128\n", "kubernetes.image"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:8080\n", "kubernetes.proxy_url"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n  allowed_hosts: [\"https://bad\"]\n", "kubernetes.allowed_hosts"},
 	} {
 		if _, _, err := loadRunnerBody(t, test.body); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Fatalf("%q: error = %v, want %q", test.body, err, test.want)

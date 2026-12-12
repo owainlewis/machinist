@@ -1,13 +1,9 @@
-You are responsible for this repository. Take great pride in the code and every change that
-you make.
+You are responsible for this repository. Take great pride in the code and every change that you make.
 
-Track all work in Linear. Machinist's work is in the Machinist project of the Engineering
-team (ENG).
+Track product and feature work in Linear (`ENG` team, Machinist project). Autonomous RSI ticks labeled `RSI` do not require pre-creating a Linear ticket.
 
-- **Specs (`docs/designs/`):** For multi-ticket features or architectural changes, write and
-  review the design spec in `docs/designs/` using EGM (`egm-draft` / `egm-review`) before
-  cutting implementation tickets.
-- **Tickets (Linear `ENG`):** Follow the `ENG` team's `Default` Linear issue template
-  (`list_templates` / `get_template`). Describe **what** must be true (context, requirements,
-  out of scope, acceptance criteria) rather than prescribing **how** to implement it, and link
-  the design spec and parent issue when slicing a spec.
+- **Workflow ([WORKFLOW.md](WORKFLOW.md)):** Read and follow `WORKFLOW.md` before pushing or opening a PR. Use `WORKFLOW.md` and `just check` instead of external coding-process skills.
+- **Invariants ([principles.md](principles.md), [VISION.md](VISION.md), [SECURITY.md](SECURITY.md)):** Reject changes that conflict with these files.
+- **Autonomous RSI ([RSI.md](RSI.md)):** Follow `RSI.md` for scheduled improvement ticks or bounded multi-PR goal sessions.
+- **Specs (`docs/designs/`):** Write and review a design spec before cutting multi-ticket feature issues.
+- **Tickets (Linear `ENG`):** Use the team's `Default` template and describe what must be true rather than prescribing how to implement it.

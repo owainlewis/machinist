@@ -45,18 +45,78 @@ type Gate struct {
 // ErrNoGate means the control directory has no merge-gate.json.
 var ErrNoGate = errors.New("the merge-gate step wrote no merge-gate.json")
 
+// readBoundedControlFile opens path, ensures it is a regular file within
+// maxBytes, and reads it using io.LimitReader so an oversized agent-written
+// file cannot exhaust memory.
+func readBoundedControlFile(path, name string, maxBytes int, notExistErr error) ([]byte, error) {
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, notExistErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", name)
+	}
+	if info.Size() > int64(maxBytes) {
+		return nil, fmt.Errorf("%s exceeds size limit", name)
+	}
+	body, err := io.ReadAll(io.LimitReader(file, int64(maxBytes)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxBytes {
+		return nil, fmt.Errorf("%s exceeds size limit", name)
+	}
+	return body, nil
+}
+
+func writeControlFileAtomic(path string, body []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".machinist-ship-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(body); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
 // ReadGate reads and strictly validates merge-gate.json in the control directory.
 func ReadGate(control string) (Gate, error) {
 	var gate Gate
-	body, err := os.ReadFile(filepath.Join(control, GateFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return gate, ErrNoGate
-	}
+	body, err := readBoundedControlFile(filepath.Join(control, GateFile), GateFile, maxGateFileBytes, ErrNoGate)
 	if err != nil {
 		return gate, err
-	}
-	if len(body) > maxGateFileBytes {
-		return gate, errors.New("merge-gate.json exceeds size limit")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()

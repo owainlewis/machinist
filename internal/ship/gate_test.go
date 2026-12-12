@@ -311,3 +311,28 @@ func TestMergeCommentsWhenOutcomeChangesOrHeldPRUpdates(t *testing.T) {
 		}
 	})
 }
+
+func TestControlFileReadsEnforceSizeAndTypeLimits(t *testing.T) {
+	dir := t.TempDir()
+	oversized := strings.Repeat("a", maxGateFileBytes+1)
+	if err := os.WriteFile(filepath.Join(dir, GateFile), []byte(oversized), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadGate(dir); err == nil || !strings.Contains(err.Error(), "exceeds size limit") {
+		t.Fatalf("ReadGate oversized err = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ReviewFile), []byte(oversized), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadReview(dir); err == nil || !strings.Contains(err.Error(), "exceeds size limit") {
+		t.Fatalf("ReadReview oversized err = %v", err)
+	}
+
+	dir2 := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir2, GateFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadGate(dir2); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("ReadGate directory err = %v", err)
+	}
+}

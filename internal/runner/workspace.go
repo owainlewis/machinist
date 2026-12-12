@@ -52,6 +52,11 @@ type Workspace struct {
 	Directory   string
 	Control     string
 	Environment []string
+
+	// githubRepository records the repository configured by PrepareWorkspace so
+	// checkpoint restoration can apply scoped GitHub HTTPS credentials for git
+	// fetch without trusting ambient GIT_CONFIG_* overrides.
+	githubRepository string
 }
 
 // PrepareWorkspace makes an empty workspace and writes the prompt beside it.
@@ -73,7 +78,11 @@ func PrepareWorkspace(options WorkspaceOptions) (Workspace, error) {
 		}
 		paths[index] = canonical
 	}
-	workspace := Workspace{Directory: paths[0], Control: paths[1]}
+	workspace := Workspace{
+		Directory:        paths[0],
+		Control:          paths[1],
+		githubRepository: request.Repository,
+	}
 	if err := os.WriteFile(filepath.Join(workspace.Control, "prompt.md"), []byte(request.Prompt), 0o600); err != nil {
 		return Workspace{}, err
 	}
@@ -132,7 +141,7 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 	if err := protocol.ValidateBaseBranch(request.BaseBranch); err != nil {
 		return nil, err
 	}
-	environment := append([]string(nil), options.Environment...)
+	environment := SanitizedEnvironment(options.Environment)
 	environment = append(environment,
 		"HOME="+options.Home,
 		"GIT_CONFIG_GLOBAL=/dev/null",

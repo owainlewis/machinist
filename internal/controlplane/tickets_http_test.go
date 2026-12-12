@@ -65,8 +65,10 @@ func TestCreateTicketBadRequest(t *testing.T) {
 
 func TestListTicketsFiltersNewestFirst(t *testing.T) {
 	f := newFixture(t)
+	now := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
+	f.store.SetClock(func() time.Time { return now })
 	first := f.assign(t, "r1")
-	time.Sleep(2 * time.Millisecond)
+	now = now.Add(time.Second)
 	second := f.assign(t, "r2")
 	if _, _, err := f.store.Apply(t.Context(), second.ID, tickets.StateWorking, tickets.Transition{State: tickets.StateFailed}); err != nil {
 		t.Fatal(err)

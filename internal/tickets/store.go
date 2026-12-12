@@ -2,6 +2,7 @@
 package tickets
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -113,7 +114,7 @@ CREATE TABLE IF NOT EXISTS runners (
 CREATE TABLE IF NOT EXISTS source_cursors (source TEXT NOT NULL, repo TEXT NOT NULL, cursor TEXT NOT NULL, PRIMARY KEY(source, repo));
 CREATE TABLE IF NOT EXISTS tracker_reports (ticket_id TEXT NOT NULL, kind TEXT NOT NULL, reported_at TEXT NOT NULL, PRIMARY KEY(ticket_id, kind));
 CREATE TABLE IF NOT EXISTS ignored_source_keys (key TEXT PRIMARY KEY, created_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS run_activity_events (run TEXT NOT NULL, sequence INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(run, sequence));
+CREATE TABLE IF NOT EXISTS run_activity_events (run TEXT NOT NULL, sequence INTEGER NOT NULL, body TEXT NOT NULL, event_type TEXT NOT NULL DEFAULT '', PRIMARY KEY(run, sequence));
 CREATE TABLE IF NOT EXISTS run_progress (run TEXT PRIMARY KEY, step TEXT NOT NULL DEFAULT '', step_started_at TEXT, action TEXT NOT NULL DEFAULT '', partial TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS run_stages (
   run TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT '',
@@ -629,6 +630,10 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = addColumns(db, "run_activity_events", "event_type TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// Backfill monotonic seq for upgraded SQLite databases, reconcile any
 	// pre-existing duplicate working scheduled tickets before creating the
 	// partial unique index, and install seq indexes (including leading seq
@@ -643,6 +648,14 @@ func openSQLite(path string) (*Store, error) {
 		`CREATE INDEX IF NOT EXISTS idx_runs_queued_seq ON runs(status, kind, seq, id)`,
 		`CREATE INDEX IF NOT EXISTS idx_tickets_source_seq ON tickets(source, seq DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_tickets_parent ON tickets(parent_ticket_id) WHERE parent_ticket_id <> ''`,
+		`CREATE INDEX IF NOT EXISTS idx_ticket_entries_unposted ON ticket_entries(id) WHERE kind='message' AND posted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_tickets_state_created ON tickets(state, created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_tickets_gate_timeout ON tickets(gate_timeout_at, id) WHERE state='waiting' AND gate_timeout_at IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_tickets_open_prs ON tickets(created_at) WHERE pr_number IS NOT NULL AND pr_number > 0 AND (pr_state IS NULL OR pr_state = '' OR pr_state = 'open')`,
+		`CREATE INDEX IF NOT EXISTS idx_runs_ended_at ON runs(ended_at) WHERE ended_at IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_tickets_repo_created ON tickets(repo, created_at DESC, id DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_tickets_merged_at ON tickets(merged_at) WHERE merged_at IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_run_activity_events_step_started ON run_activity_events(run, sequence) WHERE event_type IN ('step.started', 'stage.started', '')`,
 		`UPDATE runs SET status='cancelled' WHERE status='queued' AND ticket_id IN (
 			SELECT t.id FROM tickets t
 			WHERE t.source LIKE 'schedule:%' AND t.state='working'
@@ -715,6 +728,13 @@ func parseTime(value sql.NullString) *time.Time {
 	return &parsed
 }
 
+func parseTimeOrZero(value string) time.Time {
+	if parsed := parseTime(sql.NullString{String: value, Valid: true}); parsed != nil {
+		return *parsed
+	}
+	return time.Time{}
+}
+
 func nullableInt(value int) any {
 	if value == 0 {
 		return nil
@@ -763,15 +783,20 @@ func decodeVars(raw string) (map[string]string, error) {
 
 const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,'')`
 
+const ticketColumnsT = `t.id,t.source,t.origin,t.source_url,t.repo,COALESCE(t.base_branch,''),t.issue_number,t.title,t.state,t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(t.vars,''),t.pr_number,COALESCE(t.previous_pr_number,0),t.created_by,t.human_commits,t.merged_at,t.created_at,t.updated_at,COALESCE(t.pr_state,''),t.pr_state_at,COALESCE(t.shipping,''),COALESCE(t.merge_gate_decision,''),COALESCE(t.merge_gate_risk,''),COALESCE(t.merge_gate_reason,''),COALESCE(t.steward_retries,0),COALESCE(t.gate_step,''),COALESCE(t.gate_message,''),COALESCE(t.gate_details,''),t.gate_waiting_since,t.gate_timeout_at,COALESCE(t.gate_decided_by,''),t.gate_decided_at,COALESCE(t.gate_decision,''),COALESCE(t.gate_reason,''),t.remaining_timeout_ms,COALESCE(t.parent_ticket_id,''),COALESCE(t.merge_sha,'')`
+
 type scanner interface{ Scan(...any) error }
 
-func scanTicket(row scanner) (Ticket, error) {
+func scanTicketWithPrefix(row scanner, prefix ...any) (Ticket, error) {
 	var ticket Ticket
 	var issue, pr, commits, remainingTimeout sql.NullInt64
 	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
 	var runsOn, rawVars, created, updated string
 	var gate Gate
-	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA); err != nil {
+	dest := make([]any, 0, len(prefix)+40)
+	dest = append(dest, prefix...)
+	dest = append(dest, &ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA)
+	if err := row.Scan(dest...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Ticket{}, ErrNotFound
 		}
@@ -789,8 +814,8 @@ func scanTicket(row scanner) (Ticket, error) {
 	}
 	ticket.MergedAt = parseTime(merged)
 	ticket.PRStateAt = parseTime(prStateAt)
-	ticket.CreatedAt = *parseTime(sql.NullString{String: created, Valid: true})
-	ticket.UpdatedAt = *parseTime(sql.NullString{String: updated, Valid: true})
+	ticket.CreatedAt = parseTimeOrZero(created)
+	ticket.UpdatedAt = parseTimeOrZero(updated)
 	gate.WaitingSince = parseTime(gateWaitingSince)
 	gate.TimeoutAt = parseTime(gateTimeoutAt)
 	gate.DecidedAt = parseTime(gateDecidedAt)
@@ -802,6 +827,10 @@ func scanTicket(row scanner) (Ticket, error) {
 		ticket.RemainingTimeoutMillis = &ms
 	}
 	return ticket, nil
+}
+
+func scanTicket(row scanner) (Ticket, error) {
+	return scanTicketWithPrefix(row)
 }
 
 func loadTicket(ctx context.Context, q querier, id string) (Ticket, error) {
@@ -1011,7 +1040,7 @@ func loadEntries(ctx context.Context, q querier, ticketID string) ([]Entry, erro
 		if err := rows.Scan(&entry.ID, &entry.TicketID, &entry.Kind, &entry.Author, &entry.Body, &created, &consumed, &posted); err != nil {
 			return nil, err
 		}
-		entry.CreatedAt = *parseTime(sql.NullString{String: created, Valid: true})
+		entry.CreatedAt = parseTimeOrZero(created)
 		entry.ConsumedByRun = consumed.String
 		entry.PostedAt = parseTime(posted)
 		entries = append(entries, entry)
@@ -2183,53 +2212,68 @@ func (s *Store) QueueRun(ctx context.Context, ticketID, harness string) (Run, er
 	return run, err
 }
 
-// firstAccepted returns the first run the query lists whose ticket accept
-// allows, or ErrNotFound.
-func firstAccepted(ctx context.Context, q querier, query string, arguments []any, accept func(Ticket) bool) (Run, error) {
+type claimCandidate struct {
+	ID       string
+	TicketID string
+	Kind     string
+	Ticket   Ticket
+}
+
+// firstAccepted returns the first queued run whose ticket accept allows, or
+// ErrNotFound. When accept is non-nil it joins tickets in the same query to
+// avoid N+1 per-candidate ticket lookups.
+func firstAccepted(ctx context.Context, q querier, placeholders string, arguments []any, accept func(Ticket) bool) (claimCandidate, error) {
+	if accept == nil {
+		var candidate claimCandidate
+		query := `SELECT id,ticket_id,kind FROM runs WHERE status=? AND kind='agent' AND harness IN (` + placeholders + `) ORDER BY seq ASC, id ASC LIMIT 1`
+		if err := q.QueryRowContext(ctx, query, arguments...).Scan(&candidate.ID, &candidate.TicketID, &candidate.Kind); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return claimCandidate{}, ErrNotFound
+			}
+			return claimCandidate{}, err
+		}
+		return candidate, nil
+	}
+	query := `SELECT r.id,r.ticket_id,r.kind,` + ticketColumnsT + ` FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.status=? AND r.kind='agent' AND r.harness IN (` + placeholders + `) ORDER BY r.seq ASC, r.id ASC`
 	// Page through the queue, so runs this runner cannot take never hide a
 	// run it can behind them.
 	for offset := 0; ; offset += claimPage {
-		runs, err := queryRuns(ctx, q, query+fmt.Sprintf(" LIMIT %d OFFSET %d", claimPage, offset), arguments)
+		rows, err := q.QueryContext(ctx, query+fmt.Sprintf(" LIMIT %d OFFSET %d", claimPage, offset), arguments...)
 		if err != nil {
-			return Run{}, err
+			return claimCandidate{}, err
 		}
-		for _, run := range runs {
-			if accept == nil {
-				return run, nil
-			}
-			ticket, err := loadTicket(ctx, q, run.TicketID)
+		count := 0
+		var matched claimCandidate
+		found := false
+		for rows.Next() {
+			count++
+			var candidate claimCandidate
+			ticket, err := scanTicketWithPrefix(rows, &candidate.ID, &candidate.TicketID, &candidate.Kind)
 			if err != nil {
-				return Run{}, err
+				_ = rows.Close()
+				return claimCandidate{}, err
 			}
-			if accept(ticket) {
-				return run, nil
+			if !found && accept(ticket) {
+				candidate.Ticket = ticket
+				matched = candidate
+				found = true
+				break
 			}
 		}
-		if len(runs) < claimPage {
-			return Run{}, ErrNotFound
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return claimCandidate{}, err
+		}
+		if found {
+			return matched, nil
+		}
+		if count < claimPage {
+			return claimCandidate{}, ErrNotFound
 		}
 	}
 }
 
 // claimPage is how many queued runs a claim reads at a time.
 var claimPage = 500
-
-func queryRuns(ctx context.Context, q querier, query string, arguments []any) ([]Run, error) {
-	rows, err := q.QueryContext(ctx, query, arguments...)
-	if err != nil {
-		return nil, err
-	}
-	runs := []Run{}
-	for rows.Next() {
-		run, err := scanRun(rows)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		runs = append(runs, run)
-	}
-	return runs, errors.Join(rows.Err(), rows.Close())
-}
 
 const maxClaimRetries = 32
 
@@ -2247,10 +2291,9 @@ func (s *Store) ClaimRun(ctx context.Context, runner string, harnesses []string,
 	for _, harness := range harnesses {
 		arguments = append(arguments, harness)
 	}
-	selectQuery := `SELECT ` + runColumns + ` FROM runs WHERE status=? AND kind='agent' AND harness IN (` + placeholders + `) ORDER BY seq ASC, id ASC`
 
 	for range maxClaimRetries {
-		candidate, err := firstAccepted(ctx, s.q(), selectQuery, arguments, accept)
+		candidate, err := firstAccepted(ctx, s.q(), placeholders, arguments, accept)
 		if errors.Is(err, ErrNotFound) {
 			return nil, nil
 		}
@@ -2504,6 +2547,13 @@ func (s *Store) IngestRunEvents(ctx context.Context, runID string, events []json
 		if err != nil {
 			return err
 		}
+		startCursor := cursor
+		type pendingEvent struct {
+			sequence  int64
+			body      string
+			eventType string
+		}
+		pending := make([]pendingEvent, 0, len(events))
 		for _, raw := range events {
 			var event protocol.RunEvent
 			if len(raw) > 128<<10 || json.Unmarshal(raw, &event) != nil || event.Sequence < 1 || event.Type == "" {
@@ -2511,15 +2561,27 @@ func (s *Store) IngestRunEvents(ctx context.Context, runID string, events []json
 			}
 			if event.Sequence <= cursor {
 				var previous string
-				if err = tx.QueryRowContext(ctx, `SELECT body FROM run_activity_events WHERE run=? AND sequence=?`, runID, event.Sequence).Scan(&previous); err != nil {
+				if event.Sequence > startCursor {
+					previous = pending[event.Sequence-startCursor-1].body
+				} else if err = tx.QueryRowContext(ctx, `SELECT body FROM run_activity_events WHERE run=? AND sequence=?`, runID, event.Sequence).Scan(&previous); err != nil {
 					return err
 				}
 				var left, right any
-				_ = json.Unmarshal([]byte(previous), &left)
-				_ = json.Unmarshal(raw, &right)
-				a, _ := json.Marshal(left)
-				b, _ := json.Marshal(right)
-				if string(a) != string(b) {
+				if err := json.Unmarshal([]byte(previous), &left); err != nil {
+					return fmt.Errorf("stored event sequence %d invalid JSON: %w", event.Sequence, err)
+				}
+				if err := json.Unmarshal(raw, &right); err != nil {
+					return errors.New("invalid run event")
+				}
+				a, err := json.Marshal(left)
+				if err != nil {
+					return fmt.Errorf("normalize stored event %d: %w", event.Sequence, err)
+				}
+				b, err := json.Marshal(right)
+				if err != nil {
+					return errors.New("invalid run event")
+				}
+				if !bytes.Equal(a, b) {
 					return errors.New("event sequence payload conflict")
 				}
 				continue
@@ -2527,11 +2589,24 @@ func (s *Store) IngestRunEvents(ctx context.Context, runID string, events []json
 			if event.Sequence != cursor+1 {
 				return fmt.Errorf("event sequence gap after %d", cursor)
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO run_activity_events(run,sequence,body) VALUES(?,?,?)`, runID, event.Sequence, string(raw)); err != nil {
-				return err
-			}
+			pending = append(pending, pendingEvent{sequence: event.Sequence, body: string(raw), eventType: event.Type})
 			cursor = event.Sequence
 			now.note(event)
+		}
+		if len(pending) > 0 {
+			var sb strings.Builder
+			sb.WriteString(`INSERT INTO run_activity_events(run,sequence,body,event_type) VALUES `)
+			args := make([]any, 0, len(pending)*4)
+			for i, ev := range pending {
+				if i > 0 {
+					sb.WriteByte(',')
+				}
+				sb.WriteString(`(?,?,?,?)`)
+				args = append(args, runID, ev.sequence, ev.body, ev.eventType)
+			}
+			if _, err = tx.ExecContext(ctx, sb.String(), args...); err != nil {
+				return err
+			}
 		}
 		return saveProgress(ctx, tx, runID, now)
 	})
@@ -2809,7 +2884,7 @@ func (s *Store) ListTokens(ctx context.Context) ([]TokenInfo, error) {
 		if err := rows.Scan(&info.Name, &info.Role, &info.Scope, &info.Prefix, &created, &used, &revoked); err != nil {
 			return nil, err
 		}
-		info.CreatedAt = *parseTime(sql.NullString{String: created, Valid: true})
+		info.CreatedAt = parseTimeOrZero(created)
 		info.LastUsedAt, info.RevokedAt = parseTime(used), parseTime(revoked)
 		tokens = append(tokens, info)
 	}

@@ -88,7 +88,7 @@ func (e *Engine) runPRChecks(ctx context.Context) {
 			return
 		case err != nil:
 			wait = min(max(wait*2, interval), maxPRBackoff)
-			fmt.Fprintf(e.Log, "machinist: pull requests: %v; next check in %s\n", err, wait)
+			e.logf("machinist: pull requests: %v; next check in %s\n", err, wait)
 		default:
 			wait = interval
 		}
@@ -177,7 +177,7 @@ func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
 		return nil
 	}
 	if state != tickets.PROpen {
-		fmt.Fprintf(e.Log, "machinist: job %s: pull request #%d %s\n", ticket.ID, pr.Number, state)
+		e.logf("machinist: job %s: pull request #%d %s\n", ticket.ID, pr.Number, state)
 		if state == tickets.PRMerged && ticket.State != tickets.StateCancelled && len(update.Triggers) > 0 {
 			e.deliverTriggersBestEffort(ctx, ticket.ID)
 		}
@@ -216,7 +216,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	if err := json.Unmarshal([]byte(ticket.Shipping), &watch); err != nil {
 		// What an older Machinist kept cannot be read, so leave the pull
 		// request for a person rather than guess.
-		fmt.Fprintf(e.Log, "machinist: job %s: pull request #%d: stopped waiting for checks: %v\n", ticket.ID, number, err)
+		e.logf("machinist: job %s: pull request #%d: stopped waiting for checks: %v\n", ticket.ID, number, err)
 		return e.setShipping(ctx, ticket, tickets.Shipped{})
 	}
 	watchForLook := watch
@@ -262,29 +262,28 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 				return err
 			}
 			if requeued {
-				fmt.Fprintf(e.Log, "machinist: job %s: pull request #%d: steward attempt %d/%d: %s; requeueing\n",
+				e.logf("machinist: job %s: pull request #%d: steward attempt %d/%d: %s; requeueing\n",
 					ticket.ID, number, attempt, maxRetries, stewardLogReason(look.Steward))
 				return nil
 			}
-			current, loadErr := e.Store.Ticket(ctx, ticket.ID)
-			if loadErr != nil ||
-				current.State != tickets.StatePRReady ||
-				current.Shipping == "" ||
-				!sameTime(current.PRStateAt, ticket.PRStateAt) ||
-				current.StewardRetries < maxRetries {
+			current, proceed, err := reloadStewardFallback(ctx, e.Store.Ticket, ticket, maxRetries)
+			if err != nil {
+				return err
+			}
+			if !proceed {
 				return nil
 			}
 			ticket = current
 		}
 		if maxRetries > 0 && ticket.StewardRetries >= maxRetries {
-			fmt.Fprintf(e.Log, "machinist: job %s: pull request #%d: steward retries exhausted (%d/%d): %s\n",
+			e.logf("machinist: job %s: pull request #%d: steward retries exhausted (%d/%d): %s\n",
 				ticket.ID, number, ticket.StewardRetries, maxRetries, look.Log)
 			look.Message = stewardExhaustedMessage(look.Message, ticket.StewardRetries, maxRetries)
 			look.Log = ""
 		}
 	}
 	if look.Log != "" {
-		fmt.Fprintf(e.Log, "machinist: job %s: pull request #%d: %s\n", ticket.ID, number, look.Log)
+		e.logf("machinist: job %s: pull request #%d: %s\n", ticket.ID, number, look.Log)
 	}
 	shipped := tickets.Shipped{Message: look.Message, At: e.now()}
 	mergeSHA := ""
@@ -315,7 +314,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		}
 		if e.Reviews != nil {
 			if reviews, err := e.Reviews(ctx, ticket.Repo, number, shipped.At); err != nil {
-				fmt.Fprintf(e.Log, "machinist: job %s: pull request #%d: reviews: %v\n", ticket.ID, number, err)
+				e.logf("machinist: job %s: pull request #%d: reviews: %v\n", ticket.ID, number, err)
 			} else {
 				shipped.Reviews = &reviews
 			}
@@ -332,6 +331,23 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		e.deliverTriggersBestEffort(ctx, updated.ID)
 	}
 	return nil
+}
+
+func reloadStewardFallback(ctx context.Context, load func(context.Context, string) (tickets.Ticket, error), ticket tickets.Ticket, maxRetries int) (tickets.Ticket, bool, error) {
+	current, loadErr := load(ctx, ticket.ID)
+	if loadErr != nil {
+		if errors.Is(loadErr, tickets.ErrNotFound) {
+			return tickets.Ticket{}, false, nil
+		}
+		return tickets.Ticket{}, false, loadErr
+	}
+	if current.State != tickets.StatePRReady ||
+		current.Shipping == "" ||
+		!sameTime(current.PRStateAt, ticket.PRStateAt) ||
+		current.StewardRetries < maxRetries {
+		return tickets.Ticket{}, false, nil
+	}
+	return current, true, nil
 }
 
 func sameTime(a, b *time.Time) bool {

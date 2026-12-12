@@ -710,3 +710,43 @@ test("useSetup clears retrying state when a mutation completes during an in-flig
   assert.match(nextRetryBtn.textContent, /^Retry$/);
   assert.equal(nextRetryBtn.querySelector(".state-working"), null);
 });
+
+test("RouteErrorBoundary catches failed lazy route loads, invokes reload, and resets on route change", { timeout: 30000 }, async context => {
+  const env = await setupDOM(context, { url: "http://localhost/#/jobs" });
+  const { RouteErrorBoundary } = await env.server.ssrLoadModule("/src/components/ui/route-error-boundary.jsx");
+
+  let reloaded = 0;
+  function BrokenRoute() {
+    throw new Error("Failed to fetch dynamically imported module");
+  }
+  function HealthyRoute() {
+    return React.createElement("h1", null, "Healthy");
+  }
+
+  const origConsoleError = console.error;
+  console.error = () => {};
+  let root;
+  try {
+    root = await env.render(
+      React.createElement(RouteErrorBoundary, { resetKey: "jobs", onReload: () => { reloaded += 1; } },
+        React.createElement(BrokenRoute)),
+    );
+  } finally {
+    console.error = origConsoleError;
+  }
+
+  const alert = document.querySelector('.page-error[role="alert"]');
+  assert.ok(alert, "expected ErrorBanner alert on failed route load");
+  assert.match(alert.textContent, /could not be loaded/);
+  await act(async () => { alert.querySelector("button").click(); });
+  assert.equal(reloaded, 1);
+
+  // Navigating to a different route resets the error boundary cleanly.
+  await act(async () => {
+    root.render(
+      React.createElement(RouteErrorBoundary, { resetKey: "dashboard", onReload: () => { reloaded += 1; } },
+        React.createElement(HealthyRoute)),
+    );
+  });
+  assert.equal(document.querySelector("h1")?.textContent, "Healthy");
+});

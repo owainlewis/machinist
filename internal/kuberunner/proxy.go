@@ -2,6 +2,7 @@ package kuberunner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,14 +12,26 @@ import (
 	"time"
 )
 
+var reservedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("2001:db8::/32"),
+}
+
 // PublicAddress excludes internal, metadata, multicast and reserved networks.
 func PublicAddress(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
 		return false
 	}
-	for _, cidr := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "2001:db8::/32"} {
-		if netip.MustParsePrefix(cidr).Contains(ip) {
+	for _, prefix := range reservedPrefixes {
+		if prefix.Contains(ip) {
 			return false
 		}
 	}
@@ -26,6 +39,12 @@ func PublicAddress(ip netip.Addr) bool {
 }
 
 func ProxyHandler(allowed []string) http.Handler {
+	return proxyHandler(allowed, func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	})
+}
+
+func proxyHandler(allowed []string, lookup func(context.Context, string) ([]netip.Addr, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, port, err := net.SplitHostPort(r.Host)
 		if r.Method != "CONNECT" || err != nil || port != "443" {
@@ -45,7 +64,7 @@ func ProxyHandler(allowed []string) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		ips, err := lookup(ctx, host)
 		if err != nil || len(ips) == 0 {
 			http.Error(w, "destination unavailable", http.StatusBadGateway)
 			return
@@ -96,10 +115,17 @@ func ProxyHandler(allowed []string) http.Handler {
 }
 
 func ServeProxy(ctx context.Context, address string, allowed []string) error {
-	server := &http.Server{Addr: address, Handler: ProxyHandler(allowed), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 8192}
-	go func() { <-ctx.Done(); _ = server.Close() }()
+	server := &http.Server{
+		Addr:              address,
+		Handler:           ProxyHandler(allowed),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    8192,
+	}
+	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
+	defer stop()
 	err := server.ListenAndServe()
-	if err == http.ErrServerClosed {
+	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err

@@ -23,6 +23,7 @@ import (
 const (
 	defaultAPIBase     = "https://api.github.com/repos/owainlewis/machinist"
 	defaultReleaseBase = "https://github.com/owainlewis/machinist/releases/download"
+	defaultHTTPTimeout = 2 * time.Minute
 	maxMetadataSize    = 1 << 20
 	maxChecksumsSize   = 1 << 20
 	maxArchiveSize     = 100 << 20
@@ -75,7 +76,7 @@ func (r release) timestamp() time.Time {
 
 func Update(ctx context.Context, options Options) (Result, error) {
 	if options.Client == nil {
-		options.Client = http.DefaultClient
+		options.Client = &http.Client{Timeout: defaultHTTPTimeout}
 	}
 	if options.APIBase == "" {
 		options.APIBase = defaultAPIBase

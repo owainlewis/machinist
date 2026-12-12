@@ -45,7 +45,7 @@ func newMergeCommand(options *commandOptions) *cobra.Command {
 			})
 		},
 	}
-	command.Flags().BoolVar(&withoutReview, "without-review", false, "merge when there is no review.json, for presets with no review step")
+	command.Flags().BoolVar(&withoutReview, "without-review", false, "merge when there is no review.json, for pipelines with no review step")
 	command.Flags().BoolVar(&requireGate, "require-gate", false, "require a valid merge-gate.json before auto-merging")
 	return command
 }

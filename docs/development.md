@@ -26,12 +26,14 @@ go build ./...
 ## Run locally
 
 ```sh
-mkdir -p ../machinist-dev && ./bin/machinist init ../machinist-dev
+mkdir -p ../machinist-dev && ./bin/machinist init --login ../machinist-dev
 ```
 
-Set `github.handle` and `github.repositories` in `../machinist-dev/config.yaml`. Use a
-repository you control and a token for a bot account. Never point experiments at live state.
-`just local` starts the control plane and a runner from that directory:
+Set `github.handle` and `github.repositories` in `../machinist-dev/config.yaml` (or pass `--handle`
+and `--repo` to `machinist init`). Omit `--login` and export `ANTHROPIC_API_KEY` if you want the
+runner to use an API key instead of your local CLI login. Use a repository you control and a token
+for a bot account. Never point experiments at live state. `just local` starts the control plane and
+a runner from that directory:
 
 ```sh
 just local

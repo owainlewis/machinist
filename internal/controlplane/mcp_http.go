@@ -439,7 +439,7 @@ func (s *Server) handleMCPToolCall(r *http.Request, auth tickets.TokenAuth, requ
 	case "deny_job":
 		result, err = s.mcpDenyJob(r, auth, args)
 	case "rerun_job":
-		result, err = s.mcpRerunJob(ctx, auth, args)
+		result, err = s.mcpRerunJob(r, auth, args)
 	case "get_stats":
 		result, err = s.mcpGetStats(ctx, args)
 	default:
@@ -718,18 +718,32 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 		hasMore = page.HasMore
 	}
 
+	matchedIDs := make([]string, len(matched))
+	for i, ticket := range matched {
+		matchedIDs[i] = ticket.ID
+	}
+	runsByTicket, err := s.store.RunsByTicketIDs(ctx, matchedIDs)
+	if err != nil {
+		return nil, err
+	}
+	var runningIDs []string
+	for _, ticket := range matched {
+		if mcpJobState(ticket, runsByTicket[ticket.ID]) == JobRunning {
+			runningIDs = append(runningIDs, ticket.ID)
+		}
+	}
+	stepsByTicket, err := s.store.CurrentStepsByTicketIDs(ctx, runningIDs)
+	if err != nil {
+		return nil, err
+	}
+
 	jobs := make([]mcpJobSummary, 0, len(matched))
 	for _, ticket := range matched {
-		runs, err := s.store.Runs(ctx, ticket.ID)
-		if err != nil {
-			return nil, err
-		}
+		runs := runsByTicket[ticket.ID]
 		state := mcpJobState(ticket, runs)
 		var currentStep string
 		if state == JobRunning {
-			if currentStep, err = s.store.CurrentStep(ctx, ticket.ID); err != nil {
-				return nil, err
-			}
+			currentStep = stepsByTicket[ticket.ID]
 		}
 		jobs = append(jobs, mcpJobSummary{
 			ID:          ticket.ID,
@@ -966,34 +980,14 @@ func (s *Server) mcpCancelJob(r *http.Request, auth tickets.TokenAuth, raw []byt
 }
 
 func (s *Server) mcpApproveJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
-	var args struct {
-		ID     string `json:"id"`
-		Reason string `json:"reason"`
-	}
-	if err := decodeMCPArgs(raw, &args); err != nil {
-		return nil, err
-	}
-	id := strings.TrimSpace(args.ID)
-	if id == "" {
-		return nil, errors.New("id is required")
-	}
-	reason := normalizeGateReason(args.Reason)
-	ctx := r.Context()
-	ticket, err := s.approveGate(ctx, id, auth.Name, reason)
-	if errors.Is(err, tickets.ErrNotFound) {
-		return nil, fmt.Errorf("job %q not found", id)
-	}
-	if errors.Is(err, tickets.ErrNotWaiting) {
-		return nil, fmt.Errorf("job %q is not waiting at a gate", id)
-	}
-	if err != nil {
-		return nil, err
-	}
-	s.audit(r, "gate.approved", auth.ID, auth.Name, ticket.ID, "succeeded")
-	return s.mcpJobDetail(ctx, ticket)
+	return s.mcpDecideGate(r, auth, raw, "gate.approved", s.approveGate)
 }
 
 func (s *Server) mcpDenyJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
+	return s.mcpDecideGate(r, auth, raw, "gate.denied", s.denyGate)
+}
+
+func (s *Server) mcpDecideGate(r *http.Request, auth tickets.TokenAuth, raw []byte, auditEvent string, decide func(context.Context, string, string, string) (tickets.Ticket, error)) (any, error) {
 	var args struct {
 		ID     string `json:"id"`
 		Reason string `json:"reason"`
@@ -1007,7 +1001,7 @@ func (s *Server) mcpDenyJob(r *http.Request, auth tickets.TokenAuth, raw []byte)
 	}
 	reason := normalizeGateReason(args.Reason)
 	ctx := r.Context()
-	ticket, err := s.denyGate(ctx, id, auth.Name, reason)
+	ticket, err := decide(ctx, id, auth.Name, reason)
 	if errors.Is(err, tickets.ErrNotFound) {
 		return nil, fmt.Errorf("job %q not found", id)
 	}
@@ -1017,11 +1011,11 @@ func (s *Server) mcpDenyJob(r *http.Request, auth tickets.TokenAuth, raw []byte)
 	if err != nil {
 		return nil, err
 	}
-	s.audit(r, "gate.denied", auth.ID, auth.Name, ticket.ID, "succeeded")
+	s.audit(r, auditEvent, auth.ID, auth.Name, ticket.ID, "succeeded")
 	return s.mcpJobDetail(ctx, ticket)
 }
 
-func (s *Server) mcpRerunJob(ctx context.Context, auth tickets.TokenAuth, raw []byte) (any, error) {
+func (s *Server) mcpRerunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
 	var args struct {
 		JobID string `json:"job_id"`
 	}
@@ -1032,6 +1026,7 @@ func (s *Server) mcpRerunJob(ctx context.Context, auth tickets.TokenAuth, raw []
 	if id == "" {
 		return nil, errors.New("job_id is required")
 	}
+	ctx := r.Context()
 	ticket, err := s.store.Rerun(ctx, id, auth.Name)
 	if errors.Is(err, tickets.ErrNotFound) {
 		return nil, fmt.Errorf("job %q not found", id)
@@ -1045,6 +1040,7 @@ func (s *Server) mcpRerunJob(ctx context.Context, auth tickets.TokenAuth, raw []
 	if s.engine != nil {
 		s.engine.UnpinBefore(ticket.ID, ticket.UpdatedAt)
 	}
+	s.audit(r, "job.rerun", auth.ID, auth.Name, ticket.ID, "succeeded")
 	return s.mcpJobDetail(ctx, ticket)
 }
 

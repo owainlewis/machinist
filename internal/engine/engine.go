@@ -144,11 +144,21 @@ type pinnedConfig struct {
 type Engine struct {
 	Options
 	mu          sync.RWMutex
+	logMu       sync.Mutex
 	pinned      map[string]pinnedConfig
 	runConfigs  map[string]*runConfig
 	now         func() time.Time
 	sleep       func(context.Context, time.Duration) bool
 	deliverNext time.Time
+}
+
+func (e *Engine) logf(format string, args ...any) {
+	if e.Log == nil {
+		return
+	}
+	e.logMu.Lock()
+	defer e.logMu.Unlock()
+	fmt.Fprintf(e.Log, format, args...)
 }
 
 func New(options Options) *Engine {
@@ -371,7 +381,7 @@ func (e *Engine) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			if err := e.Tick(ctx); err != nil && ctx.Err() == nil {
-				fmt.Fprintf(e.Log, "machinist: engine: %v\n", err)
+				e.logf("machinist: engine: %v\n", err)
 			}
 		}
 	}
@@ -814,19 +824,19 @@ func (e *Engine) resolveTriggers(ctx context.Context, fac *factory.Factory, pare
 		return nil
 	}
 	if fac == nil {
-		fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: factory is not configured\n", parent.ID, run.ID)
+		e.logf("machinist: ignoring triggers for job %s run %s: factory is not configured\n", parent.ID, run.ID)
 		return nil
 	}
 	parentPreset, ok := fac.Preset(parent.Agent)
 	if !ok {
-		fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: parent preset %q not found\n", parent.ID, run.ID, parent.Agent)
+		e.logf("machinist: ignoring triggers for job %s run %s: parent preset %q not found\n", parent.ID, run.ID, parent.Agent)
 		return nil
 	}
 	minStepIdx := 0
 	if run.ResumeFromStep != "" {
 		minStepIdx = presetStepIndex(parentPreset.Steps, run.ResumeFromStep)
 		if minStepIdx < 0 {
-			fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: resume step %q not in preset %q\n", parent.ID, run.ID, run.ResumeFromStep, parent.Agent)
+			e.logf("machinist: ignoring triggers for job %s run %s: resume step %q not in preset %q\n", parent.ID, run.ID, run.ResumeFromStep, parent.Agent)
 			return nil
 		}
 	}
@@ -840,11 +850,11 @@ func (e *Engine) resolveTriggers(ctx context.Context, fac *factory.Factory, pare
 	if runStatus == tickets.RunWaiting {
 		gateIdx := presetStepIndex(parentPreset.Steps, gateStepName)
 		if gateStepName == "" || gateIdx < minStepIdx || gateIdx >= len(parentPreset.Steps) || parentPreset.Steps[gateIdx].Gate == nil {
-			fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: waiting gate step %q not declared in preset %q\n", parent.ID, run.ID, gateStepName, parent.Agent)
+			e.logf("machinist: ignoring triggers for job %s run %s: waiting gate step %q not declared in preset %q\n", parent.ID, run.ID, gateStepName, parent.Agent)
 			return nil
 		}
 		if gateIdx != maxStepIdx {
-			fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: waiting gate step %q skipped earlier gate %q in preset %q\n", parent.ID, run.ID, gateStepName, parentPreset.Steps[maxStepIdx].Name, parent.Agent)
+			e.logf("machinist: ignoring triggers for job %s run %s: waiting gate step %q skipped earlier gate %q in preset %q\n", parent.ID, run.ID, gateStepName, parentPreset.Steps[maxStepIdx].Name, parent.Agent)
 			return nil
 		}
 	}
@@ -867,16 +877,16 @@ func (e *Engine) resolveTriggers(ctx context.Context, fac *factory.Factory, pare
 		seen[trig.Step] = struct{}{}
 		declared, ok := allowed[trig.Step]
 		if !ok {
-			fmt.Fprintf(e.Log, "machinist: ignoring unauthorized trigger step %q for job %s run %s (preset %q)\n", trig.Step, parent.ID, run.ID, parent.Agent)
+			e.logf("machinist: ignoring unauthorized trigger step %q for job %s run %s (preset %q)\n", trig.Step, parent.ID, run.ID, parent.Agent)
 			continue
 		}
 		if trig.Preset != declared.Preset || !maps.Equal(trig.Vars, declared.Vars) {
-			fmt.Fprintf(e.Log, "machinist: ignoring mismatched trigger step %q for job %s run %s (got preset %q, want %q)\n", trig.Step, parent.ID, run.ID, trig.Preset, declared.Preset)
+			e.logf("machinist: ignoring mismatched trigger step %q for job %s run %s (got preset %q, want %q)\n", trig.Step, parent.ID, run.ID, trig.Preset, declared.Preset)
 			continue
 		}
 		targetPreset, ok := fac.Preset(declared.Preset)
 		if !ok {
-			fmt.Fprintf(e.Log, "machinist: ignoring trigger step %q for job %s run %s: target preset %q not found\n", trig.Step, parent.ID, run.ID, declared.Preset)
+			e.logf("machinist: ignoring trigger step %q for job %s run %s: target preset %q not found\n", trig.Step, parent.ID, run.ID, declared.Preset)
 			continue
 		}
 		if !promptLoaded {
@@ -922,7 +932,7 @@ func (e *Engine) resolveOnMerge(ctx context.Context, fac *factory.Factory, paren
 	for idx, spec := range parentPreset.OnMerge {
 		targetPreset, ok := fac.Preset(spec.Preset)
 		if !ok {
-			fmt.Fprintf(e.Log, "machinist: ignoring on_merge[%d] for job %s: target preset %q not found\n", idx, parent.ID, spec.Preset)
+			e.logf("machinist: ignoring on_merge[%d] for job %s: target preset %q not found\n", idx, parent.ID, spec.Preset)
 			continue
 		}
 		childVars := buildChildVars(parent.Vars, targetPreset, spec.Vars)
@@ -962,7 +972,7 @@ func (e *Engine) deliverTriggersBestEffort(ctx context.Context, parentTicketID s
 	pending, err := e.Store.PendingTriggersForParent(ctx, parentTicketID)
 	if err != nil {
 		if ctx.Err() == nil {
-			fmt.Fprintf(e.Log, "machinist: load pending triggers for job %s: %v\n", parentTicketID, err)
+			e.logf("machinist: load pending triggers for job %s: %v\n", parentTicketID, err)
 		}
 		return
 	}
@@ -992,13 +1002,13 @@ func (e *Engine) deliverPendingTriggers(ctx context.Context, pending []tickets.P
 		})
 		if err != nil {
 			if errors.Is(err, ErrPermanentTrigger) {
-				fmt.Fprintf(e.Log, "machinist: drop invalid trigger %s -> preset %s for job %s: %v\n", item.SourceKey, item.Preset, item.ParentTicketID, err)
+				e.logf("machinist: drop invalid trigger %s -> preset %s for job %s: %v\n", item.SourceKey, item.Preset, item.ParentTicketID, err)
 				if markErr := e.Store.MarkTriggerDelivered(ctx, item.SourceKey); markErr != nil {
 					failures = append(failures, fmt.Errorf("mark dropped trigger %s: %w", item.SourceKey, markErr))
 				}
 				continue
 			}
-			fmt.Fprintf(e.Log, "machinist: trigger %s -> preset %s for job %s: %v\n", item.SourceKey, item.Preset, item.ParentTicketID, err)
+			e.logf("machinist: trigger %s -> preset %s for job %s: %v\n", item.SourceKey, item.Preset, item.ParentTicketID, err)
 			failures = append(failures, fmt.Errorf("trigger %s: %w", item.SourceKey, err))
 			continue
 		}

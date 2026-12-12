@@ -150,6 +150,8 @@ func TestRepositoriesRouteTellsTheUIItIsSignedIn(t *testing.T) {
 
 func TestHeartbeatKeepsABusyRunnerInTheList(t *testing.T) {
 	f := newFixture(t)
+	now := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
+	f.store.SetClock(func() time.Time { return now })
 	run := f.queueRun(t)
 	contact := func() tickets.Runner {
 		runners, _, err := f.store.Fleet(t.Context())
@@ -159,7 +161,7 @@ func TestHeartbeatKeepsABusyRunnerInTheList(t *testing.T) {
 		return runners[0]
 	}
 	before := contact().LastContact
-	time.Sleep(2 * time.Millisecond)
+	now = now.Add(time.Second)
 	if response, body := f.call(t, http.MethodPost, "/api/v1/runs/"+run.RunID+"/heartbeat", f.token, nil); response.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d: %s", response.StatusCode, body)
 	}

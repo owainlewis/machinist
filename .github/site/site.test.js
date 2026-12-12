@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { BENCH_STATIONS, LAYERS, PROJECTIONS, STOCK_NAMES, computeLayerPositions, nextStock, progressForStage, projectionSpec, stageForProgress } from './assembly.js';
+import { THEMES, projectPoint, themePalette } from './engine3d.js';
 import { layout, pageName, pages } from './layout.js';
 import { fallbackCopy, selectCommand, toggleSound } from './site.js';
 
@@ -150,14 +152,14 @@ test('the site and README show only the harnesses Machinist supports, with their
   }
 });
 
-test('public identity matches the web app: Inter, indigo and the stacked-runs mark, dark only', async () => {
+test('public identity matches the web app: Inter, Heroku purple and the stacked-runs mark, dark only', async () => {
   const source = await read('./index.html');
   const styles = await read('./styles.css');
   const app = await read('../../internal/controlplane/web/src/styles.css');
   const mark = await read('./favicon.svg');
   const socialCard = await read('./social-card.svg');
 
-  for (const token of ['--background: #131418', '--surface: #181a1f', '--border: #292b33', '--primary: #5e6ad2']) {
+  for (const token of ['--background: #131418', '--surface: #181a1f', '--border: #292b33', '--primary: #6e49c9']) {
     assert.ok(app.includes(token), `web app still uses ${token}`);
     assert.ok(styles.includes(token), `site uses ${token}`);
   }
@@ -166,9 +168,9 @@ test('public identity matches the web app: Inter, indigo and the stacked-runs ma
   assert.match(source, /<meta name="color-scheme" content="dark">/);
   assert.doesNotMatch(source, /technical-drawings|fonts\.googleapis\.com|machinist-bot/);
   assert.doesNotMatch(styles, /Manrope|Newsreader|#1d6683/);
-  assert.match(mark, /#4c6ef5/);
+  assert.match(mark, /#6e49c9/);
   assert.match(socialCard, /width="1200" height="630"/);
-  assert.match(socialCard, /#4c6ef5/);
+  assert.match(socialCard, /#6e49c9/);
 });
 
 test('the site, README, web app and social card all use the same stacked-runs mark', async () => {
@@ -241,4 +243,45 @@ test('every page shares the header and footer, marks itself in the nav and links
     }
     assert.doesNotMatch(html, /—/);
   }
+});
+
+test('exploded assembly math maps scroll progress monotonically across all 5 layers and overview', () => {
+  assert.equal(LAYERS.length, 6);
+  assert.equal(BENCH_STATIONS.length, 5);
+  assert.equal(stageForProgress(0), 1);
+  assert.equal(stageForProgress(0.31), 2);
+  assert.equal(stageForProgress(0.48), 3);
+  assert.equal(stageForProgress(0.65), 4);
+  assert.equal(stageForProgress(0.81), 5);
+  assert.equal(stageForProgress(1), 6);
+
+  for (let stage = 1; stage <= 6; stage += 1) {
+    assert.equal(stageForProgress(progressForStage(stage)), stage, `stage ${stage} round-trips cleanly`);
+  }
+
+  const locked = computeLayerPositions(0, 1);
+  const exploded = computeLayerPositions(1, 6);
+  assert.equal(locked.length, 5);
+  assert.equal(exploded.length, 5);
+  assert.ok(exploded[0].z > locked[0].z, 'top layer lifts on scroll');
+  assert.ok(exploded[4].z < locked[4].z, 'bottom layer drops on scroll');
+  assert.ok(exploded[0].z > exploded[1].z && exploded[1].z > exploded[2].z && exploded[2].z > exploded[3].z && exploded[3].z > exploded[4].z, 'layers stay strictly ordered in Z');
+  assert.deepEqual(Object.keys(PROJECTIONS).sort(), ['axon', 'plan', 'section']);
+  assert.equal(projectionSpec('section').rx, 83);
+  assert.equal(projectionSpec('unknown').rx, PROJECTIONS.axon.rx);
+
+  const cam = { cx: 300, cy: 250, yaw: -0.66, pitch: 0.56, fov: 900, dist: 760 };
+  const top = projectPoint(0, 120, 0, cam);
+  const bot = projectPoint(0, -120, 0, cam);
+  assert.ok(top.sy < bot.sy, 'higher 3D Y projects above lower 3D Y on screen');
+
+  assert.deepEqual(STOCK_NAMES, ['obsidian', 'vellum', 'cyanotype']);
+  assert.equal(nextStock('obsidian'), 'vellum');
+  assert.equal(nextStock('vellum'), 'cyanotype');
+  assert.equal(nextStock('cyanotype'), 'obsidian');
+  for (const stock of STOCK_NAMES) {
+    assert.ok(THEMES[stock]?.signal, `${stock} theme defines signal accent`);
+    assert.equal(themePalette(stock), THEMES[stock]);
+  }
+  assert.equal(themePalette('unknown'), THEMES.obsidian);
 });

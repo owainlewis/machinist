@@ -210,40 +210,7 @@ func (s *Store) CreateTokenSession(ctx context.Context, tokenID, userAgent, ipAd
 	if strings.TrimSpace(tokenID) == "" {
 		return "", Session{}, errors.New("token ID is required")
 	}
-	idHex, err := randomHex(16)
-	if err != nil {
-		return "", Session{}, err
-	}
-	secretHex, err := randomHex(32)
-	if err != nil {
-		return "", Session{}, err
-	}
-	id := "ses_" + idHex
-	secret := SessionPrefix + secretHex
-	now := s.now().UTC()
-	idleExp := now.Add(SessionIdleTTL)
-	absExp := now.Add(SessionAbsoluteTTL)
-	ua := truncateField(userAgent, 512)
-	ip := truncateField(ipAddress, 128)
-	_, err = s.q().ExecContext(ctx,
-		`INSERT INTO sessions(id,token_hash,auth_method,user_id,token_id,user_agent,ip_address,created_at,last_seen_at,idle_expires_at,expires_at)
-		 VALUES(?,?,?,NULL,?,?,?,?,?,?,?)`,
-		id, hashToken(secret), AuthMethodToken, tokenID, ua, ip, stamp(now), stamp(now), stamp(idleExp), stamp(absExp),
-	)
-	if err != nil {
-		return "", Session{}, err
-	}
-	return secret, Session{
-		ID:            id,
-		AuthMethod:    AuthMethodToken,
-		TokenID:       tokenID,
-		UserAgent:     ua,
-		IPAddress:     ip,
-		CreatedAt:     now,
-		LastSeenAt:    now,
-		IdleExpiresAt: idleExp,
-		ExpiresAt:     absExp,
-	}, nil
+	return s.createSession(ctx, AuthMethodToken, "", tokenID, userAgent, ipAddress)
 }
 
 // CreateUserSession creates a browser session backed by a human user account.
@@ -252,6 +219,10 @@ func (s *Store) CreateUserSession(ctx context.Context, userID, userAgent, ipAddr
 	if strings.TrimSpace(userID) == "" {
 		return "", Session{}, errors.New("user ID is required")
 	}
+	return s.createSession(ctx, AuthMethodGitHub, userID, "", userAgent, ipAddress)
+}
+
+func (s *Store) createSession(ctx context.Context, authMethod, userID, tokenID, userAgent, ipAddress string) (string, Session, error) {
 	idHex, err := randomHex(16)
 	if err != nil {
 		return "", Session{}, err
@@ -269,16 +240,17 @@ func (s *Store) CreateUserSession(ctx context.Context, userID, userAgent, ipAddr
 	ip := truncateField(ipAddress, 128)
 	_, err = s.q().ExecContext(ctx,
 		`INSERT INTO sessions(id,token_hash,auth_method,user_id,token_id,user_agent,ip_address,created_at,last_seen_at,idle_expires_at,expires_at)
-		 VALUES(?,?,?,?,NULL,?,?,?,?,?,?)`,
-		id, hashToken(secret), AuthMethodGitHub, userID, ua, ip, stamp(now), stamp(now), stamp(idleExp), stamp(absExp),
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		id, hashToken(secret), authMethod, nullable(userID), nullable(tokenID), ua, ip, stamp(now), stamp(now), stamp(idleExp), stamp(absExp),
 	)
 	if err != nil {
 		return "", Session{}, err
 	}
 	return secret, Session{
 		ID:            id,
-		AuthMethod:    AuthMethodGitHub,
+		AuthMethod:    authMethod,
 		UserID:        userID,
+		TokenID:       tokenID,
 		UserAgent:     ua,
 		IPAddress:     ip,
 		CreatedAt:     now,
@@ -484,10 +456,10 @@ func scanSessions(rows *sql.Rows) ([]Session, error) {
 		}
 		sess.UserID = userID.String
 		sess.TokenID = tokenID.String
-		sess.CreatedAt = *parseTime(sql.NullString{String: created, Valid: true})
-		sess.LastSeenAt = *parseTime(sql.NullString{String: lastSeen, Valid: true})
-		sess.IdleExpiresAt = *parseTime(sql.NullString{String: idleExp, Valid: true})
-		sess.ExpiresAt = *parseTime(sql.NullString{String: absExp, Valid: true})
+		sess.CreatedAt = parseTimeOrZero(created)
+		sess.LastSeenAt = parseTimeOrZero(lastSeen)
+		sess.IdleExpiresAt = parseTimeOrZero(idleExp)
+		sess.ExpiresAt = parseTimeOrZero(absExp)
 		out = append(out, sess)
 	}
 	return out, rows.Err()
@@ -548,8 +520,8 @@ func (s *Store) ConsumeOAuthTransaction(ctx context.Context, secret string) (OAu
 		return OAuthTransaction{}, err
 	}
 	out.InviteID = inviteID.String
-	out.ExpiresAt = *parseTime(sql.NullString{String: expiresStr, Valid: true})
-	out.CreatedAt = *parseTime(sql.NullString{String: createdStr, Valid: true})
+	out.ExpiresAt = parseTimeOrZero(expiresStr)
+	out.CreatedAt = parseTimeOrZero(createdStr)
 	return out, nil
 }
 
@@ -661,8 +633,8 @@ func (s *Store) ListPendingInvites(ctx context.Context) ([]Invite, error) {
 		if err := rows.Scan(&inv.ID, &inv.Role, &inv.GitHubLogin, &inv.Email, &inv.CreatedBy, &expStr, &createdStr); err != nil {
 			return nil, err
 		}
-		inv.ExpiresAt = *parseTime(sql.NullString{String: expStr, Valid: true})
-		inv.CreatedAt = *parseTime(sql.NullString{String: createdStr, Valid: true})
+		inv.ExpiresAt = parseTimeOrZero(expStr)
+		inv.CreatedAt = parseTimeOrZero(createdStr)
 		invites = append(invites, inv)
 	}
 	return invites, rows.Err()
@@ -720,7 +692,7 @@ func (s *Store) RegenerateInvite(ctx context.Context, id string) (Invite, string
 		if _, err := tx.ExecContext(ctx, `UPDATE invites SET token_hash=?, expires_at=? WHERE id=?`, hashToken(secret), stamp(exp), id); err != nil {
 			return err
 		}
-		inv.CreatedAt = *parseTime(sql.NullString{String: createdStr, Valid: true})
+		inv.CreatedAt = parseTimeOrZero(createdStr)
 		inv.ExpiresAt = exp
 		return nil
 	})
@@ -751,8 +723,8 @@ func (s *Store) ValidateInviteSecret(ctx context.Context, secret string) (Invite
 	if err != nil {
 		return Invite{}, err
 	}
-	inv.ExpiresAt = *parseTime(sql.NullString{String: expStr, Valid: true})
-	inv.CreatedAt = *parseTime(sql.NullString{String: createdStr, Valid: true})
+	inv.ExpiresAt = parseTimeOrZero(expStr)
+	inv.CreatedAt = parseTimeOrZero(createdStr)
 	return inv, nil
 }
 
@@ -813,8 +785,8 @@ func (s *Store) ResolveGitHubLogin(ctx context.Context, profile GitHubProfile, b
 		}
 		if err == nil {
 			u.DisabledAt = parseTime(disabled)
-			u.CreatedAt = *parseTime(sql.NullString{String: createdStr, Valid: true})
-			u.UpdatedAt = *parseTime(sql.NullString{String: updatedStr, Valid: true})
+			u.CreatedAt = parseTimeOrZero(createdStr)
+			u.UpdatedAt = parseTimeOrZero(updatedStr)
 			if u.DisabledAt != nil {
 				result = GitHubLoginResult{User: u, Outcome: "denied_disabled"}
 				retErr = ErrUserDisabled
@@ -1004,8 +976,8 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 		u.GitHubID = ghID.String
 		u.DisabledAt = parseTime(disabled)
 		u.LastSeenAt = parseTime(lastSeen)
-		u.CreatedAt = *parseTime(sql.NullString{String: createdStr, Valid: true})
-		u.UpdatedAt = *parseTime(sql.NullString{String: updatedStr, Valid: true})
+		u.CreatedAt = parseTimeOrZero(createdStr)
+		u.UpdatedAt = parseTimeOrZero(updatedStr)
 		users = append(users, u)
 	}
 	return users, rows.Err()
@@ -1039,8 +1011,8 @@ func (s *Store) FindUserByIDOrLogin(ctx context.Context, idOrLogin string) (User
 	}
 	u.GitHubID = ghID.String
 	u.DisabledAt = parseTime(disabled)
-	u.CreatedAt = *parseTime(sql.NullString{String: createdStr, Valid: true})
-	u.UpdatedAt = *parseTime(sql.NullString{String: updatedStr, Valid: true})
+	u.CreatedAt = parseTimeOrZero(createdStr)
+	u.UpdatedAt = parseTimeOrZero(updatedStr)
 	return u, nil
 }
 
@@ -1083,7 +1055,7 @@ func (s *Store) UpdateUser(ctx context.Context, id string, role *string, disable
 		}
 		updated.GitHubID = ghID.String
 		updated.DisabledAt = parseTime(curDis)
-		updated.CreatedAt = *parseTime(sql.NullString{String: createdStr, Valid: true})
+		updated.CreatedAt = parseTimeOrZero(createdStr)
 
 		nextRole := updated.Role
 		if role != nil {

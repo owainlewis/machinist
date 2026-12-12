@@ -53,31 +53,48 @@ func newRootCommand(options *commandOptions) *cobra.Command {
 		SilenceUsage:  true,
 	}
 	root.PersistentFlags().StringVar(&options.configPath, "config", "", "configuration file (default config.yaml or runner.yaml in the current directory)")
-	root.AddCommand(newInitCommand(options))
-	root.AddCommand(newFactoryCommand(options))
-	root.AddCommand(newStartCommand(options))
-	root.AddCommand(newReloadCommand(options))
-	root.AddCommand(newRunnerCommand(options))
-	root.AddCommand(newTokenCommand(options))
-	root.AddCommand(newInviteCommand(options))
-	root.AddCommand(newUserCommand(options))
-	root.AddCommand(newUpdateCommand(options))
-	root.AddCommand(newKubernetesCommand(options))
-	root.AddCommand(newSandboxCommand(options))
-	root.AddCommand(newAgentLogCommand(options))
-	root.AddCommand(newAgentCommand(options))
-	root.AddCommand(newPushCommand(options))
-	root.AddCommand(newMergeCommand(options))
-	root.AddCommand(newVerdictCommand(options))
-	root.AddCommand(newGateCommand(options))
-	root.AddCommand(&cobra.Command{
-		Use:   "version",
-		Short: "Print the Machinist version",
-		Args:  cobra.NoArgs,
-		Run: func(_ *cobra.Command, _ []string) {
-			fmt.Fprintln(options.stdout, options.version)
+	root.AddGroup(
+		&cobra.Group{ID: "core", Title: "Core Commands:"},
+		&cobra.Group{ID: "admin", Title: "Administration Commands:"},
+		&cobra.Group{ID: "steps", Title: "Pipeline Step Helpers:"},
+	)
+	addGrouped := func(groupID string, cmds ...*cobra.Command) {
+		for _, cmd := range cmds {
+			cmd.GroupID = groupID
+			root.AddCommand(cmd)
+		}
+	}
+	addGrouped("core",
+		newInitCommand(options),
+		newStartCommand(options),
+		newReloadCommand(options),
+		newRunnerCommand(options),
+	)
+	addGrouped("admin",
+		newTokenCommand(options),
+		newInviteCommand(options),
+		newUserCommand(options),
+		newFactoryCommand(options),
+		newKubernetesCommand(options),
+		newUpdateCommand(options),
+		&cobra.Command{
+			Use:   "version",
+			Short: "Print the Machinist version",
+			Args:  cobra.NoArgs,
+			Run: func(_ *cobra.Command, _ []string) {
+				fmt.Fprintln(options.stdout, options.version)
+			},
 		},
-	})
+	)
+	addGrouped("steps",
+		newAgentCommand(options),
+		newAgentLogCommand(options),
+		newPushCommand(options),
+		newMergeCommand(options),
+		newVerdictCommand(options),
+		newGateCommand(options),
+	)
+	root.AddCommand(newSandboxCommand(options))
 	return root
 }
 

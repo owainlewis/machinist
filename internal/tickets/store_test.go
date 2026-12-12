@@ -1768,3 +1768,52 @@ func TestIssueContentionOnRerunAndReplyReturnsErrStillWorking(t *testing.T) {
 		}
 	})
 }
+
+func TestIngestRunEventsBatchDuplicateAndConflict(t *testing.T) {
+	ctx := t.Context()
+	store := openStore(t)
+	ticket := createTicket(t, store, "ingest-batch-dup")
+	if _, err := store.QueueRun(ctx, ticket.ID, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := store.ClaimRun(ctx, "runner-1", []string{"claude"}, time.Now().Add(time.Hour), nil)
+	if err != nil || claim == nil {
+		t.Fatalf("ClaimRun = (%v, %v)", claim, err)
+	}
+
+	ev1 := json.RawMessage(`{"sequence":1,"type":"step.started","step":"implement"}`)
+	ev2 := json.RawMessage(`{"sequence":2,"type":"step.output","step":"implement","data":"aGk="}`)
+	ev2Dup := json.RawMessage(`{"type":"step.output","sequence":2,"data":"aGk=","step":"implement"}`)
+	ev2Conflict := json.RawMessage(`{"sequence":2,"type":"step.output","step":"implement","data":"Ynll"}`)
+
+	cursor, err := store.IngestRunEvents(ctx, claim.Run.ID, []json.RawMessage{ev1, ev2, ev2Dup})
+	if err != nil || cursor != 2 {
+		t.Fatalf("IngestRunEvents with in-batch duplicate = (%d, %v), want (2, nil)", cursor, err)
+	}
+	page, err := store.RunEvents(ctx, claim.Run.ID, 0)
+	if err != nil || len(page.Events) != 2 || page.Cursor != 2 {
+		t.Fatalf("RunEvents = (%+v, %v), want 2 events", page, err)
+	}
+
+	// Conflicting duplicate within the same batch must fail and leave stored events unchanged.
+	ev3 := json.RawMessage(`{"sequence":3,"type":"step.output","step":"implement","data":"b2s="}`)
+	ev3Conflict := json.RawMessage(`{"sequence":3,"type":"step.output","step":"implement","data":"bm8="}`)
+	if _, err := store.IngestRunEvents(ctx, claim.Run.ID, []json.RawMessage{ev3, ev3Conflict}); err == nil {
+		t.Fatal("expected conflict error for conflicting in-batch duplicate")
+	}
+	if _, err := store.IngestRunEvents(ctx, claim.Run.ID, []json.RawMessage{ev2Conflict}); err == nil {
+		t.Fatal("expected conflict error for conflicting replay against stored event")
+	}
+	page, err = store.RunEvents(ctx, claim.Run.ID, 0)
+	if err != nil || len(page.Events) != 2 || page.Cursor != 2 {
+		t.Fatalf("RunEvents after rejected batch = (%+v, %v), want 2 events", page, err)
+	}
+
+	// Corrupt stored JSON must return an error instead of collapsing to "null" and matching.
+	if _, err := store.q().ExecContext(ctx, `UPDATE run_activity_events SET body='{' WHERE run=? AND sequence=1`, claim.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.IngestRunEvents(ctx, claim.Run.ID, []json.RawMessage{ev1}); err == nil || !strings.Contains(err.Error(), "invalid JSON") {
+		t.Fatalf("expected invalid JSON error for corrupt stored event, got: %v", err)
+	}
+}

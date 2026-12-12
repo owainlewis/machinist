@@ -1,25 +1,25 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import "@fontsource-variable/inter";
 import { CalendarClock, ChartColumn, LoaderCircle, LogOut, Rows3, Server, Settings2 } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
+import { RouteErrorBoundary } from "@/components/ui/route-error-boundary";
 import { cn } from "@/lib/utils";
 import { redirectFor, routeFromHash, settingsHref } from "@/routes";
 import { createStatusLoader } from "@/status-loader";
 import { api, SignedOutError } from "./api.js";
-import { AutomationsPage } from "./automations-view.jsx";
-import { DashboardPage } from "./dashboard-page.jsx";
-import { JobPage } from "./job-page.jsx";
-import { JobsPage } from "./jobs-page.jsx";
-import { NewJobPage } from "./new-job-page.jsx";
-import { RunnersPage } from "./runners.jsx";
-import { defaultSettingsPage } from "./settings.js";
+import { clearSettingsCache, defaultSettingsPage } from "./settings.js";
 import { settingsNeedAttention, shouldOpenSetup } from "./setup.js";
-import { SettingsPage } from "./settings-page.jsx";
-import { clearSettingsCache } from "./settings-pages.jsx";
 import { isNewJobShortcut } from "./shortcuts.js";
 import { SignIn } from "./sign-in.jsx";
 import "./styles.css";
+
+const AutomationsPage = lazy(() => import("./automations-view.jsx").then(m => ({ default: m.AutomationsPage })));
+const DashboardPage = lazy(() => import("./dashboard-page.jsx").then(m => ({ default: m.DashboardPage })));
+const JobPage = lazy(() => import("./job-page.jsx").then(m => ({ default: m.JobPage })));
+const JobsPage = lazy(() => import("./jobs-page.jsx").then(m => ({ default: m.JobsPage })));
+const NewJobPage = lazy(() => import("./new-job-page.jsx").then(m => ({ default: m.NewJobPage })));
+const RunnersPage = lazy(() => import("./runners.jsx").then(m => ({ default: m.RunnersPage })));
+const SettingsPage = lazy(() => import("./settings-page.jsx").then(m => ({ default: m.SettingsPage })));
 
 const pollMillis = 2000;
 const emptyStatus = { runners: [], queue: null };
@@ -94,6 +94,18 @@ function AppBootSkeleton() {
         </div>
       </div>
     </main>
+  </div>;
+}
+
+function PageRouteSkeleton() {
+  return <div className="page page-skeleton" role="status" aria-busy="true">
+    <span className="sr-only">Loading page</span>
+    <div className="page-head" aria-hidden="true">
+      <span className="skeleton skeleton-page-title" />
+      <div className="page-actions">
+        <span className="skeleton skeleton-button" />
+      </div>
+    </div>
   </div>;
 }
 
@@ -235,13 +247,17 @@ function App() {
       </div>
     </aside>
     <main className="app-main">
-      {route.view === "jobs" && <JobsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
-      {route.view === "automations" && <AutomationsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
-      {route.view === "new" && role !== "viewer" && <NewJobPage role={role} onSignedOut={signedOut} />}
-      {route.view === "job" && <JobPage key={route.jobID} jobID={route.jobID} role={role} onSignedOut={signedOut} />}
-      {route.view === "dashboard" && <DashboardPage role={role} onSignedOut={signedOut} />}
-      {route.view === "settings" && <SettingsPage page={route.page} setup={setup} me={session.me} role={role} onSignedOut={signedOut} onSetupChange={setSetup} />}
-      {route.view === "runners" && <RunnersPage runners={status.runners} queue={status.queue} loaded={loaded} error={error} role={role} onChange={() => loader.current.refresh()} onSignedOut={signedOut} />}
+      <RouteErrorBoundary resetKey={`${route.view}:${route.jobID || route.page || ""}`}>
+        <Suspense fallback={<PageRouteSkeleton />}>
+          {route.view === "jobs" && <JobsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
+          {route.view === "automations" && <AutomationsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
+          {route.view === "new" && role !== "viewer" && <NewJobPage role={role} onSignedOut={signedOut} />}
+          {route.view === "job" && <JobPage key={route.jobID} jobID={route.jobID} role={role} onSignedOut={signedOut} />}
+          {route.view === "dashboard" && <DashboardPage role={role} onSignedOut={signedOut} />}
+          {route.view === "settings" && <SettingsPage page={route.page} setup={setup} me={session.me} role={role} onSignedOut={signedOut} onSetupChange={setSetup} />}
+          {route.view === "runners" && <RunnersPage runners={status.runners} queue={status.queue} loaded={loaded} error={error} role={role} onChange={() => loader.current.refresh()} onSignedOut={signedOut} />}
+        </Suspense>
+      </RouteErrorBoundary>
     </main>
   </div>;
 }

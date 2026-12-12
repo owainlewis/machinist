@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -73,7 +72,7 @@ func Merge(ctx context.Context, options MergeOptions) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(options.Control, protocol.ShipFile), body, 0o600); err != nil {
+	if err := writeControlFileAtomic(filepath.Join(options.Control, protocol.ShipFile), body); err != nil {
 		return err
 	}
 	reason := Blocker(options.AutoMerge, request)
@@ -198,7 +197,7 @@ func findPR(ctx context.Context, options MergeOptions) (pullRequest, bool, error
 }
 
 func writeResult(control, text string) error {
-	return os.WriteFile(filepath.Join(control, "result.md"), []byte(text+"\n"), 0o600)
+	return writeControlFileAtomic(filepath.Join(control, "result.md"), []byte(text+"\n"))
 }
 
 func firstLine(stderr string, err error) string {

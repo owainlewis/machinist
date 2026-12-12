@@ -20,6 +20,7 @@ Pick the closest match and copy it into `factory/pipelines/`:
 | [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) | Staged rollouts with isolated deploy credentials | `runs_on: [deploy]`, `inputs:`, `MACHINIST_MERGE_SHA`, `gate:` | Your `deploy.sh` and `smoke-test.sh` in `factory/scripts/` |
 | [`release-cut.yaml`](../examples/pipelines/release-cut.yaml) | Parameterized release cuts with downstream handoff | Required & optional `inputs:`, `gate:`, `trigger:` step | Copy [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) too |
 | [`pr-only-observe.yaml`](../examples/pipelines/pr-only-observe.yaml) | High-sensitivity repos or trial runs that never auto-merge | `extends: default`, step `run:` override (`MACHINIST_AUTO_MERGE=false`) | None |
+| [`rsi-observe.yaml`](../examples/pipelines/rsi-observe.yaml) | Scheduled 1-PR recursive self-improvement ticks that never auto-merge | `extends: default`, conditional `review` / `revise`, `label-rsi`, `MACHINIST_AUTO_MERGE=false` | Copy [`automations/rsi-nightly.md`](../examples/automations/rsi-nightly.md) to `factory/automations/` |
 
 See [Factory files](factory.md) for the full pipeline syntax and rules, and
 [Merge policies](merge-policies.md) for tuning `.machinist/merge-policy.md`.
@@ -104,6 +105,16 @@ is enabled globally in `config.yaml`, jobs on this pipeline:
 Use this recipe for sensitive repositories, new team rollouts, or when you want observe mode
 per job instead of turning off `github.auto_merge` globally. If you do not want merge-gate
 evaluation or comments at all, define a pipeline whose steps end at `publish`.
+
+## Recursive self-improvement (RSI) observe workflow
+
+**File:** [`examples/pipelines/rsi-observe.yaml`](../examples/pipelines/rsi-observe.yaml) (paired with [`examples/automations/rsi-nightly.md`](../examples/automations/rsi-nightly.md))
+
+Extends `default` for bounded, scheduled Recursive Self-Improvement ticks (see [RSI.md](../RSI.md)):
+
+1. Runs a fresh read-only `review` + `revise` pass when `implement` produces commits (and skips review, publish, labeling, and merge-gate cleanly when the stop rule leaves zero commits and writes an audit summary to `$MACHINIST_DIR/result.md`).
+2. Applies the `RSI` label via `label-rsi` after `publish` opens the pull request.
+3. Overrides `merge` with `MACHINIST_AUTO_MERGE=false machinist merge --require-gate` so scheduled RSI pull requests always wait for human review, even when `github.auto_merge: true`.
 
 ## Installing and reloading recipes
 

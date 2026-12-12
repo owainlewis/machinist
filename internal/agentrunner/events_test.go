@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -253,5 +254,20 @@ func TestStreamRunEventsCancelsInFlightFlushWhenContextEnds(t *testing.T) {
 	case <-stopped:
 	case <-time.After(5 * time.Second):
 		t.Fatal("stopEvents did not return after parent context cancellation")
+	}
+}
+
+func TestFlushRunEventsSurfacesNonNotExistAckReadError(t *testing.T) {
+	daemon := spoolDaemon(t, "http://127.0.0.1:1")
+	path := daemon.eventSpool("run_bad_ack")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Making .ack a directory forces a non-ErrNotExist read error.
+	if err := os.Mkdir(path+".ack", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := daemon.flushRunEvents(t.Context(), "run_bad_ack"); err == nil || !strings.Contains(err.Error(), "read event acknowledgment") {
+		t.Fatalf("flushRunEvents err = %v, want read event acknowledgment error", err)
 	}
 }
