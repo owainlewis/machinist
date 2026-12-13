@@ -301,3 +301,18 @@ test('the homepage attributes the testimonial only to a Machinist user', async (
   assert.equal(quotes.length, 1);
   assert.match(quotes[0][1], /<blockquote>[^<]+<\/blockquote>\s*<figcaption>Machinist user<\/figcaption>/);
 });
+
+test('How it works uses the shipped pipeline and runner settings', async () => {
+  const html = await rendered('how-it-works/index.html');
+  for (const [name, path] of Object.entries({
+    verify: 'pipelines/verify-before-publish.yaml',
+    review: 'pipelines/cross-model-review.yaml',
+    runner: 'runner.yaml',
+  })) {
+    const source = await read(`../../examples/${path}`);
+    const yaml = source.replace(/^#.*\n/gm, '').replace(/\n{2,}/g, '\n').trim();
+    const snippet = html.match(new RegExp(`<code data-example="${name}">([^<]+)</code>`));
+    assert.ok(snippet, `missing example for ${path}`);
+    assert.equal(snippet[1].replace(/\n{2,}/g, '\n'), yaml, `example drifted from ${path}`);
+  }
+});

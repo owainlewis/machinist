@@ -453,12 +453,12 @@ nav a:hover, nav a[aria-current="page"] { color: var(--foreground); }
 body[data-page="home"] { background-image: none; }
 .hero-grid h1 { margin-top: 0; }
 .hero-grid .lede { max-width: 45ch; font-size: 1.12rem; }
-.cinema-section, .workflow, .harnesses, .install {
+.cinema-section, .execution, .workflow, .harnesses, .install {
   width: var(--container);
   margin: 0 auto;
 }
 .cinema-section { max-width: 1000px; text-align: center; }
-.cinema-section h2, .workflow h2, .install h2, .harnesses h2 {
+.cinema-section h2, .execution h2, .workflow h2, .install h2, .harnesses h2 {
   font-size: clamp(1.6rem, 3vw, 2.2rem);
   line-height: 1.15;
 }
@@ -495,6 +495,28 @@ body[data-page="home"] { background-image: none; }
   color: var(--insert-muted);
 }
 
+.execution { padding-block: 80px; text-align: center; }
+.execution p { color: var(--muted-foreground); margin: 10px 0 0; font-size: 1rem; }
+.execution-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 36px 8%;
+  margin: 48px auto 32px;
+  max-width: 960px;
+  text-align: left;
+}
+.execution-grid h3 { display: flex; gap: 12px; align-items: center; font-size: 1.15rem; }
+.execution-grid svg {
+  width: 22px;
+  height: 22px;
+  fill: var(--background);
+  stroke: var(--signal);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.execution-grid path { fill: none; }
+section[id] { scroll-margin-top: 64px; }
 .workflow {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -685,6 +707,9 @@ body[data-page="home"] { background-image: none; }
 .text-link:hover { color: var(--signal); }
 .text-link:hover span { transform: translateX(3px); }
 
+.split-copy p + .text-link { margin-top: 16px; }
+body[data-page="how"] .code-window pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+body[data-page="how"] .code-bar { color: var(--muted-foreground); }
 .code-stack { display: grid; gap: 14px; }
 .code-window { overflow: hidden; border: 1px solid var(--border-strong); border-radius: 3px; background: var(--code-bg); }
 .code-bar {
@@ -865,7 +890,7 @@ html.js-reveal [data-reveal].is-visible { opacity: 1; transform: translateY(0); 
   .hero-grid, .workflow { grid-template-columns: minmax(0, 1fr); gap: 24px; }
   .hero-copy { max-width: 640px; margin: auto; }
   .machine { max-width: 360px; }
-  .workflow, .harnesses, .install { padding-block: 52px; }
+  .workflow, .execution, .harnesses, .install { padding-block: 52px; }
   .pillars { grid-template-columns: minmax(0, 1fr); }
   .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .split { grid-template-columns: minmax(0, 1fr); gap: 36px; }
@@ -885,6 +910,7 @@ html.js-reveal [data-reveal].is-visible { opacity: 1; transform: translateY(0); 
   .nav-github { padding: 4px 7px; font-size: .74rem; }
   .hero, .page-hero { padding-top: 34px; }
   .hero h1 { font-size: clamp(2rem, 9.5vw, 2.75rem); }
+  .execution-grid { grid-template-columns: 1fr; gap: 26px; margin-block: 32px; }
   .hero-grid .lede { font-size: 1rem; margin-top: 16px; }
   .hero-controls .button { padding-inline: 14px; }
   .harnesses ul { gap: 24px 8px; }
