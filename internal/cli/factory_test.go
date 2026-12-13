@@ -311,3 +311,180 @@ func TestFactoryValidateOffline(t *testing.T) {
 	validate("review", root)
 	validate("typo", "--config", cfg)
 }
+
+func TestInitAndUpgradePreserveConsolidatedFactoryLayout(t *testing.T) {
+	directory := inTempDirectory(t)
+	if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, "test"); exitCode != 0 {
+		t.Fatalf("init exit code = %d", exitCode)
+	}
+
+	factoryDir := filepath.Join(directory, "factory")
+	// Convert to a consolidated factory.yaml with custom edits and an empty pipelines/ directory.
+	if err := os.Remove(filepath.Join(factoryDir, "pipelines", "default.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	localFactory := `schema_version: "1"
+name: team-factory
+description: Consolidated team pipelines.
+pipelines:
+  default:
+    description: Local custom default pipeline.
+    steps:
+      - name: checkout
+        run: checkout.sh
+      - name: work
+        run: echo local-edit
+`
+	if err := os.WriteFile(filepath.Join(factoryDir, factory.FactoryFileName), []byte(localFactory), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Make one shared script outdated so upgrade has real work to do.
+	oldScript := []byte("#!/bin/sh\necho old publish\n")
+	if err := os.WriteFile(filepath.Join(factoryDir, "scripts", "publish.sh"), oldScript, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest, _, err := factory.LoadManifest(factoryDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.Files["scripts/publish.sh"] = factory.HashBytes(oldScript)
+	if err := factory.WriteManifest(factoryDir, manifest); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-running init keeps factory/factory.yaml untouched and does not recreate factory/pipelines/default.yaml.
+	var stdout, stderr bytes.Buffer
+	if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
+		t.Fatalf("re-init exit = %d, stderr = %q", exitCode, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "kept factory/factory.yaml") {
+		t.Fatalf("re-init stdout missing kept factory/factory.yaml:\n%s", stdout.String())
+	}
+	if _, err := os.Stat(filepath.Join(factoryDir, "pipelines", "default.yaml")); err == nil {
+		t.Fatal("re-init created competing factory/pipelines/default.yaml")
+	}
+	if got, err := os.ReadFile(filepath.Join(factoryDir, factory.FactoryFileName)); err != nil || string(got) != localFactory {
+		t.Fatalf("re-init modified factory.yaml: err=%v, got=%q", err, got)
+	}
+	if _, err := factory.Load(factoryDir); err != nil {
+		t.Fatalf("factory.Load after re-init failed: %v", err)
+	}
+
+	// Upgrading (safe and forced) upgrades scripts/publish.sh without creating pipelines/default.yaml or touching factory.yaml.
+	stdout.Reset()
+	stderr.Reset()
+	if exitCode := Execute(t.Context(), []string{"factory", "upgrade"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
+		t.Fatalf("upgrade exit = %d, stderr = %q", exitCode, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "updated scripts/publish.sh") {
+		t.Fatalf("upgrade stdout = %q, want updated scripts/publish.sh", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "pipelines/default.yaml") {
+		t.Fatalf("upgrade stdout unexpectedly mentioned pipelines/default.yaml:\n%s", stdout.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if exitCode := Execute(t.Context(), []string{"factory", "upgrade", "--force"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
+		t.Fatalf("forced upgrade exit = %d, stderr = %q", exitCode, stderr.String())
+	}
+	if strings.TrimSpace(stdout.String()) != "factory is up to date" {
+		t.Fatalf("forced upgrade stdout = %q, want factory is up to date", stdout.String())
+	}
+	if _, err := os.Stat(filepath.Join(factoryDir, "pipelines", "default.yaml")); err == nil {
+		t.Fatal("upgrade created competing factory/pipelines/default.yaml")
+	}
+	if got, err := os.ReadFile(filepath.Join(factoryDir, factory.FactoryFileName)); err != nil || string(got) != localFactory {
+		t.Fatalf("upgrade modified factory.yaml: err=%v, got=%q", err, got)
+	}
+	updates, err := factory.Check(factoryDir)
+	if err != nil || len(updates) != 0 {
+		t.Fatalf("Check after upgrade = %+v, err = %v", updates, err)
+	}
+}
+
+func TestConsolidatedFactoryValidateAndStartAgree(t *testing.T) {
+	fakegh.Install(t, "machinist-bot")
+	directory := inTempDirectory(t)
+	if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, "test"); exitCode != 0 {
+		t.Fatalf("init exit code = %d", exitCode)
+	}
+	writeConfigFile(t, directory, "config.yaml", "server:\n  listen: 127.0.0.1:0\n  database: .machinist/tickets.db\n  factory: factory\n\ngithub:\n  handle: machinist-bot\n")
+
+	factoryDir := filepath.Join(directory, "factory")
+	if err := os.Remove(filepath.Join(factoryDir, "pipelines", "default.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	validConsolidated := `schema_version: "1"
+name: acme
+description: Acme engineering factory.
+pipelines:
+  default:
+    description: Default consolidated pipeline.
+    steps:
+      - name: checkout
+        run: checkout.sh
+      - name: implement
+        agent: implement
+`
+	if err := os.WriteFile(filepath.Join(factoryDir, factory.FactoryFileName), []byte(validConsolidated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both standalone validate, config validate, and start succeed with no missing-starter warning.
+	for _, args := range [][]string{{"factory", "validate", factoryDir}, {"factory", "validate"}} {
+		var stdout, stderr bytes.Buffer
+		if code := Execute(t.Context(), args, strings.NewReader(""), &stdout, &stderr, "test"); code != 0 {
+			t.Fatalf("args %v exit=%d stderr=%q", args, code, stderr.String())
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	startStderr := &cancelOnListen{cancel: cancel}
+	if code := Execute(ctx, []string{"start"}, strings.NewReader(""), &bytes.Buffer{}, startStderr, "test"); code != 0 {
+		t.Fatalf("start exit=%d stderr=%q", code, startStderr.body.String())
+	}
+	if strings.Contains(startStderr.body.String(), "factory file") {
+		t.Fatalf("unexpected outdated factory warning for consolidated factory: %q", startStderr.body.String())
+	}
+
+	// Invalid cases fail consistently in validate and start.
+	for _, tc := range []struct {
+		name  string
+		setup func()
+		clean func()
+		want  string
+	}{
+		{
+			name: "unsupported schema_version",
+			setup: func() {
+				writeConfigFile(t, factoryDir, factory.FactoryFileName, "schema_version: \"2\"\npipelines:\n  default:\n    description: Bad.\n    steps:\n      - name: work\n        run: true\n")
+			},
+			clean: func() {
+				writeConfigFile(t, factoryDir, factory.FactoryFileName, validConsolidated)
+			},
+			want: `unsupported schema_version "2"`,
+		},
+		{
+			name: "mixed consolidated and directory pipeline",
+			setup: func() {
+				writeConfigFile(t, factoryDir, "pipelines/extra.yaml", "description: Extra.\nsteps:\n  - name: work\n    run: true\n")
+			},
+			clean: func() {
+				_ = os.Remove(filepath.Join(factoryDir, "pipelines", "extra.yaml"))
+			},
+			want: "cannot mix factory.yaml with directory pipeline definitions (pipelines/extra.yaml)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.setup()
+			defer tc.clean()
+			for _, args := range [][]string{{"factory", "validate", factoryDir}, {"factory", "validate"}, {"start"}} {
+				var out, errBuf bytes.Buffer
+				code := Execute(t.Context(), args, strings.NewReader(""), &out, &errBuf, "test")
+				if code == 0 || !strings.Contains(errBuf.String(), tc.want) {
+					t.Fatalf("args %v exit=%d stderr=%q, want substring %q", args, code, errBuf.String(), tc.want)
+				}
+			}
+		})
+	}
+}

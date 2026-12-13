@@ -25,6 +25,7 @@ them.
 
 ```text
 factory/
+  factory.yaml              all pipelines in one versioned file (alternative to pipelines/)
   pipelines/<name>.yaml     a list of steps
   agents/<name>.md          an agent: its harness, its model and its prompt
   prompts/<name>.md         text every agent shares, such as rules.md
@@ -35,6 +36,13 @@ factory/
 
 Keep what an agent is told in `agents/`, shell in `scripts/`, and pipelines to a short list
 of steps that call them.
+
+To keep every pipeline in one file, define `factory/factory.yaml` with `schema_version: "1"`,
+optional `name` and `description` display metadata, and a non-empty `pipelines:` mapping.
+Each entry under `pipelines:` uses the same pipeline syntax as `pipelines/<name>.yaml`.
+Do not mix `factory/factory.yaml` with pipeline files in `pipelines/` or `presets/` (empty
+directories are harmless). Re-running `machinist init` and `machinist factory upgrade`
+respects the installed layout and never creates competing pipeline files.
 
 > [!NOTE]
 > For backwards compatibility, Machinist still accepts legacy `factory/presets/<name>.yaml`

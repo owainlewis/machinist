@@ -88,6 +88,17 @@ func Shipped() fs.FS {
 	return sub
 }
 
+func skipShippedForLayout(layout Layout, rel string) bool {
+	switch layout {
+	case LayoutConsolidated:
+		return strings.HasPrefix(rel, "pipelines/") || strings.HasPrefix(rel, "presets/")
+	case LayoutDirectory:
+		return rel == FactoryFileName
+	default:
+		return false
+	}
+}
+
 func pipelinePathAlias(rel string) (string, bool) {
 	if rest, ok := strings.CutPrefix(rel, "pipelines/"); ok {
 		return "presets/" + rest, true
@@ -203,6 +214,10 @@ func InitManifest(directory string) (bool, error) {
 
 // InitManifestAgainst is InitManifest with an explicit shipped filesystem.
 func InitManifestAgainst(directory string, shipped fs.FS) (bool, error) {
+	layout, _, err := detectPipelineLayout(directory)
+	if err != nil {
+		return false, err
+	}
 	manifest, exists, err := LoadManifest(directory)
 	if err != nil {
 		return false, err
@@ -213,6 +228,9 @@ func InitManifestAgainst(directory string, shipped fs.FS) (bool, error) {
 	}
 	changed := !exists
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
+		if skipShippedForLayout(layout, rel) {
+			continue
+		}
 		installedRel, _, err := resolveInstalledShippedFile(directory, rel, manifest)
 		if err != nil {
 			return false, err
@@ -264,6 +282,10 @@ func Check(directory string) ([]FileUpdate, error) {
 
 // CheckAgainst compares directory against an explicit shipped filesystem.
 func CheckAgainst(directory string, shipped fs.FS) ([]FileUpdate, error) {
+	layout, _, err := detectPipelineLayout(directory)
+	if err != nil {
+		return nil, err
+	}
 	manifest, _, err := LoadManifest(directory)
 	if err != nil {
 		return nil, err
@@ -274,6 +296,9 @@ func CheckAgainst(directory string, shipped fs.FS) ([]FileUpdate, error) {
 	}
 	var updates []FileUpdate
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
+		if skipShippedForLayout(layout, rel) {
+			continue
+		}
 		installedRel, recorded, err := resolveInstalledShippedFile(directory, rel, manifest)
 		if err != nil {
 			return nil, err
@@ -309,6 +334,10 @@ func UpgradeAgainst(directory string, shipped fs.FS, force bool) (UpgradeResult,
 	if !info.IsDir() {
 		return UpgradeResult{}, fmt.Errorf("factory %s is not a directory", directory)
 	}
+	layout, _, err := detectPipelineLayout(directory)
+	if err != nil {
+		return UpgradeResult{}, err
+	}
 	manifest, exists, err := LoadManifest(directory)
 	if err != nil {
 		return UpgradeResult{}, err
@@ -324,6 +353,9 @@ func UpgradeAgainst(directory string, shipped fs.FS, force bool) (UpgradeResult,
 	var result UpgradeResult
 
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
+		if skipShippedForLayout(layout, rel) {
+			continue
+		}
 		shippedBody := files[rel]
 		shippedHash := HashBytes(shippedBody)
 		installedRel, recorded, err := resolveInstalledShippedFile(directory, rel, manifest)

@@ -282,19 +282,36 @@ func installFactory(directory string, output io.Writer) error {
 	if err := ensureDirectory(factoryDir); err != nil {
 		return err
 	}
+	layout, err := factory.DetectLayout(factoryDir)
+	if err != nil {
+		return err
+	}
 	shipped := factory.Shipped()
+	keptConsolidated := false
 	if err := fs.WalkDir(shipped, ".", func(rel string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() {
-			if rel == "." || rel == "pipelines" {
-				// Avoid creating an empty factory/pipelines directory on legacy
-				// factory/presets installations; parent directories are created
-				// when a file is actually installed.
+			if rel == "." || rel == "pipelines" || rel == "presets" {
+				// Avoid creating an empty factory/pipelines or factory/presets
+				// directory on legacy or consolidated installations; parent
+				// directories are created when a file is actually installed.
 				return nil
 			}
 			return ensureDirectory(filepath.Join(factoryDir, filepath.FromSlash(rel)))
+		}
+		// Never introduce competing directory pipeline files into a consolidated factory.
+		if layout == factory.LayoutConsolidated && (strings.HasPrefix(rel, "pipelines/") || strings.HasPrefix(rel, "presets/")) {
+			if !keptConsolidated {
+				fmt.Fprintf(output, "kept %s/%s\n", starterFactory, factory.FactoryFileName)
+				keptConsolidated = true
+			}
+			return nil
+		}
+		// Never introduce a competing factory.yaml into a directory-layout factory.
+		if layout == factory.LayoutDirectory && rel == factory.FactoryFileName {
+			return nil
 		}
 		// If this is a legacy factory/presets/ installation, keep the existing
 		// preset file instead of creating a conflicting factory/pipelines/ copy.

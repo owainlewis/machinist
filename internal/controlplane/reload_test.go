@@ -1167,3 +1167,150 @@ func TestReloadDetectsAutomationBaseBranchChanges(t *testing.T) {
 		t.Fatalf("no-op reload after clear = %d %+v err=%q", status, res, errMsg)
 	}
 }
+
+func TestReloadConsolidatedFactoryAndInvalidReloadPreservesActiveWork(t *testing.T) {
+	rf := newReloadFixture(t)
+	runnerToken := rf.newToken(t, "runner-1", tickets.RoleRunner)
+
+	// Switch from directory layout to consolidated factory.yaml.
+	if err := os.Remove(filepath.Join(rf.factoryDir, "presets", "default.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(rf.factoryDir, "presets", "legacy.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	initialConsolidated := `schema_version: "1"
+name: acme
+description: Initial consolidated factory.
+pipelines:
+  default:
+    description: Default consolidated v1.
+    steps:
+      - name: work
+        run: echo consolidated-v1
+`
+	factoryFile := filepath.Join(rf.factoryDir, factory.FactoryFileName)
+	writeFile(t, factoryFile, initialConsolidated)
+
+	status, res, errMsg := rf.postReload(t, rf.token)
+	if status != http.StatusOK {
+		t.Fatalf("switch to consolidated reload failed: %d %q", status, errMsg)
+	}
+	for _, want := range []string{"factory name updated", "factory description updated", "pipeline updated: default", "pipeline removed: legacy"} {
+		if !slices.Contains(res.Changed, want) {
+			t.Fatalf("changed = %q, missing %q", res.Changed, want)
+		}
+	}
+
+	// Start an active running job and a queued job on the consolidated factory.
+	activeJob, _, err := rf.server.intake.Run(t.Context(), sources.RunRequest{
+		Key: "active-1", Preset: "default", Vars: map[string]string{"repo": "owner/alpha"}, Prompt: "Active consolidated job",
+	}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rf.server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := rf.call(t, http.MethodPost, "/api/v1/runners/poll", runnerToken, protocol.PollRequest{Harnesses: []string{protocol.StepsHarness}})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("poll active job = %d %s", resp.StatusCode, body)
+	}
+	var claimed runner.RunRequest
+	if err := json.Unmarshal(body, &claimed); err != nil {
+		t.Fatal(err)
+	}
+	if claimed.TicketID != activeJob.ID || len(claimed.Steps) != 1 || claimed.Steps[0].Run != "echo consolidated-v1" {
+		t.Fatalf("claimed = %+v", claimed)
+	}
+
+	// Invalid reloads must fail with HTTP 400 and leave the active factory and active job untouched.
+	for _, tc := range []struct {
+		name  string
+		setup func()
+		clean func()
+		want  string
+	}{
+		{
+			name: "unsupported schema_version",
+			setup: func() {
+				writeFile(t, factoryFile, "schema_version: \"2\"\npipelines:\n  default:\n    description: Bad.\n    steps:\n      - name: work\n        run: echo bad\n")
+			},
+			clean: func() { writeFile(t, factoryFile, initialConsolidated) },
+			want:  `unsupported schema_version "2"`,
+		},
+		{
+			name: "duplicate pipeline key",
+			setup: func() {
+				writeFile(t, factoryFile, "schema_version: \"1\"\npipelines:\n  default:\n    description: One.\n    steps:\n      - name: work\n        run: echo 1\n  default:\n    description: Two.\n    steps:\n      - name: work\n        run: echo 2\n")
+			},
+			clean: func() { writeFile(t, factoryFile, initialConsolidated) },
+			want:  `duplicate pipeline "default"`,
+		},
+		{
+			name: "mixed consolidated and directory pipeline",
+			setup: func() {
+				writeFile(t, filepath.Join(rf.factoryDir, "pipelines", "extra.yaml"), "description: Extra.\nsteps:\n  - name: work\n    run: echo extra\n")
+			},
+			clean: func() { _ = os.Remove(filepath.Join(rf.factoryDir, "pipelines", "extra.yaml")) },
+			want:  "cannot mix factory.yaml with directory pipeline definitions (pipelines/extra.yaml)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.setup()
+			defer tc.clean()
+			status, _, errMsg := rf.postReload(t, rf.token)
+			if status != http.StatusBadRequest || !strings.Contains(errMsg, tc.want) {
+				t.Fatalf("reload = %d %q, want 400 containing %q", status, errMsg, tc.want)
+			}
+			resp, body := rf.call(t, http.MethodGet, "/api/v1/presets", rf.token, nil)
+			if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "echo consolidated-v1") {
+				t.Fatalf("presets mutated after failed reload: %d %s", resp.StatusCode, body)
+			}
+		})
+	}
+
+	// Active job continues heartbeating and completes cleanly after the rejected reloads.
+	if resp, body := rf.call(t, http.MethodPost, "/api/v1/runs/"+claimed.RunID+"/heartbeat", runnerToken, struct{}{}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("heartbeat active run = %d %s", resp.StatusCode, body)
+	}
+	if resp, body := rf.call(t, http.MethodPost, "/api/v1/runs/"+claimed.RunID+"/complete", runnerToken, protocol.Completion{
+		State:  tickets.RunSucceeded,
+		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Done."},
+	}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete active run = %d %s", resp.StatusCode, body)
+	}
+	finished, err := rf.store.Ticket(t.Context(), activeJob.ID)
+	if err != nil || finished.State != tickets.StateDone {
+		t.Fatalf("active job state = %+v, err=%v", finished, err)
+	}
+
+	// Valid reload on consolidated factory applies new pipeline and metadata cleanly.
+	writeFile(t, factoryFile, `schema_version: "1"
+name: acme-v2
+description: Updated consolidated factory.
+pipelines:
+  default:
+    description: Default consolidated v2.
+    steps:
+      - name: work
+        run: echo consolidated-v2
+  quick-fix:
+    description: Quick fix extending default.
+    extends: default
+    timeout: 15m
+`)
+	status, res, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusOK {
+		t.Fatalf("valid consolidated reload failed: %d %q", status, errMsg)
+	}
+	for _, want := range []string{"factory name updated", "factory description updated", "pipeline updated: default", "pipeline added: quick-fix"} {
+		if !slices.Contains(res.Changed, want) {
+			t.Fatalf("changed = %q, missing %q", res.Changed, want)
+		}
+	}
+	resp, body = rf.call(t, http.MethodGet, "/api/v1/presets", rf.token, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"name":"quick-fix"`) || !strings.Contains(string(body), "echo consolidated-v2") {
+		t.Fatalf("presets after valid reload = %d %s", resp.StatusCode, body)
+	}
+}

@@ -1,0 +1,873 @@
+package factory
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+func TestConsolidatedFactoryMatchesDirectoryFactory(t *testing.T) {
+	sharedFiles := map[string]string{
+		"agents/implement.md":  "---\nharness: claude\nmodel: sonnet\n---\nImplement the change.\n",
+		"agents/review.md":     "---\nharness: codex\nmodel: gpt-5-codex\n---\nReview the change.\n",
+		"agents/spec.md":       "---\nharness: claude\n---\nWrite a spec.\n",
+		"prompts/rules.md":     "Follow repository rules.\n",
+		"scripts/checkout.sh":  "#!/bin/sh\necho checkout\n",
+		"scripts/review.sh":    "#!/bin/sh\nmachinist agent review\n",
+		"scripts/deploy.sh":    "#!/bin/sh\necho deploy \"$1\"\n",
+		"automations/daily.md": "---\nschedule: \"0 9 * * 1-5\"\ntimezone: UTC\nrepo: owner/repo\npipeline: feature\nvars:\n  release_tag: v1.0.0\n---\nShip daily feature.\n",
+	}
+
+	dirFiles := maps.Clone(sharedFiles)
+	dirFiles["pipelines/notify.yaml"] = `description: Notify after deploy.
+inputs:
+  release_tag:
+    description: Release tag
+steps:
+  - name: notify
+    run: echo "$MACHINIST_INPUT_RELEASE_TAG"
+`
+	dirFiles["presets/deploy.yaml"] = `description: Deploy a merged commit.
+timeout: 30m
+runs_on: [deploy, linux]
+inputs:
+  environment:
+    description: Target environment
+    default: staging
+  release_tag:
+    description: Release tag
+on_merge:
+  pipeline: notify
+steps:
+  - name: checkout
+    timeout: 5m
+    run: checkout.sh
+  - name: deploy-staging
+    run: deploy.sh "$MACHINIST_INPUT_ENVIRONMENT"
+  - name: approve-prod
+    gate:
+      message: Promote to production?
+      timeout: 24h
+      details: smoke.md
+  - name: deploy-prod
+    run: deploy.sh production
+`
+	dirFiles["pipelines/default.yaml"] = `description: Default build and implement pipeline.
+timeout: 60m
+runs_on: [linux]
+inputs:
+  environment:
+    description: Default environment
+    default: staging
+  note:
+    description: Optional note
+    default: ""
+steps:
+  - name: checkout
+    timeout: 5m
+    run: checkout.sh
+  - name: implement
+    idle_timeout: 20m
+    agent: implement
+  - name: audit
+    run: review.sh
+`
+	dirFiles["pipelines/feature.yaml"] = `description: Write a spec, get approval, implement, and deploy.
+extends: default
+harness: agy
+model: gemini-4-neon-high
+runs_on: []
+inputs:
+  environment:
+    default: preview
+  release_tag:
+    description: Release tag to deploy
+on_merge:
+  - pipeline: deploy
+    vars:
+      environment: staging
+  - preset: notify
+steps:
+  - name: spec
+    before: implement
+    agent: spec
+  - name: approve-spec
+    before: implement
+    gate: Build this spec?
+  - name: review
+    after: implement
+    harness: codex
+    model: gpt-5-codex
+    run: review.sh
+  - name: kick-deploy
+    after: implement
+    trigger:
+      pipeline: deploy
+      vars:
+        environment: preview
+`
+	dirFiles["pipelines/feature-fast.yaml"] = `description: Fast feature variant overriding gate and trigger.
+extends: feature
+on_merge: []
+steps:
+  - name: approve-spec
+    gate:
+      timeout: 12h
+      details: spec.md
+  - name: kick-deploy
+    trigger:
+      vars:
+        environment: prod
+  - name: kick-notify
+    trigger: notify
+`
+
+	consolidatedFiles := maps.Clone(sharedFiles)
+	consolidatedFiles["factory.yaml"] = `schema_version: "1"
+name: gradientwork
+description: Engineering jobs for Gradientwork
+
+pipelines:
+  notify:
+    description: Notify after deploy.
+    inputs:
+      release_tag:
+        description: Release tag
+    steps:
+      - name: notify
+        run: echo "$MACHINIST_INPUT_RELEASE_TAG"
+
+  deploy:
+    description: Deploy a merged commit.
+    timeout: 30m
+    runs_on: [deploy, linux]
+    inputs:
+      environment:
+        description: Target environment
+        default: staging
+      release_tag:
+        description: Release tag
+    on_merge:
+      pipeline: notify
+    steps:
+      - name: checkout
+        timeout: 5m
+        run: checkout.sh
+      - name: deploy-staging
+        run: deploy.sh "$MACHINIST_INPUT_ENVIRONMENT"
+      - name: approve-prod
+        gate:
+          message: Promote to production?
+          timeout: 24h
+          details: smoke.md
+      - name: deploy-prod
+        run: deploy.sh production
+
+  default:
+    description: Default build and implement pipeline.
+    timeout: 60m
+    runs_on: [linux]
+    inputs:
+      environment:
+        description: Default environment
+        default: staging
+      note:
+        description: Optional note
+        default: ""
+    steps:
+      - name: checkout
+        timeout: 5m
+        run: checkout.sh
+      - name: implement
+        idle_timeout: 20m
+        agent: implement
+      - name: audit
+        run: review.sh
+
+  feature:
+    description: Write a spec, get approval, implement, and deploy.
+    extends: default
+    harness: agy
+    model: gemini-4-neon-high
+    runs_on: []
+    inputs:
+      environment:
+        default: preview
+      release_tag:
+        description: Release tag to deploy
+    on_merge:
+      - pipeline: deploy
+        vars:
+          environment: staging
+      - preset: notify
+    steps:
+      - name: spec
+        before: implement
+        agent: spec
+      - name: approve-spec
+        before: implement
+        gate: Build this spec?
+      - name: review
+        after: implement
+        harness: codex
+        model: gpt-5-codex
+        run: review.sh
+      - name: kick-deploy
+        after: implement
+        trigger:
+          pipeline: deploy
+          vars:
+            environment: preview
+
+  feature-fast:
+    description: Fast feature variant overriding gate and trigger.
+    extends: feature
+    on_merge: []
+    steps:
+      - name: approve-spec
+        gate:
+          timeout: 12h
+          details: spec.md
+      - name: kick-deploy
+        trigger:
+          vars:
+            environment: prod
+      - name: kick-notify
+        trigger: notify
+`
+
+	dirLoaded, err := Load(writeFiles(t, dirFiles))
+	if err != nil {
+		t.Fatalf("Load(directory) error = %v", err)
+	}
+	consLoaded, err := Load(writeFiles(t, consolidatedFiles))
+	if err != nil {
+		t.Fatalf("Load(consolidated) error = %v", err)
+	}
+
+	if consLoaded.SchemaVersion != "1" || consLoaded.Name != "gradientwork" || consLoaded.Description != "Engineering jobs for Gradientwork" {
+		t.Fatalf("metadata = (%q, %q, %q)", consLoaded.SchemaVersion, consLoaded.Name, consLoaded.Description)
+	}
+	if dirLoaded.SchemaVersion != "" || dirLoaded.Name != "" || dirLoaded.Description != "" {
+		t.Fatalf("directory metadata = (%q, %q, %q), want empty", dirLoaded.SchemaVersion, dirLoaded.Name, dirLoaded.Description)
+	}
+
+	if !reflect.DeepEqual(consLoaded.Presets, dirLoaded.Presets) {
+		t.Fatalf("Presets mismatch:\nconsolidated = %#v\ndirectory    = %#v", consLoaded.Presets, dirLoaded.Presets)
+	}
+	if !reflect.DeepEqual(consLoaded.Agents, dirLoaded.Agents) {
+		t.Fatalf("Agents mismatch:\nconsolidated = %#v\ndirectory    = %#v", consLoaded.Agents, dirLoaded.Agents)
+	}
+	if !reflect.DeepEqual(consLoaded.Files, dirLoaded.Files) {
+		t.Fatalf("Files mismatch:\nconsolidated = %#v\ndirectory    = %#v", consLoaded.Files, dirLoaded.Files)
+	}
+	if !reflect.DeepEqual(consLoaded.Automations, dirLoaded.Automations) {
+		t.Fatalf("Automations mismatch:\nconsolidated = %#v\ndirectory    = %#v", consLoaded.Automations, dirLoaded.Automations)
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(dirLoaded.Presets)) {
+		dirPreset, ok1 := dirLoaded.Pipeline(name)
+		consPreset, ok2 := consLoaded.Pipeline(name)
+		if !ok1 || !ok2 {
+			t.Fatalf("Pipeline(%q) ok = (%v, %v)", name, ok1, ok2)
+		}
+		if !slices.Equal(consLoaded.Needs(consPreset), dirLoaded.Needs(dirPreset)) {
+			t.Fatalf("%s Needs mismatch: %v vs %v", name, consLoaded.Needs(consPreset), dirLoaded.Needs(dirPreset))
+		}
+		for i := range dirPreset.Steps {
+			dirEff := dirPreset.EffectiveStep(dirPreset.Steps[i])
+			consEff := consPreset.EffectiveStep(consPreset.Steps[i])
+			if !reflect.DeepEqual(consEff, dirEff) {
+				t.Fatalf("%s step %d EffectiveStep mismatch: %#v vs %#v", name, i, consEff, dirEff)
+			}
+			if !reflect.DeepEqual(consLoaded.StepAgents(consEff), dirLoaded.StepAgents(dirEff)) {
+				t.Fatalf("%s step %d StepAgents mismatch", name, i)
+			}
+			if !reflect.DeepEqual(consLoaded.StepScripts(consEff), dirLoaded.StepScripts(dirEff)) {
+				t.Fatalf("%s step %d StepScripts mismatch", name, i)
+			}
+		}
+		for _, ov := range []struct{ harness, model string }{
+			{"codex", "gpt-5-codex"},
+			{"pi", ""},
+			{"", "opus"},
+		} {
+			if !reflect.DeepEqual(consPreset.WithOverride(ov.harness, ov.model), dirPreset.WithOverride(ov.harness, ov.model)) {
+				t.Fatalf("%s WithOverride(%q, %q) mismatch", name, ov.harness, ov.model)
+			}
+		}
+	}
+
+	// Verify ResolveVars matches on both valid and error cases.
+	for _, tc := range []struct {
+		pipeline string
+		vars     map[string]string
+		wantErr  bool
+	}{
+		{"feature", map[string]string{"release_tag": "v2.0.0"}, false},
+		{"feature", map[string]string{}, true},
+		{"feature-fast", map[string]string{"release_tag": "v2.0.0"}, false},
+		{"feature-fast", map[string]string{"release_tag": ""}, true},
+	} {
+		dirGot, dirErr := dirLoaded.Presets[tc.pipeline].ResolveVars(tc.vars)
+		consGot, consErr := consLoaded.Presets[tc.pipeline].ResolveVars(tc.vars)
+		if (dirErr != nil) != tc.wantErr || (consErr != nil) != tc.wantErr {
+			t.Fatalf("%s ResolveVars(%v) err = (%v, %v), wantErr=%v", tc.pipeline, tc.vars, dirErr, consErr, tc.wantErr)
+		}
+		if !reflect.DeepEqual(consGot, dirGot) {
+			t.Fatalf("%s ResolveVars(%v) = %v vs %v", tc.pipeline, tc.vars, consGot, dirGot)
+		}
+	}
+
+	if err := dirLoaded.Validate("default", []string{"owner/repo"}); err != nil {
+		t.Fatalf("dirLoaded.Validate: %v", err)
+	}
+	if err := consLoaded.Validate("default", []string{"owner/repo"}); err != nil {
+		t.Fatalf("consLoaded.Validate: %v", err)
+	}
+	if err := consLoaded.ValidateAutomations(); err != nil {
+		t.Fatalf("consLoaded.ValidateAutomations: %v", err)
+	}
+}
+
+func TestConsolidatedFactoryOptionalIdentityAndEmptyDirectories(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"factory.yaml": `schema_version: "1"
+pipelines:
+  default:
+    description: Minimal pipeline without factory name or description.
+    steps:
+      - name: work
+        run: echo ok
+`,
+	})
+	// Empty pipelines/ and presets/ directories (plus non-pipeline placeholder) are harmless.
+	for _, subdir := range []string{"pipelines", "presets"} {
+		if err := os.MkdirAll(filepath.Join(dir, subdir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pipelines", ".gitkeep"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	layout, err := DetectLayout(dir)
+	if err != nil {
+		t.Fatalf("DetectLayout() error = %v", err)
+	}
+	if layout != LayoutConsolidated {
+		t.Fatalf("DetectLayout() = %v, want LayoutConsolidated", layout)
+	}
+
+	loaded, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if loaded.SchemaVersion != "1" || loaded.Name != "" || loaded.Description != "" {
+		t.Fatalf("metadata = (%q, %q, %q), want (1, '', '')", loaded.SchemaVersion, loaded.Name, loaded.Description)
+	}
+	if p, ok := loaded.Pipeline("default"); !ok || len(p.Steps) != 1 || p.Steps[0].Name != "work" {
+		t.Fatalf("default pipeline = %+v, ok=%v", p, ok)
+	}
+}
+
+func TestConsolidatedFactoryValidationErrors(t *testing.T) {
+	validPipeline := "    description: Valid.\n    steps:\n      - name: work\n        run: echo ok\n"
+	validYAML := "schema_version: \"1\"\npipelines:\n  default:\n" + validPipeline
+
+	cases := []struct {
+		name  string
+		files map[string]string
+		wants []string
+	}{
+		{
+			name:  "empty factory.yaml",
+			files: map[string]string{"factory.yaml": ""},
+			wants: []string{"factory.yaml", `schema_version: "1"`, `"pipelines"`},
+		},
+		{
+			name:  "null factory.yaml",
+			files: map[string]string{"factory.yaml": "null\n"},
+			wants: []string{"factory.yaml", `schema_version: "1"`, `"pipelines"`},
+		},
+		{
+			name:  "non-mapping root",
+			files: map[string]string{"factory.yaml": "- a\n- b\n"},
+			wants: []string{"factory.yaml", "YAML mapping", `schema_version: "1"`},
+		},
+		{
+			name:  "multiple YAML documents",
+			files: map[string]string{"factory.yaml": validYAML + "---\nschema_version: \"1\"\n"},
+			wants: []string{"factory.yaml", "only one YAML document", "remove"},
+		},
+		{
+			name:  "YAML syntax error does not fall back",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\npipelines: [\n"},
+			wants: []string{"factory.yaml"},
+		},
+		{
+			name:  "missing schema_version",
+			files: map[string]string{"factory.yaml": "pipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "schema_version is required", `set schema_version: "1"`},
+		},
+		{
+			name:  "unquoted integer schema_version",
+			files: map[string]string{"factory.yaml": "schema_version: 1\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "line 1", `schema_version must be the string "1"`, `set schema_version: "1"`},
+		},
+		{
+			name:  "unsupported schema_version",
+			files: map[string]string{"factory.yaml": "schema_version: \"2\"\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "line 1", `unsupported schema_version "2"`, `set schema_version: "1"`},
+		},
+		{
+			name:  "empty string schema_version",
+			files: map[string]string{"factory.yaml": "schema_version: \"\"\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", `unsupported schema_version ""`, `set schema_version: "1"`},
+		},
+		{
+			name:  "unknown top-level key",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\nagent_defaults:\n  harness: codex\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "unknown key agent_defaults on line 2", "schema_version, name, description, pipelines", "remove or rename"},
+		},
+		{
+			name:  "non-string name metadata",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\nname: 123\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "line 2", "name must be a string"},
+		},
+		{
+			name:  "non-string description metadata",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\ndescription: [one, two]\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "line 2", "description must be a string"},
+		},
+		{
+			name:  "missing pipelines key",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\nname: team\n"},
+			wants: []string{"factory.yaml", "pipelines is required", "add at least one pipeline"},
+		},
+		{
+			name:  "empty pipelines mapping",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\npipelines: {}\n"},
+			wants: []string{"factory.yaml", "pipelines must define at least one pipeline", "add a pipeline"},
+		},
+		{
+			name:  "null pipelines value",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\npipelines:\n"},
+			wants: []string{"factory.yaml", "pipelines must define at least one pipeline"},
+		},
+		{
+			name:  "pipelines is a sequence instead of mapping",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\npipelines:\n  - default\n"},
+			wants: []string{"factory.yaml", "pipelines must be a mapping", "define each pipeline as a key"},
+		},
+		{
+			name:  "invalid pipeline name with spaces",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\npipelines:\n  bad name:\n" + validPipeline},
+			wants: []string{"factory.yaml", "line 3", `invalid pipeline name "bad name"`, "rename"},
+		},
+		{
+			name:  "invalid pipeline name starting with hyphen",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\npipelines:\n  -leading:\n" + validPipeline},
+			wants: []string{"factory.yaml", "line 3", `invalid pipeline name "-leading"`, "rename"},
+		},
+		{
+			name:  "non-string integer pipeline key",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\npipelines:\n  123:\n" + validPipeline},
+			wants: []string{"factory.yaml", "line 3", `pipeline name "123" must be a string`, "quote or rename"},
+		},
+		{
+			name:  "null pipeline definition",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\npipelines:\n  default:\n"},
+			wants: []string{"factory.yaml", "pipelines.default must be a mapping", "define steps"},
+		},
+		{
+			name: "duplicate top-level key",
+			files: map[string]string{"factory.yaml": `schema_version: "1"
+schema_version: "1"
+pipelines:
+  default:
+    description: Valid.
+    steps:
+      - name: work
+        run: echo ok
+`},
+			wants: []string{"factory.yaml", "line 2", `duplicate key "schema_version"`, "line 1", "remove the duplicate key"},
+		},
+		{
+			name: "duplicate pipeline name in pipelines mapping",
+			files: map[string]string{"factory.yaml": `schema_version: "1"
+pipelines:
+  default:
+    description: First.
+    steps:
+      - name: work
+        run: echo first
+  default:
+    description: Second.
+    steps:
+      - name: work
+        run: echo second
+`},
+			wants: []string{"factory.yaml", "line 8", `duplicate pipeline "default"`, "line 3", "keep only one definition"},
+		},
+		{
+			name: "duplicate key inside pipeline definition",
+			files: map[string]string{"factory.yaml": `schema_version: "1"
+pipelines:
+  default:
+    description: Valid.
+    timeout: 10m
+    timeout: 20m
+    steps:
+      - name: work
+        run: echo ok
+`},
+			wants: []string{"factory.yaml", "line 6", `duplicate key "pipelines.default.timeout"`, "line 5", "remove the duplicate key"},
+		},
+		{
+			name: "duplicate key inside step mapping",
+			files: map[string]string{"factory.yaml": `schema_version: "1"
+pipelines:
+  default:
+    description: Valid.
+    steps:
+      - name: work
+        run: echo 1
+        run: echo 2
+`},
+			wants: []string{"factory.yaml", "line 8", `duplicate key "pipelines.default.steps[0].run"`, "line 7", "remove the duplicate key"},
+		},
+		{
+			name: "unknown key inside pipeline",
+			files: map[string]string{"factory.yaml": `schema_version: "1"
+pipelines:
+  default:
+    description: Valid.
+    bogus_field: true
+    steps:
+      - name: work
+        run: echo ok
+`},
+			wants: []string{"factory.yaml", "unknown key bogus_field on line 5", "remove or rename"},
+		},
+		{
+			name: "unknown key inside step",
+			files: map[string]string{"factory.yaml": `schema_version: "1"
+pipelines:
+  default:
+    description: Valid.
+    steps:
+      - name: work
+        run: echo ok
+        needs: other
+`},
+			wants: []string{"factory.yaml", "unknown key needs on line 8", "remove or rename"},
+		},
+		{
+			name: "extends cycle inside factory.yaml names source",
+			files: map[string]string{"factory.yaml": `schema_version: "1"
+pipelines:
+  a:
+    description: A.
+    extends: b
+  b:
+    description: B.
+    extends: a
+`},
+			wants: []string{"factory.yaml", "extends cycle: a -> b -> a"},
+		},
+		{
+			name: "mixed factory.yaml and pipelines/default.yaml",
+			files: map[string]string{
+				"factory.yaml":           validYAML,
+				"pipelines/default.yaml": "description: Dir.\nsteps:\n  - name: work\n    run: echo dir\n",
+			},
+			wants: []string{"cannot mix factory.yaml", "pipelines/default.yaml", "remove the directory files", "remove factory.yaml"},
+		},
+		{
+			name: "mixed factory.yaml and presets/legacy.yaml",
+			files: map[string]string{
+				"factory.yaml":        validYAML,
+				"presets/legacy.yaml": "description: Legacy.\nsteps:\n  - name: work\n    run: echo legacy\n",
+			},
+			wants: []string{"cannot mix factory.yaml", "presets/legacy.yaml", "remove the directory files"},
+		},
+		{
+			name: "mixed factory.yaml and legacy pipelines/*.toml",
+			files: map[string]string{
+				"factory.yaml":       validYAML,
+				"pipelines/old.toml": "[[steps]]\nname = \"work\"\nrun = \"true\"\n",
+			},
+			wants: []string{"cannot mix factory.yaml", "pipelines/old.toml"},
+		},
+		{
+			name: "mixed factory.yaml with both pipelines/ and presets/ names all sources",
+			files: map[string]string{
+				"factory.yaml":       validYAML,
+				"pipelines/one.yaml": "description: One.\nsteps:\n  - name: work\n    run: true\n",
+				"presets/two.yaml":   "description: Two.\nsteps:\n  - name: work\n    run: true\n",
+			},
+			wants: []string{"cannot mix factory.yaml", "pipelines/one.yaml", "presets/two.yaml"},
+		},
+		{
+			name: "broken factory.yaml alongside pipelines/default.yaml still rejects mixed layout",
+			files: map[string]string{
+				"factory.yaml":           "not valid yaml: [",
+				"pipelines/default.yaml": "description: Dir.\nsteps:\n  - name: work\n    run: echo dir\n",
+			},
+			wants: []string{"cannot mix factory.yaml", "pipelines/default.yaml"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(writeFiles(t, tc.files))
+			if err == nil {
+				t.Fatalf("Load() succeeded, want error containing %v", tc.wants)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("Load() error = %q, want substring %q", err.Error(), want)
+				}
+			}
+		})
+	}
+}
+
+func TestConsolidatedFactoryRejectsNonRegularFactoryFile(t *testing.T) {
+	t.Run("symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(t.TempDir(), "real.yaml")
+		if err := os.WriteFile(target, []byte("schema_version: \"1\"\npipelines:\n  default:\n    description: Ok.\n    steps:\n      - name: work\n        run: true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(dir, FactoryFileName)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "factory.yaml") || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("Load(symlink) error = %v", err)
+		}
+		if _, err := DetectLayout(dir); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("DetectLayout(symlink) error = %v", err)
+		}
+	})
+
+	t.Run("directory", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, FactoryFileName), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "factory.yaml") || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("Load(directory) error = %v", err)
+		}
+	})
+}
+
+func TestConsolidatedLayoutCheckUpgradeAndInitManifest(t *testing.T) {
+	t.Run("consolidated factory against directory shipped starter never creates pipelines/default.yaml", func(t *testing.T) {
+		shippedV1 := fstest.MapFS{
+			"pipelines/default.yaml": {Data: []byte("description: V1.\nsteps:\n  - name: work\n    run: true\n")},
+			"scripts/publish.sh":     {Data: []byte("#!/bin/sh\necho v1\n")},
+		}
+		shippedV2 := fstest.MapFS{
+			"pipelines/default.yaml": {Data: []byte("description: V2.\nsteps:\n  - name: work\n    run: true\n")},
+			"scripts/publish.sh":     {Data: []byte("#!/bin/sh\necho v2\n")},
+			"scripts/new.sh":         {Data: []byte("#!/bin/sh\necho new\n")},
+		}
+		localFactoryYAML := "schema_version: \"1\"\nname: local-team\npipelines:\n  default:\n    description: Local custom.\n    steps:\n      - name: work\n        run: echo local\n"
+		dir := writeFiles(t, map[string]string{
+			"factory.yaml":       localFactoryYAML,
+			"scripts/publish.sh": string(shippedV1["scripts/publish.sh"].Data),
+		})
+		// Empty pipelines/ directory must remain harmless.
+		if err := os.MkdirAll(filepath.Join(dir, "pipelines"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		written, err := InitManifestAgainst(dir, shippedV1)
+		if err != nil || !written {
+			t.Fatalf("InitManifestAgainst = (%v, %v)", written, err)
+		}
+		manifest, _, err := LoadManifest(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, hasPipeline := manifest.Files["pipelines/default.yaml"]; hasPipeline {
+			t.Fatalf("manifest recorded pipelines/default.yaml for consolidated factory: %+v", manifest.Files)
+		}
+
+		// Against v1: up to date, must NOT report pipelines/default.yaml missing.
+		updates, err := CheckAgainst(dir, shippedV1)
+		if err != nil || len(updates) != 0 {
+			t.Fatalf("CheckAgainst(v1) = %+v, err=%v", updates, err)
+		}
+
+		// Against v2: only scripts/new.sh and scripts/publish.sh need updates.
+		updates, err = CheckAgainst(dir, shippedV2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []FileUpdate{
+			{Path: "scripts/new.sh", Status: FileMissing},
+			{Path: "scripts/publish.sh", Status: FileOutdated},
+		}
+		if !slices.Equal(updates, want) {
+			t.Fatalf("CheckAgainst(v2) = %+v, want %+v", updates, want)
+		}
+
+		// Upgrade (both safe and forced) must NOT create pipelines/default.yaml or modify factory.yaml.
+		for _, force := range []bool{false, true} {
+			res, err := UpgradeAgainst(dir, shippedV2, force)
+			if err != nil {
+				t.Fatalf("UpgradeAgainst(force=%v) err = %v", force, err)
+			}
+			for _, entry := range res.Entries {
+				if strings.HasPrefix(entry.Path, "pipelines/") || entry.Path == FactoryFileName {
+					t.Fatalf("UpgradeAgainst(force=%v) touched pipeline file: %+v", force, entry)
+				}
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, "pipelines", "default.yaml")); err == nil {
+			t.Fatal("UpgradeAgainst created competing pipelines/default.yaml")
+		}
+		gotFactory, err := os.ReadFile(filepath.Join(dir, "factory.yaml"))
+		if err != nil || string(gotFactory) != localFactoryYAML {
+			t.Fatalf("factory.yaml modified: got %q, err=%v", gotFactory, err)
+		}
+		gotScript, err := os.ReadFile(filepath.Join(dir, "scripts", "publish.sh"))
+		if err != nil || string(gotScript) != string(shippedV2["scripts/publish.sh"].Data) {
+			t.Fatalf("scripts/publish.sh not upgraded: got %q, err=%v", gotScript, err)
+		}
+		if _, err := Load(dir); err != nil {
+			t.Fatalf("Load after upgrade failed: %v", err)
+		}
+	})
+
+	t.Run("consolidated factory tracked as one unit against consolidated shipped starter", func(t *testing.T) {
+		shippedV1 := fstest.MapFS{
+			"factory.yaml": {Data: []byte("schema_version: \"1\"\npipelines:\n  default:\n    description: V1.\n    steps:\n      - name: work\n        run: echo v1\n")},
+		}
+		shippedV2 := fstest.MapFS{
+			"factory.yaml": {Data: []byte("schema_version: \"1\"\npipelines:\n  default:\n    description: V2.\n    steps:\n      - name: work\n        run: echo v2\n")},
+		}
+
+		// Case 1: unedited v1 upgrades cleanly in place to v2.
+		uneditedDir := writeFiles(t, map[string]string{
+			"factory.yaml": string(shippedV1["factory.yaml"].Data),
+		})
+		if _, err := InitManifestAgainst(uneditedDir, shippedV1); err != nil {
+			t.Fatal(err)
+		}
+		res, err := UpgradeAgainst(uneditedDir, shippedV2, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Entries) != 1 || res.Entries[0].Path != "factory.yaml" || res.Entries[0].Action != ActionUpdated {
+			t.Fatalf("unedited upgrade entries = %+v", res.Entries)
+		}
+		if got, _ := os.ReadFile(filepath.Join(uneditedDir, "factory.yaml")); string(got) != string(shippedV2["factory.yaml"].Data) {
+			t.Fatalf("unedited factory.yaml = %q", got)
+		}
+
+		// Case 2: locally edited v1 is skipped with diff on safe upgrade, kept intact.
+		editedBody := "schema_version: \"1\"\npipelines:\n  default:\n    description: Team edited.\n    steps:\n      - name: work\n        run: echo team\n"
+		editedDir := writeFiles(t, map[string]string{
+			"factory.yaml": editedBody,
+		})
+		if err := WriteManifest(editedDir, Manifest{Files: map[string]string{
+			"factory.yaml": HashBytes(shippedV1["factory.yaml"].Data),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		res, err = UpgradeAgainst(editedDir, shippedV2, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Entries) != 1 || res.Entries[0].Path != "factory.yaml" || res.Entries[0].Action != ActionSkipped || !strings.Contains(res.Entries[0].Diff, "-        run: echo team\n") || !strings.Contains(res.Entries[0].Diff, "+        run: echo v2\n") {
+			t.Fatalf("edited upgrade entries = %+v", res.Entries)
+		}
+		if got, _ := os.ReadFile(filepath.Join(editedDir, "factory.yaml")); string(got) != editedBody {
+			t.Fatalf("edited factory.yaml was overwritten without --force: %q", got)
+		}
+
+		// Case 3: customized on top of current shipped version stays untouched even with --force.
+		customizedDir := writeFiles(t, map[string]string{
+			"factory.yaml": editedBody,
+		})
+		if err := WriteManifest(customizedDir, Manifest{Files: map[string]string{
+			"factory.yaml": HashBytes(shippedV2["factory.yaml"].Data),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		res, err = UpgradeAgainst(customizedDir, shippedV2, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Entries) != 0 {
+			t.Fatalf("customized forced upgrade entries = %+v, want none", res.Entries)
+		}
+		if got, _ := os.ReadFile(filepath.Join(customizedDir, "factory.yaml")); string(got) != editedBody {
+			t.Fatalf("customized factory.yaml was overwritten by --force: %q", got)
+		}
+	})
+
+	t.Run("directory factory against consolidated shipped starter never creates factory.yaml", func(t *testing.T) {
+		shippedConsolidated := fstest.MapFS{
+			"factory.yaml":       {Data: []byte("schema_version: \"1\"\npipelines:\n  default:\n    description: Shipped.\n    steps:\n      - name: work\n        run: true\n")},
+			"scripts/publish.sh": {Data: []byte("#!/bin/sh\necho v2\n")},
+		}
+		dir := writeFiles(t, map[string]string{
+			"pipelines/default.yaml": "description: Existing dir pipeline.\nsteps:\n  - name: work\n    run: echo dir\n",
+			"scripts/publish.sh":     "#!/bin/sh\necho v1\n",
+		})
+		if err := WriteManifest(dir, Manifest{Files: map[string]string{
+			"scripts/publish.sh": HashBytes([]byte("#!/bin/sh\necho v1\n")),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+
+		updates, err := CheckAgainst(dir, shippedConsolidated)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(updates, []FileUpdate{{Path: "scripts/publish.sh", Status: FileOutdated}}) {
+			t.Fatalf("CheckAgainst = %+v, want only scripts/publish.sh", updates)
+		}
+
+		for _, force := range []bool{false, true} {
+			if _, err := UpgradeAgainst(dir, shippedConsolidated, force); err != nil {
+				t.Fatalf("UpgradeAgainst(force=%v): %v", force, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, "factory.yaml")); err == nil {
+			t.Fatal("UpgradeAgainst created competing factory.yaml in directory-layout factory")
+		}
+		if _, err := Load(dir); err != nil {
+			t.Fatalf("Load after upgrade failed: %v", err)
+		}
+	})
+
+	t.Run("mixed layout fails closed in Check, Upgrade, and InitManifest", func(t *testing.T) {
+		shipped := fstest.MapFS{
+			"pipelines/default.yaml": {Data: []byte("description: V1.\nsteps:\n  - name: work\n    run: true\n")},
+		}
+		dir := writeFiles(t, map[string]string{
+			"factory.yaml":           "schema_version: \"1\"\npipelines:\n  default:\n    description: Cons.\n    steps:\n      - name: work\n        run: true\n",
+			"pipelines/default.yaml": "description: Dir.\nsteps:\n  - name: work\n    run: true\n",
+		})
+		if _, err := CheckAgainst(dir, shipped); err == nil || !strings.Contains(err.Error(), "cannot mix factory.yaml") {
+			t.Fatalf("CheckAgainst(mixed) = %v", err)
+		}
+		if _, err := UpgradeAgainst(dir, shipped, false); err == nil || !strings.Contains(err.Error(), "cannot mix factory.yaml") {
+			t.Fatalf("UpgradeAgainst(mixed) = %v", err)
+		}
+		if _, err := InitManifestAgainst(dir, shipped); err == nil || !strings.Contains(err.Error(), "cannot mix factory.yaml") {
+			t.Fatalf("InitManifestAgainst(mixed) = %v", err)
+		}
+	})
+}
