@@ -157,7 +157,7 @@ steps:
         <div class="split-copy">
           <h3>When auto-merge is on</h3>
           <ul class="spec-list">
-            <li>The gate must approve the change as low risk. SQL migrations and workflow changes always require human review.</li>
+            <li>The gate must approve the change as low risk. The default gate requires human review for changes under <code>migrations/</code> or <code>.github/workflows/</code>.</li>
             <li>All CI checks must pass, along with any required agent review.</li>
             <li>The pull request must still point to the commit that passed the gate. A new commit needs a new decision.</li>
           </ul>
