@@ -124,7 +124,6 @@ func ParseScorer(id, body string) (Scorer, error) {
 		}
 	}
 
-	source := ScorersDir + "/" + id + ".md"
 	var doc yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader([]byte(front)))
 	if err := decoder.Decode(&doc); err != nil {
@@ -147,7 +146,7 @@ func ParseScorer(id, body string) (Scorer, error) {
 	if root.Kind != yaml.MappingNode {
 		return Scorer{}, fmt.Errorf("front matter line %d: must be a YAML mapping", root.Line)
 	}
-	if err := checkDuplicateYAMLKeys(source, root, ""); err != nil {
+	if err := checkDuplicateYAMLKeys("front matter", root, ""); err != nil {
 		return Scorer{}, err
 	}
 
@@ -265,7 +264,7 @@ func (s Scorer) Validate() error {
 	if err := validateScorerLabelSet(s.Labels, s.PassingScore); err != nil {
 		return err
 	}
-	if !utf8.ValidString(s.Rubric) || strings.ContainsRune(s.Rubric, '\x00') || strings.TrimSpace(s.Rubric) == "" {
+	if len(s.Rubric) > MaxScorerFileBytes || !utf8.ValidString(s.Rubric) || strings.ContainsRune(s.Rubric, '\x00') || strings.ContainsRune(s.Rubric, '\r') || strings.TrimSpace(s.Rubric) == "" {
 		return errors.New("rubric body is empty or invalid")
 	}
 	return nil

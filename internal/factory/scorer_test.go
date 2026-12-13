@@ -224,6 +224,24 @@ func TestParseScorerInvalidExamples(t *testing.T) {
 			want: "single YAML document",
 		},
 		{
+			name: "YAML merge key rejected",
+			id:   "yaml-merge",
+			body: "---\ndefaults: &d\n  harness: codex\n<<: *d\npassing_score: 1\nlabels:\n  - {value: no, score: 0}\n  - {value: yes, score: 1}\n---\nRubric.\n",
+			want: "unknown key defaults",
+		},
+		{
+			name: "YAML merge key directly rejected",
+			id:   "yaml-merge-direct",
+			body: "---\n<<: {harness: codex}\npassing_score: 1\nlabels:\n  - {value: no, score: 0}\n  - {value: yes, score: 1}\n---\nRubric.\n",
+			want: "key must be a string",
+		},
+		{
+			name: "integer overflow in passing_score",
+			id:   "int-overflow",
+			body: "---\nharness: codex\npassing_score: 9223372036854775808\nlabels:\n  - {value: no, score: 0}\n  - {value: yes, score: 1}\n---\nRubric.\n",
+			want: "passing_score must be a valid integer",
+		},
+		{
 			name: "duplicate front matter key",
 			id:   "dup-key",
 			body: "---\nharness: codex\nharness: claude\npassing_score: 1\nlabels:\n  - {value: no, score: 0}\n  - {value: yes, score: 1}\n---\nRubric.\n",
@@ -592,6 +610,11 @@ func TestParseScorerResultValidAndInvalid(t *testing.T) {
 			want: `duplicate field "label"`,
 		},
 		{
+			name: "duplicate label key via unicode escape",
+			raw:  []byte(`{"label":"missed","\u006cabel":"met","reason":"Good."}`),
+			want: `duplicate field "label"`,
+		},
+		{
 			name: "duplicate reason key",
 			raw:  []byte(`{"label":"met","reason":"First.","reason":"Second."}`),
 			want: `duplicate field "reason"`,
@@ -724,6 +747,34 @@ func TestParseScorerResultValidAndInvalid(t *testing.T) {
 	t.Run("zero-value invalid rubric fails closed", func(t *testing.T) {
 		if _, err := ParseScorerResult([]byte(`{"label":"met","reason":"ok"}`), Scorer{}); err == nil || !strings.Contains(err.Error(), "invalid scorer rubric") {
 			t.Fatalf("ParseScorerResult(empty rubric) error = %v", err)
+		}
+	})
+
+	t.Run("Scorer.Validate rejects invalid struct fields", func(t *testing.T) {
+		valid, err := ParseScorer("quality", designExampleScorer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		badCases := []struct {
+			name   string
+			mutate func(*Scorer)
+		}{
+			{"bad id", func(s *Scorer) { s.ID = "../bad" }},
+			{"bad harness", func(s *Scorer) { s.Harness = "unknown" }},
+			{"bad model whitespace", func(s *Scorer) { s.Model = " gpt-5 " }},
+			{"bad sampling rate", func(s *Scorer) { s.SamplingRate = 101 }},
+			{"empty rubric", func(s *Scorer) { s.Rubric = "   " }},
+			{"oversized rubric", func(s *Scorer) { s.Rubric = strings.Repeat("x", MaxScorerFileBytes+1) }},
+			{"bare CR in rubric", func(s *Scorer) { s.Rubric = "a\rb" }},
+		}
+		for _, tc := range badCases {
+			t.Run(tc.name, func(t *testing.T) {
+				s := valid
+				tc.mutate(&s)
+				if err := s.Validate(); err == nil {
+					t.Fatalf("Validate() succeeded for %s, want error", tc.name)
+				}
+			})
 		}
 	})
 }
