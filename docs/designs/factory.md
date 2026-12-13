@@ -180,6 +180,97 @@ feeds a gate, retry, trigger or success decision.
    reason, score, threshold result and usage on the job page. Distinguish
    unavailable results from low scores. Hide scoring when disabled.
 
+### Execution boundary proof (ENG-374)
+
+**Decision: Go.** A small post-completion path is proven without adding a
+new service, external queue, orchestration engine or runner daemon.
+Dependent runtime tickets (step 8 of 10) are unblocked under the contract
+below.
+
+**Reproducible proof:** Run
+`go test -race -v ./internal/e2e -run TestTrustedScorerBoundary`
+([scorer_boundary_test.go](../../internal/e2e/scorer_boundary_test.go)).
+It uses a disposable factory, a real control plane and SQLite store
+restarted before evaluation, a real `agentrunner.Local` executor and
+`machinist agent` binary, a fake `claude` builder, a fake `codex` scorer,
+a fake `gh` CLI and a local bare Git remote.
+
+- **Why existing hooks do not qualify.** An ordinary final step in
+  `runner.RunSteps` shares workspace, control files, timeout and failure
+  state with the parent and runs before control-plane auto-merge. An
+  `on_merge` trigger inserts `pending_triggers` inside the parent's
+  `SetShipping`, `SetPRState` or `CompleteRun` transaction, resolves
+  against live `e.currentFactory()` at merge time (letting a reload opt
+  in open PRs), falls back to `ticket.Title` when `EntryRequest` is
+  blank, accepts an empty `MergeSHA` and creates a visible child job.
+  Adding a non-agent row to `runs` on the parent job blocks `Rerun`,
+  `Reply` and `DeleteTicket` while active, updates `tickets.updated_at`
+  on claim and is cancelled on heartbeat by `RenewLease` once the parent
+  is `done`.
+- **Proven minimal post-completion path.** Freeze the opt-in flag, scorer
+  name, explicit harness and model, labels, threshold and rubric bytes
+  with SHA-256 digest before reloads can change them. Only after the
+  parent's merge transition has committed (`state=done`,
+  `pr_state=merged`, `merged_at` set, latest agent run `succeeded`, not
+  `cancelled`), evaluate the change via a separate `runner.RunRequest`
+  (fresh `run_<24hex>` ID, independent `TimeoutMillis`, pinned
+  `agents/<scorer>.md` and untrusted `<entry>` prompt carrying the
+  original request and pinned diff) through `agentrunner` and
+  `machinist agent`. In step 8, store and dispatch pending evaluations
+  from a dedicated scorer table alongside `ClaimRun` on the existing
+  runner poll/heartbeat/events/complete endpoints without touching
+  `tickets`, `runs`, `ticket_entries` or `pending_triggers`. Success,
+  non-zero exit, independent timeout, malformed JSON, undeclared labels
+  and skipped evidence all leave parent history, merge gate verdict, PR
+  Steward retries, human touches, triggers, child jobs and remote refs
+  unchanged.
+- **Write and credential exposure.** Under the v1 trusted-runner model in
+  [SECURITY.md](../../SECURITY.md), a scorer step has writable ephemeral
+  `workspace/`, `control/`, `home/` and temp directories (except local
+  runners with `login: true`, where `HOME` is the OS user's real home
+  directory), outbound network access (subject to any Docker/Kubernetes
+  proxy allowlist) and the runner's configured `env:` model credentials.
+  It never sees the parent's deleted workspace, parent control files or
+  unallowlisted host secrets. When the control plane collects the diff
+  and sets `Repository: ""`, `runner.PrepareWorkspace` omits `GH_TOKEN`
+  and `GITHUB_TOKEN` from step environments on local runners unless
+  explicitly listed in `runner.yaml` `env:`; however, `runner.RunToken`
+  (`internal/runner/request.go`) still requires either
+  `request.GitHubToken` or host `GH_TOKEN` (failing on GitHub App
+  deployments with no host `GH_TOKEN`), `dockerrunner.BuildRunArgs`
+  forwards `-e GH_TOKEN` when non-empty and `kuberunner` mounts the
+  Pod's configured Secret via `envFrom` (so a non-App Secret containing
+  `GH_TOKEN` remains readable to same-UID processes via `/proc/1/environ`
+  even when stripped from step env). Passing `Repository: ticket.Repo`
+  with a per-repo GitHub App token exposes a write-capable repo token to
+  the scorer step. Step 8 should collect the bounded diff on the control
+  plane via `ghclient` (`GET repos/{repo}/commits/{sha}`) and allow empty
+  `GitHubToken` when `Repository == ""` across local, Docker and
+  Kubernetes runners so GitHub App deployments pass no repository token
+  to scorers at all.
+- **Evidence availability and skip rules.** Today `ticket_entries`
+  (`kind=request`) holds the original request and `ghclient.FindPR` /
+  `MergePR` report `MergeSHA` (not yet persisted on the parent job row).
+  Step 8 must freeze opt-in + rubric bytes/digest at job creation or run
+  assignment and capture `MergeSHA` on merge observation. Verify all
+  inputs fail-closed and skip scoring with zero harness calls when: the
+  job was not opted in (even after a live reload opts the pipeline in),
+  rubric bytes are missing or fail digest verification, `EntryRequest` is
+  missing or blank (never fall back to `ticket.Title`), the parent is
+  not durably merged (`pr_ready`, `closed`, `failed` or `cancelled`),
+  `MergeSHA` is empty or unavailable, the commit does not have exactly
+  one parent (rejecting multi-parent merge commits as ambiguous), or the
+  diff is empty, binary or over the byte cap.
+- **Cleanup.** On local runners, `agentrunner.Local.Execute` removes
+  `<data>/work/<runID>` via `defer os.RemoveAll(root)` on success,
+  failure and timeout; `agentrunner.Daemon.handle` removes
+  `<data>/runs/<runID>` after reporting; and `recoverLostRuns` cleans
+  abandoned runs on restart. Docker runners clean up via `--rm`,
+  `defer os.RemoveAll(root)`, `removeContainer` on timeout/cancel/error
+  and `SweepOrphans` on startup. Kubernetes runners call `deleteJob`
+  after reading `/exchange/result.json` or on timeout/error, releasing
+  the Pod and ephemeral `emptyDir` volumes.
+
 ## Delivery checks and stopping points
 
 Release the configuration and inspector independently of scoring. Keep
