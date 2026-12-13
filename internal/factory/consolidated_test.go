@@ -1023,6 +1023,45 @@ func TestConsolidatedLayoutCheckUpgradeAndInitManifest(t *testing.T) {
 				}
 			})
 
+			t.Run(dirName+"/missing sole default restores directory layout without migrating", func(t *testing.T) {
+				dir := writeFiles(t, map[string]string{
+					"scripts/publish.sh": string(shippedV2["scripts/publish.sh"].Data),
+				})
+				if err := WriteManifest(dir, Manifest{Files: map[string]string{
+					relPath:              HashBytes([]byte(derivedV1)),
+					"scripts/publish.sh": HashBytes(shippedV2["scripts/publish.sh"].Data),
+				}}); err != nil {
+					t.Fatal(err)
+				}
+				updates, err := CheckAgainst(dir, shippedV2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []FileUpdate{{Path: relPath, Status: FileMissing}}
+				if !slices.Equal(updates, want) {
+					t.Fatalf("CheckAgainst(missing sole %s) = %+v, want %+v", relPath, updates, want)
+				}
+				res, err := UpgradeAgainst(dir, shippedV2, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(res.Entries) != 1 || res.Entries[0].Path != relPath || res.Entries[0].Action != ActionCreated {
+					t.Fatalf("UpgradeAgainst(missing sole %s) = %+v", relPath, res.Entries)
+				}
+				if got, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(relPath))); string(got) != derivedV2 {
+					t.Fatalf("restored %s = %q, want %q", relPath, got, derivedV2)
+				}
+				if _, err := os.Stat(filepath.Join(dir, FactoryFileName)); err == nil {
+					t.Fatal("upgrade silently migrated missing directory default to factory.yaml")
+				}
+				if _, err := os.Stat(filepath.Join(dir, otherDir, "default.yaml")); err == nil {
+					t.Fatalf("upgrade created competing %s/default.yaml", otherDir)
+				}
+				if _, err := Load(dir); err != nil {
+					t.Fatalf("Load after restoring %s failed: %v", relPath, err)
+				}
+			})
+
 			t.Run(dirName+"/custom only has no false missing warnings", func(t *testing.T) {
 				dir := writeFiles(t, map[string]string{
 					dirName + "/custom.yaml": "description: Custom only.\nsteps:\n  - name: work\n    run: echo custom\n",
@@ -1090,6 +1129,26 @@ func TestConsolidatedLayoutCheckUpgradeAndInitManifest(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(dir, "presets")); err == nil {
 			t.Fatal("created presets/ directory for consolidated factory")
+		}
+	})
+
+	t.Run("extractDirectoryDefaultPipeline handles flow mappings and non-mapping default", func(t *testing.T) {
+		flowBody := []byte("schema_version: \"1\"\npipelines:\n  default: {\n    description: Flow,\n    steps: [{name: work, run: true}]\n  }\n")
+		derived, ok, err := extractDirectoryDefaultPipeline(flowBody)
+		if err != nil || !ok {
+			t.Fatalf("extractDirectoryDefaultPipeline(flow) = (ok=%v, err=%v)", ok, err)
+		}
+		dir := writeFiles(t, map[string]string{"pipelines/default.yaml": string(derived)})
+		loaded, err := Load(dir)
+		if err != nil {
+			t.Fatalf("Load(derived flow): %v\nbody:\n%s", err, derived)
+		}
+		if def, ok := loaded.Pipeline("default"); !ok || def.Description != "Flow" || len(def.Steps) != 1 {
+			t.Fatalf("derived flow pipeline = %+v, ok=%v", def, ok)
+		}
+
+		if _, ok, err := extractDirectoryDefaultPipeline([]byte("schema_version: \"1\"\npipelines:\n  default: null\n")); err != nil || ok {
+			t.Fatalf("extractDirectoryDefaultPipeline(null) = (ok=%v, err=%v), want (false, nil)", ok, err)
 		}
 	})
 

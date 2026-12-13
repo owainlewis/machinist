@@ -93,6 +93,9 @@ func effectiveShippedFiles(directory string, layout Layout, manifest Manifest, s
 	if err != nil {
 		return nil, err
 	}
+	if layout == LayoutNone && manifestTracksDirectoryPipeline(manifest) {
+		layout = LayoutDirectory
+	}
 	switch layout {
 	case LayoutConsolidated:
 		for rel := range files {
@@ -122,6 +125,21 @@ func effectiveShippedFiles(directory string, layout Layout, manifest Manifest, s
 		}
 	}
 	return files, nil
+}
+
+func manifestTracksDirectoryPipeline(manifest Manifest) bool {
+	if manifest.Files[FactoryFileName] != "" {
+		return false
+	}
+	for rel, hash := range manifest.Files {
+		if hash == "" {
+			continue
+		}
+		if strings.HasPrefix(rel, "pipelines/") || strings.HasPrefix(rel, "presets/") {
+			return true
+		}
+	}
+	return false
 }
 
 func directoryUsesDefaultPipeline(directory string, manifest Manifest) (bool, error) {
@@ -173,8 +191,15 @@ func extractDirectoryDefaultPipeline(body []byte) ([]byte, bool, error) {
 			break
 		}
 	}
-	if keyNode == nil || valNode == nil {
+	if keyNode == nil || valNode == nil || valNode.Kind != yaml.MappingNode {
 		return nil, false, nil
+	}
+	if valNode.Style == yaml.FlowStyle || valNode.Line <= keyNode.Line || len(valNode.Content) == 0 {
+		encoded, err := yaml.Marshal(valNode)
+		if err != nil {
+			return nil, false, fmt.Errorf("encode shipped default pipeline: %w", err)
+		}
+		return encoded, true, nil
 	}
 
 	normalized := strings.ReplaceAll(string(body), "\r\n", "\n")

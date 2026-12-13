@@ -134,7 +134,7 @@ To run the same steps on another harness or model without copying agent prompts 
 scripts, set `extends`, `harness` and `model` in a pipeline:
 
 ```yaml
-# pipelines/neon.yaml
+# pipelines.neon in factory/factory.yaml (or factory/pipelines/neon.yaml)
 description: Default steps on Antigravity (Gemini 4 Neon).
 extends: default
 harness: agy
@@ -151,7 +151,7 @@ or `after:` — for example, to add a cross-model review and revise loop using t
 and `revise.sh`:
 
 ```yaml
-# pipelines/neon-opus-review.yaml
+# pipelines.neon-opus-review in factory/factory.yaml (or factory/pipelines/neon-opus-review.yaml)
 description: Default steps on Antigravity with Claude Opus review.
 extends: neon
 
@@ -173,7 +173,7 @@ To insert new steps at a specific point in an inherited pipeline, add `before: <
 `after: <step>` to each new step:
 
 ```yaml
-# pipelines/feature.yaml
+# pipelines.feature in factory/factory.yaml (or factory/pipelines/feature.yaml)
 description: Write a spec, wait for approval, then run the default steps.
 extends: default
 
@@ -224,7 +224,7 @@ The web app, runner routing and Dashboard model metrics all resolve and report t
 A pipeline can declare named string parameters beyond `repo` under `inputs:`:
 
 ```yaml
-# pipelines/deploy.yaml
+# pipelines.deploy in factory/factory.yaml (or factory/pipelines/deploy.yaml)
 description: Deploy the merged main branch to staging, then to production after approval.
 runs_on: [deploy]
 inputs:

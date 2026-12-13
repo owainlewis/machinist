@@ -339,6 +339,61 @@ func TestInitAndUpgradePreserveDirectoryLayouts(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("custom-only directory layout re-init creates neither factory.yaml nor default.yaml", func(t *testing.T) {
+		directory := inTempDirectory(t)
+		if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, "test"); exitCode != 0 {
+			t.Fatalf("init exit code = %d", exitCode)
+		}
+		factoryDir := filepath.Join(directory, "factory")
+		if err := os.Remove(filepath.Join(factoryDir, factory.FactoryFileName)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(factoryDir, "pipelines"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(factoryDir, "pipelines", "custom.yaml"), []byte("description: Custom only.\nsteps:\n  - name: work\n    run: true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
+			t.Fatalf("re-init exit = %d, stderr = %q", exitCode, stderr.String())
+		}
+		if _, err := os.Stat(filepath.Join(factoryDir, factory.FactoryFileName)); err == nil {
+			t.Fatal("re-init created competing factory/factory.yaml")
+		}
+		if _, err := os.Stat(filepath.Join(factoryDir, "pipelines", "default.yaml")); err == nil {
+			t.Fatal("re-init created unwanted factory/pipelines/default.yaml")
+		}
+		if strings.Contains(stdout.String(), "kept factory/pipelines/default.yaml") || strings.Contains(stdout.String(), "kept factory/presets/default.yaml") {
+			t.Fatalf("re-init printed unexpected kept default line:\n%s", stdout.String())
+		}
+	})
+
+	t.Run("non-regular directory default.yaml fails closed on re-init", func(t *testing.T) {
+		directory := inTempDirectory(t)
+		if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, "test"); exitCode != 0 {
+			t.Fatalf("init exit code = %d", exitCode)
+		}
+		factoryDir := filepath.Join(directory, "factory")
+		if err := os.Remove(filepath.Join(factoryDir, factory.FactoryFileName)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(factoryDir, "pipelines"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(t.TempDir(), "other.yaml")
+		if err := os.WriteFile(target, []byte("description: External.\nsteps:\n  - name: work\n    run: true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(factoryDir, "pipelines", "default.yaml")); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 2 || !strings.Contains(stderr.String(), "not a regular file") {
+			t.Fatalf("re-init symlink exit=%d stderr=%q", exitCode, stderr.String())
+		}
+	})
 }
 
 func TestFactoryValidateOffline(t *testing.T) {
