@@ -74,7 +74,7 @@ control_plane: http://10.0.0.5:7331
 labels: [macos, arm64, xcode-16]
 ```
 
-A pipeline (via `runs_on:` in `factory/pipelines/*.yaml`, or legacy `factory/presets/*.yaml`) or a job/automation request (via `runs_on` in the API or automation front matter) can require one or more labels. A runner claims a job only when it advertises **every** label in the job's `runs_on` list. Jobs with no `runs_on` match any runner.
+A pipeline (via `runs_on:` in `factory/factory.yaml`, or directory-based `factory/pipelines/*.yaml` / legacy `factory/presets/*.yaml`) or a job/automation request (via `runs_on` in the API or automation front matter) can require one or more labels. A runner claims a job only when it advertises **every** label in the job's `runs_on` list. Jobs with no `runs_on` match any runner.
 
 The Runners page shows each runner's harnesses and label pills. When no online runner can run a pipeline,
 the Settings overview says which harness or label is missing. Queued jobs that wait for one are

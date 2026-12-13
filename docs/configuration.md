@@ -20,14 +20,14 @@ file.
 my-machinist/          a git repository
   config.yaml          the control plane
   runner.yaml          a runner
-  factory/pipelines/   pipelines (supports extends, inputs, gates, triggers, and harness/model overrides)
+  factory/factory.yaml pipelines (supports extends, inputs, gates, triggers, and harness/model overrides)
   factory/agents/      agents
   factory/prompts/     prompts
   factory/scripts/     scripts
   .machinist/          state, ignored by git
 ```
 
-Pipelines in `factory/pipelines/` (legacy `factory/presets/` also remains supported) can inherit
+Pipelines in `factory/factory.yaml` (directory-based `factory/pipelines/` and legacy `factory/presets/` also remain supported) can inherit
 from another pipeline with `extends: <pipeline>` and override `harness` and `model` at the pipeline
 or step level without duplicating agents or scripts. See
 [Extending pipelines and overriding harness or model](factory.md#extending-pipelines-and-overriding-harness-or-model).

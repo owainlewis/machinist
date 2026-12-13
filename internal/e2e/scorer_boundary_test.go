@@ -600,8 +600,8 @@ func TestTrustedScorerBoundary_SuccessLeavesParentUnchanged(t *testing.T) {
 	s := startWith(t, options{
 		claude: builderClaudeWithCodeChange,
 		factory: func(t *testing.T, directory string) {
-			writeFile(t, filepath.Join(directory, "pipelines/deploy.yaml"), "description: Downstream deploy.\nsteps:\n  - name: deploy\n    run: echo deployed > \"$MACHINIST_DIR/result.md\"\n", 0o600)
-			writeFile(t, filepath.Join(directory, "pipelines/scored.yaml"), "description: Default with on_merge deploy.\nextends: default\non_merge:\n  - preset: deploy\n", 0o600)
+			setPipeline(t, directory, "deploy", "description: Downstream deploy.\nsteps:\n  - name: deploy\n    run: echo deployed > \"$MACHINIST_DIR/result.md\"\n")
+			setPipeline(t, directory, "scored", "description: Default with on_merge deploy.\nextends: default\non_merge:\n  - preset: deploy\n")
 		},
 	})
 	// Hold CI pending until we record the real squash commit SHA on main.
@@ -1011,7 +1011,7 @@ func TestTrustedScorerBoundary_ReloadCannotOptInUnselectedWork(t *testing.T) {
 		github: "  auto_merge: false\n",
 		factory: func(t *testing.T, directory string) {
 			factoryDir = directory
-			writeFile(t, filepath.Join(directory, "pipelines/opt-in.yaml"), "description: Opted-in pipeline v1.\nextends: default\n", 0o600)
+			setPipeline(t, directory, "opt-in", "description: Opted-in pipeline v1.\nextends: default\n")
 		},
 	})
 
@@ -1044,7 +1044,7 @@ func TestTrustedScorerBoundary_ReloadCannotOptInUnselectedWork(t *testing.T) {
 
 	// Edit the disposable factory on disk and trigger a real live reload while
 	// both PRs are still open (pr_ready).
-	writeFile(t, filepath.Join(factoryDir, "pipelines/opt-in.yaml"), "description: Opted-in pipeline v2 after reload.\nextends: default\n", 0o600)
+	setPipeline(t, factoryDir, "opt-in", "description: Opted-in pipeline v2 after reload.\nextends: default\n")
 	liveScorers["default"] = true
 	liveRubric = rubricV2
 
