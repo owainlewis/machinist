@@ -816,39 +816,339 @@ func TestConsolidatedLayoutCheckUpgradeAndInitManifest(t *testing.T) {
 		}
 	})
 
-	t.Run("directory factory against consolidated shipped starter never creates factory.yaml", func(t *testing.T) {
-		shippedConsolidated := fstest.MapFS{
-			"factory.yaml":       {Data: []byte("schema_version: \"1\"\npipelines:\n  default:\n    description: Shipped.\n    steps:\n      - name: work\n        run: true\n")},
+	t.Run("directory factories (pipelines/ and presets/) against consolidated shipped starter", func(t *testing.T) {
+		shippedV1 := fstest.MapFS{
+			"factory.yaml":       {Data: []byte("schema_version: \"1\"\npipelines:\n  default:\n    description: V1.\n    steps:\n      - name: work\n        run: echo v1\n")},
+			"scripts/publish.sh": {Data: []byte("#!/bin/sh\necho v1\n")},
+		}
+		shippedV2 := fstest.MapFS{
+			"factory.yaml":       {Data: []byte("schema_version: \"1\"\npipelines:\n  default:\n    description: V2.\n    steps:\n      - name: work\n        run: echo v2\n")},
 			"scripts/publish.sh": {Data: []byte("#!/bin/sh\necho v2\n")},
 		}
+		derivedV1 := "description: V1.\nsteps:\n  - name: work\n    run: echo v1\n"
+		derivedV2 := "description: V2.\nsteps:\n  - name: work\n    run: echo v2\n"
+		editedDefault := "description: Team edited.\nsteps:\n  - name: work\n    run: echo team\n"
+
+		for _, dirName := range []string{"pipelines", "presets"} {
+			otherDir := "presets"
+			if dirName == "presets" {
+				otherDir = "pipelines"
+			}
+			relPath := dirName + "/default.yaml"
+
+			t.Run(dirName+"/current", func(t *testing.T) {
+				dir := writeFiles(t, map[string]string{
+					relPath:              derivedV2,
+					"scripts/publish.sh": string(shippedV2["scripts/publish.sh"].Data),
+				})
+				written, err := InitManifestAgainst(dir, shippedV2)
+				if err != nil || !written {
+					t.Fatalf("InitManifestAgainst = (%v, %v)", written, err)
+				}
+				manifest, _, err := LoadManifest(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if manifest.Files[relPath] != HashBytes([]byte(derivedV2)) {
+					t.Fatalf("manifest[%s] = %q, want %q", relPath, manifest.Files[relPath], HashBytes([]byte(derivedV2)))
+				}
+				if _, hasFactory := manifest.Files[FactoryFileName]; hasFactory {
+					t.Fatalf("manifest recorded factory.yaml for %s layout: %+v", dirName, manifest.Files)
+				}
+				updates, err := CheckAgainst(dir, shippedV2)
+				if err != nil || len(updates) != 0 {
+					t.Fatalf("CheckAgainst = %+v, err=%v", updates, err)
+				}
+				res, err := UpgradeAgainst(dir, shippedV2, false)
+				if err != nil || len(res.Entries) != 0 {
+					t.Fatalf("UpgradeAgainst = %+v, err=%v", res, err)
+				}
+				if _, err := os.Stat(filepath.Join(dir, FactoryFileName)); err == nil {
+					t.Fatal("created competing factory.yaml")
+				}
+				if _, err := os.Stat(filepath.Join(dir, otherDir, "default.yaml")); err == nil {
+					t.Fatalf("created competing %s/default.yaml", otherDir)
+				}
+			})
+
+			t.Run(dirName+"/outdated", func(t *testing.T) {
+				dir := writeFiles(t, map[string]string{
+					relPath:              derivedV1,
+					"scripts/publish.sh": string(shippedV1["scripts/publish.sh"].Data),
+				})
+				if err := WriteManifest(dir, Manifest{Files: map[string]string{
+					relPath:              HashBytes([]byte(derivedV1)),
+					"scripts/publish.sh": HashBytes(shippedV1["scripts/publish.sh"].Data),
+				}}); err != nil {
+					t.Fatal(err)
+				}
+				updates, err := CheckAgainst(dir, shippedV2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []FileUpdate{
+					{Path: relPath, Status: FileOutdated},
+					{Path: "scripts/publish.sh", Status: FileOutdated},
+				}
+				if !slices.Equal(updates, want) {
+					t.Fatalf("CheckAgainst = %+v, want %+v", updates, want)
+				}
+				res, err := UpgradeAgainst(dir, shippedV2, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(res.Entries) != 2 || res.Entries[0].Path != relPath || res.Entries[0].Action != ActionUpdated {
+					t.Fatalf("UpgradeAgainst entries = %+v", res.Entries)
+				}
+				if got, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(relPath))); string(got) != derivedV2 {
+					t.Fatalf("%s = %q, want %q", relPath, got, derivedV2)
+				}
+				if _, err := os.Stat(filepath.Join(dir, FactoryFileName)); err == nil {
+					t.Fatal("created competing factory.yaml")
+				}
+				if _, err := os.Stat(filepath.Join(dir, otherDir, "default.yaml")); err == nil {
+					t.Fatalf("created competing %s/default.yaml", otherDir)
+				}
+				if remaining, err := CheckAgainst(dir, shippedV2); err != nil || len(remaining) != 0 {
+					t.Fatalf("remaining updates = %+v, err=%v", remaining, err)
+				}
+				if _, err := Load(dir); err != nil {
+					t.Fatalf("Load after upgrade failed: %v", err)
+				}
+			})
+
+			t.Run(dirName+"/customized", func(t *testing.T) {
+				dir := writeFiles(t, map[string]string{
+					relPath:              editedDefault,
+					"scripts/publish.sh": string(shippedV2["scripts/publish.sh"].Data),
+				})
+				if err := WriteManifest(dir, Manifest{Files: map[string]string{
+					relPath:              HashBytes([]byte(derivedV2)),
+					"scripts/publish.sh": HashBytes(shippedV2["scripts/publish.sh"].Data),
+				}}); err != nil {
+					t.Fatal(err)
+				}
+				updates, err := CheckAgainst(dir, shippedV2)
+				if err != nil || len(updates) != 0 {
+					t.Fatalf("CheckAgainst(customized) = %+v, err=%v", updates, err)
+				}
+				for _, force := range []bool{false, true} {
+					res, err := UpgradeAgainst(dir, shippedV2, force)
+					if err != nil || len(res.Entries) != 0 {
+						t.Fatalf("UpgradeAgainst(force=%v) = %+v, err=%v", force, res, err)
+					}
+					if got, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(relPath))); string(got) != editedDefault {
+						t.Fatalf("%s overwritten with force=%v: %q", relPath, force, got)
+					}
+				}
+				if _, err := os.Stat(filepath.Join(dir, FactoryFileName)); err == nil {
+					t.Fatal("created competing factory.yaml")
+				}
+			})
+
+			t.Run(dirName+"/edited shows diff without overwriting until force", func(t *testing.T) {
+				for _, withManifest := range []bool{true, false} {
+					name := "with_manifest"
+					if !withManifest {
+						name = "without_manifest"
+					}
+					t.Run(name, func(t *testing.T) {
+						dir := writeFiles(t, map[string]string{
+							relPath:              editedDefault,
+							"scripts/publish.sh": string(shippedV1["scripts/publish.sh"].Data),
+						})
+						if withManifest {
+							if err := WriteManifest(dir, Manifest{Files: map[string]string{
+								relPath:              HashBytes([]byte(derivedV1)),
+								"scripts/publish.sh": HashBytes(shippedV1["scripts/publish.sh"].Data),
+							}}); err != nil {
+								t.Fatal(err)
+							}
+						}
+						updates, err := CheckAgainst(dir, shippedV2)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if !slices.Contains(updates, FileUpdate{Path: relPath, Status: FileEdited}) {
+							t.Fatalf("CheckAgainst = %+v, want %s edited", updates, relPath)
+						}
+						for _, u := range updates {
+							if u.Path == FactoryFileName || u.Status == FileMissing {
+								t.Fatalf("unexpected missing or factory.yaml update: %+v", updates)
+							}
+						}
+
+						res, err := UpgradeAgainst(dir, shippedV2, false)
+						if err != nil {
+							t.Fatal(err)
+						}
+						var found *UpgradeEntry
+						for i := range res.Entries {
+							if res.Entries[i].Path == relPath {
+								found = &res.Entries[i]
+								break
+							}
+						}
+						if found == nil || found.Action != ActionSkipped || found.Status != FileEdited ||
+							!strings.Contains(found.Diff, "--- "+relPath+" (installed)\n") ||
+							!strings.Contains(found.Diff, "+++ "+relPath+" (shipped)\n") ||
+							!strings.Contains(found.Diff, "-    run: echo team\n") ||
+							!strings.Contains(found.Diff, "+    run: echo v2\n") {
+							t.Fatalf("edited upgrade entry = %+v", found)
+						}
+						if got, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(relPath))); string(got) != editedDefault {
+							t.Fatalf("%s was overwritten without --force: %q", relPath, got)
+						}
+						if _, err := os.Stat(filepath.Join(dir, FactoryFileName)); err == nil {
+							t.Fatal("created competing factory.yaml")
+						}
+
+						forced, err := UpgradeAgainst(dir, shippedV2, true)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if len(forced.Entries) == 0 || forced.Entries[0].Path != relPath || forced.Entries[0].Action != ActionUpdated {
+							t.Fatalf("forced entries = %+v", forced.Entries)
+						}
+						if got, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(relPath))); string(got) != derivedV2 {
+							t.Fatalf("%s after --force = %q, want %q", relPath, got, derivedV2)
+						}
+						if _, err := os.Stat(filepath.Join(dir, FactoryFileName)); err == nil {
+							t.Fatal("forced upgrade created competing factory.yaml")
+						}
+						if _, err := os.Stat(filepath.Join(dir, otherDir, "default.yaml")); err == nil {
+							t.Fatalf("forced upgrade created competing %s/default.yaml", otherDir)
+						}
+					})
+				}
+			})
+
+			t.Run(dirName+"/missing sole default restores directory layout without migrating", func(t *testing.T) {
+				dir := writeFiles(t, map[string]string{
+					"scripts/publish.sh": string(shippedV2["scripts/publish.sh"].Data),
+				})
+				if err := WriteManifest(dir, Manifest{Files: map[string]string{
+					relPath:              HashBytes([]byte(derivedV1)),
+					"scripts/publish.sh": HashBytes(shippedV2["scripts/publish.sh"].Data),
+				}}); err != nil {
+					t.Fatal(err)
+				}
+				updates, err := CheckAgainst(dir, shippedV2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []FileUpdate{{Path: relPath, Status: FileMissing}}
+				if !slices.Equal(updates, want) {
+					t.Fatalf("CheckAgainst(missing sole %s) = %+v, want %+v", relPath, updates, want)
+				}
+				res, err := UpgradeAgainst(dir, shippedV2, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(res.Entries) != 1 || res.Entries[0].Path != relPath || res.Entries[0].Action != ActionCreated {
+					t.Fatalf("UpgradeAgainst(missing sole %s) = %+v", relPath, res.Entries)
+				}
+				if got, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(relPath))); string(got) != derivedV2 {
+					t.Fatalf("restored %s = %q, want %q", relPath, got, derivedV2)
+				}
+				if _, err := os.Stat(filepath.Join(dir, FactoryFileName)); err == nil {
+					t.Fatal("upgrade silently migrated missing directory default to factory.yaml")
+				}
+				if _, err := os.Stat(filepath.Join(dir, otherDir, "default.yaml")); err == nil {
+					t.Fatalf("upgrade created competing %s/default.yaml", otherDir)
+				}
+				if _, err := Load(dir); err != nil {
+					t.Fatalf("Load after restoring %s failed: %v", relPath, err)
+				}
+			})
+
+			t.Run(dirName+"/custom only has no false missing warnings", func(t *testing.T) {
+				dir := writeFiles(t, map[string]string{
+					dirName + "/custom.yaml": "description: Custom only.\nsteps:\n  - name: work\n    run: echo custom\n",
+					"scripts/publish.sh":     string(shippedV2["scripts/publish.sh"].Data),
+				})
+				updates, err := CheckAgainst(dir, shippedV2)
+				if err != nil || len(updates) != 0 {
+					t.Fatalf("CheckAgainst(custom only) = %+v, err=%v", updates, err)
+				}
+				for _, force := range []bool{false, true} {
+					res, err := UpgradeAgainst(dir, shippedV2, force)
+					if err != nil || len(res.Entries) != 0 {
+						t.Fatalf("UpgradeAgainst(custom only, force=%v) = %+v, err=%v", force, res, err)
+					}
+				}
+				if _, err := os.Stat(filepath.Join(dir, FactoryFileName)); err == nil {
+					t.Fatal("created factory.yaml for custom-only directory factory")
+				}
+				if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(relPath))); err == nil {
+					t.Fatalf("created unwanted %s for custom-only directory factory", relPath)
+				}
+			})
+		}
+	})
+
+	t.Run("consolidated factory edited as one unit when adding a second pipeline", func(t *testing.T) {
+		shippedV1 := fstest.MapFS{
+			"factory.yaml": {Data: []byte("schema_version: \"1\"\npipelines:\n  default:\n    description: V1.\n    steps:\n      - name: work\n        run: echo v1\n")},
+		}
+		shippedV2 := fstest.MapFS{
+			"factory.yaml": {Data: []byte("schema_version: \"1\"\npipelines:\n  default:\n    description: V2.\n    steps:\n      - name: work\n        run: echo v2\n")},
+		}
+		// User kept default as V1 but added a second pipeline: whole file is treated as one unit.
+		twoPipelines := "schema_version: \"1\"\npipelines:\n  default:\n    description: V1.\n    steps:\n      - name: work\n        run: echo v1\n  quick-fix:\n    extends: default\n    timeout: 15m\n"
 		dir := writeFiles(t, map[string]string{
-			"pipelines/default.yaml": "description: Existing dir pipeline.\nsteps:\n  - name: work\n    run: echo dir\n",
-			"scripts/publish.sh":     "#!/bin/sh\necho v1\n",
+			"factory.yaml": twoPipelines,
 		})
 		if err := WriteManifest(dir, Manifest{Files: map[string]string{
-			"scripts/publish.sh": HashBytes([]byte("#!/bin/sh\necho v1\n")),
+			"factory.yaml": HashBytes(shippedV1["factory.yaml"].Data),
 		}}); err != nil {
 			t.Fatal(err)
 		}
 
-		updates, err := CheckAgainst(dir, shippedConsolidated)
+		updates, err := CheckAgainst(dir, shippedV2)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(updates, []FileUpdate{{Path: "scripts/publish.sh", Status: FileOutdated}}) {
-			t.Fatalf("CheckAgainst = %+v, want only scripts/publish.sh", updates)
+		if !slices.Equal(updates, []FileUpdate{{Path: "factory.yaml", Status: FileEdited}}) {
+			t.Fatalf("CheckAgainst = %+v, want factory.yaml edited only", updates)
+		}
+		res, err := UpgradeAgainst(dir, shippedV2, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Entries) != 1 || res.Entries[0].Path != "factory.yaml" || res.Entries[0].Action != ActionSkipped ||
+			!strings.Contains(res.Entries[0].Diff, "-  quick-fix:\n") ||
+			!strings.Contains(res.Entries[0].Diff, "+        run: echo v2\n") {
+			t.Fatalf("UpgradeAgainst entries = %+v", res.Entries)
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, "factory.yaml")); string(got) != twoPipelines {
+			t.Fatalf("factory.yaml modified without --force: %q", got)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "pipelines")); err == nil {
+			t.Fatal("created pipelines/ directory for consolidated factory")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "presets")); err == nil {
+			t.Fatal("created presets/ directory for consolidated factory")
+		}
+	})
+
+	t.Run("extractDirectoryDefaultPipeline handles flow mappings and non-mapping default", func(t *testing.T) {
+		flowBody := []byte("schema_version: \"1\"\npipelines:\n  default: {\n    description: Flow,\n    steps: [{name: work, run: true}]\n  }\n")
+		derived, ok, err := extractDirectoryDefaultPipeline(flowBody)
+		if err != nil || !ok {
+			t.Fatalf("extractDirectoryDefaultPipeline(flow) = (ok=%v, err=%v)", ok, err)
+		}
+		dir := writeFiles(t, map[string]string{"pipelines/default.yaml": string(derived)})
+		loaded, err := Load(dir)
+		if err != nil {
+			t.Fatalf("Load(derived flow): %v\nbody:\n%s", err, derived)
+		}
+		if def, ok := loaded.Pipeline("default"); !ok || def.Description != "Flow" || len(def.Steps) != 1 {
+			t.Fatalf("derived flow pipeline = %+v, ok=%v", def, ok)
 		}
 
-		for _, force := range []bool{false, true} {
-			if _, err := UpgradeAgainst(dir, shippedConsolidated, force); err != nil {
-				t.Fatalf("UpgradeAgainst(force=%v): %v", force, err)
-			}
-		}
-		if _, err := os.Stat(filepath.Join(dir, "factory.yaml")); err == nil {
-			t.Fatal("UpgradeAgainst created competing factory.yaml in directory-layout factory")
-		}
-		if _, err := Load(dir); err != nil {
-			t.Fatalf("Load after upgrade failed: %v", err)
+		if _, ok, err := extractDirectoryDefaultPipeline([]byte("schema_version: \"1\"\npipelines:\n  default: null\n")); err != nil || ok {
+			t.Fatalf("extractDirectoryDefaultPipeline(null) = (ok=%v, err=%v), want (false, nil)", ok, err)
 		}
 	})
 

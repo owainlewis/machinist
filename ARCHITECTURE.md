@@ -221,7 +221,7 @@ permissions are what limit a step.
 ## Configuration
 
 Machinist runs from one directory, normally a git repository. `config.yaml`, `runner.yaml`, and
-`factory/` (pipelines, agents, prompts, scripts, automations; legacy `factory/presets/` is also supported) are committed there. `.machinist/`
+`factory/` (`factory.yaml`, agents, prompts, scripts, automations; directory-based `factory/pipelines/` and legacy `factory/presets/` are also supported) are committed there. `.machinist/`
 holds the SQLite database, tokens, and workspaces, and git ignores it. Commands read the config
 in the current directory unless `--config` names one, and relative paths resolve from the
 config file's directory. Secrets come from the environment or secret files, never from

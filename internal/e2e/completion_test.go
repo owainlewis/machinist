@@ -3,7 +3,6 @@ package e2e
 import (
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +15,7 @@ import (
 // runner's retry records it.
 func TestAFailedCompletionIsLoggedAndRetried(t *testing.T) {
 	s := startWith(t, options{factory: func(t *testing.T, directory string) {
-		writeFile(t, filepath.Join(directory, "presets", "quick.yaml"), "description: Test.\ntimeout: 1m\nsteps:\n  - name: quick\n    run: \"true\"\n", 0o600)
+		setPipeline(t, directory, "quick", "description: Test.\ntimeout: 1m\nsteps:\n  - name: quick\n    run: \"true\"\n")
 	}})
 	s.github.FailOn("pr list", "HTTP 401: Bad credentials")
 	status, body := s.call(t, http.MethodPost, "/machinist/run", map[string]any{
