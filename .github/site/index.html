@@ -87,12 +87,28 @@
         <figcaption>Machinist user</figcaption>
       </figure>
 
-      <section class="workflow" id="who" aria-labelledby="who-title">
+      <section class="execution" id="who" aria-labelledby="who-title">
         <h2 id="who-title">Teams and solo developers</h2>
-        <div>
-          <p>Start with a runner on your laptop. Add runners on VMs, in Docker or on Kubernetes as your workload grows.</p>
-          <p>One dashboard shows every repository, each job’s live logs and the pull requests waiting for your approval.</p>
+        <p>Agents decide how to write the code. You decide which checks every change must pass.</p>
+        <div class="execution-grid">
+          <article>
+            <h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 6 2 2 4-4M12 6h9M3 13l2 2 4-4m3 2h9M3 20h18"/></svg>Deterministic steps</h3>
+            <p>Run commands in a fixed order. A failed check stops the job, even if the agent says the change is ready.</p>
+          </article>
+          <article>
+            <h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg>Controlled concurrency</h3>
+            <p>Set how many jobs each runner can handle at once. Start on a laptop and add runners on your own servers as the queue grows.</p>
+          </article>
+          <article>
+            <h3><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10l2 2 4-4"/></svg>Independent review</h3>
+            <p>Have Claude Code implement a change and Codex review it. Send findings back to the first agent before opening the pull request.</p>
+          </article>
+          <article>
+            <h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Live logs and spending</h3>
+            <p>Follow each step in the dashboard, see which jobs need approval and compare token usage and costs by model.</p>
+          </article>
         </div>
+        <a class="text-link" href="/how-it-works/#execution">See how to configure a run <span aria-hidden="true">→</span></a>
       </section>
 
       <section class="harnesses" aria-labelledby="harnesses-title">
