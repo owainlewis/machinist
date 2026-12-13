@@ -25,8 +25,7 @@ them.
 
 ```text
 factory/
-  factory.yaml              all pipelines in one versioned file (alternative to pipelines/)
-  pipelines/<name>.yaml     a list of steps
+  factory.yaml              all pipelines in one versioned file (default)
   agents/<name>.md          an agent: its harness, its model and its prompt
   prompts/<name>.md         text every agent shares, such as rules.md
   scripts/<name>            shell scripts that steps run
@@ -37,16 +36,16 @@ factory/
 Keep what an agent is told in `agents/`, shell in `scripts/`, and pipelines to a short list
 of steps that call them.
 
-To keep every pipeline in one file, define `factory/factory.yaml` with `schema_version: "1"`,
-optional `name` and `description` display metadata, and a non-empty `pipelines:` mapping.
-Each entry under `pipelines:` uses the same pipeline syntax as `pipelines/<name>.yaml`.
+`machinist init` creates `factory/factory.yaml` with `schema_version: "1"`, optional `name` and
+`description` display metadata, and a non-empty `pipelines:` mapping starting with `default`.
+Each entry under `pipelines:` uses the same pipeline syntax as standalone files in `pipelines/`.
 Do not mix `factory/factory.yaml` with pipeline files in `pipelines/` or `presets/` (empty
-directories are harmless). Re-running `machinist init` and `machinist factory upgrade`
-respects the installed layout and never creates competing pipeline files.
+directories are harmless). Re-running `machinist init`, checking for updates, and running
+`machinist factory upgrade` respect the installed layout and never create competing pipeline files.
 
 > [!NOTE]
-> For backwards compatibility, Machinist still accepts legacy `factory/presets/<name>.yaml`
-> alongside `factory/pipelines/<name>.yaml` (duplicate names across both directories are rejected)
+> For backwards compatibility, Machinist still accepts directory-based `factory/pipelines/<name>.yaml`
+> and legacy `factory/presets/<name>.yaml` (duplicate names across both directories are rejected)
 > as well as `preset:` aliases in `trigger:`, `on_merge:`, and automation front matter.
 
 ## Upgrading shipped factory files
@@ -57,10 +56,14 @@ startup and on the Settings page which files are out of date.
 
 Run `machinist factory upgrade` from the configuration directory to apply them:
 
-- Unedited files that match an older shipped hash are updated in place.
-- Missing shipped files are created.
+- Unedited files that match an older shipped hash are updated in place (respecting whether the
+  factory uses `factory/factory.yaml`, `factory/pipelines/`, or legacy `factory/presets/`).
+- Missing shipped files are created without introducing a second pipeline layout.
 - Files your team has edited are never overwritten; Machinist prints a diff against the
   shipped version instead. Pass `--force` to overwrite edited files with the shipped copies.
+- `factory/factory.yaml` is tracked as one unit: editing any pipeline or adding another pipeline
+  in `factory/factory.yaml` opts the whole file out of automatic replacement rather than attempting
+  to merge YAML edits.
 
 Commit the updated files and `factory/manifest.yaml`, then run `machinist reload` (no restart needed).
 
@@ -71,22 +74,26 @@ the same steps in the same order. `default_pipeline` in `config.yaml` (or its le
 `default_preset`) picks the pipeline for jobs that do not name one.
 
 ```yaml
-# pipelines/default.yaml
-description: Clone the repository, run Claude Code on the prompt and open one pull request.
-timeout: 60m          # all steps together; optional
-runs_on: [macos]      # optional; require runner labels (omit to match any runner)
+# factory/factory.yaml
+schema_version: "1"
 
-steps:
-  - name: checkout
-    timeout: 5m       # this step; optional
-    run: checkout.sh
+pipelines:
+  default:
+    description: Clone the repository, run Claude Code on the prompt and open one pull request.
+    timeout: 60m          # all steps together; optional
+    runs_on: [macos]      # optional; require runner labels (omit to match any runner)
 
-  - name: implement
-    agent: implement   # runs factory/agents/implement.md
+    steps:
+      - name: checkout
+        timeout: 5m       # this step; optional
+        run: checkout.sh
 
-  - name: test
-    idle_timeout: 30m # stop it after this long with no output; optional
-    run: go test ./...
+      - name: implement
+        agent: implement   # runs factory/agents/implement.md
+
+      - name: test
+        idle_timeout: 30m # stop it after this long with no output; optional
+        run: go test ./...
 ```
 
 `description` is required: one sentence on what a job on this pipeline does. The New job form
@@ -127,7 +134,7 @@ To run the same steps on another harness or model without copying agent prompts 
 scripts, set `extends`, `harness` and `model` in a pipeline:
 
 ```yaml
-# pipelines/neon.yaml
+# pipelines.neon in factory/factory.yaml (or factory/pipelines/neon.yaml)
 description: Default steps on Antigravity (Gemini 4 Neon).
 extends: default
 harness: agy
@@ -144,7 +151,7 @@ or `after:` — for example, to add a cross-model review and revise loop using t
 and `revise.sh`:
 
 ```yaml
-# pipelines/neon-opus-review.yaml
+# pipelines.neon-opus-review in factory/factory.yaml (or factory/pipelines/neon-opus-review.yaml)
 description: Default steps on Antigravity with Claude Opus review.
 extends: neon
 
@@ -166,7 +173,7 @@ To insert new steps at a specific point in an inherited pipeline, add `before: <
 `after: <step>` to each new step:
 
 ```yaml
-# pipelines/feature.yaml
+# pipelines.feature in factory/factory.yaml (or factory/pipelines/feature.yaml)
 description: Write a spec, wait for approval, then run the default steps.
 extends: default
 
@@ -217,7 +224,7 @@ The web app, runner routing and Dashboard model metrics all resolve and report t
 A pipeline can declare named string parameters beyond `repo` under `inputs:`:
 
 ```yaml
-# pipelines/deploy.yaml
+# pipelines.deploy in factory/factory.yaml (or factory/pipelines/deploy.yaml)
 description: Deploy the merged main branch to staging, then to production after approval.
 runs_on: [deploy]
 inputs:
@@ -401,12 +408,13 @@ How triggers work:
 
 ### Worked example: Issue to production
 
-`machinist init` continues to install only the `default` pipeline. To build an end-to-end
+`machinist init` continues to install only the `default` pipeline in `factory/factory.yaml`. To build an end-to-end
 issue-to-production workflow with spec approval, PR auto-merge, and staged deploys on dedicated
-deploy runners, add two pipelines to `factory/pipelines/` (plus `factory/agents/spec.md` and deploy
-scripts in `factory/scripts/`):
+deploy runners, add two pipelines under `pipelines:` in `factory/factory.yaml` (or as files in
+`factory/pipelines/` if using the directory layout), plus `factory/agents/spec.md` and deploy
+scripts in `factory/scripts/`:
 
-#### `factory/pipelines/feature.yaml`
+#### `feature` pipeline
 
 ```yaml
 description: Write a spec and wait for approval, then build it with the default steps and deploy once it merges.
@@ -426,7 +434,7 @@ steps:
       timeout: 72h
 ```
 
-#### `factory/pipelines/deploy.yaml`
+#### `deploy` pipeline
 
 ```yaml
 description: Deploy a merged commit to staging, test it, and promote it to production after approval.

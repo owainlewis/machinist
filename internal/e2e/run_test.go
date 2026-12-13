@@ -27,6 +27,7 @@ import (
 	"github.com/owainlewis/machinist/internal/fakegh"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
+	"go.yaml.in/yaml/v3"
 )
 
 type system struct {
@@ -167,22 +168,71 @@ func shippedFactory(t *testing.T, directory string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, shipped := range []string{"agents", "pipelines", "prompts", "scripts"} {
-		err = fs.WalkDir(files, shipped, func(name string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() {
-				return err
-			}
-			body, err := fs.ReadFile(files, name)
-			if err != nil {
-				return err
-			}
-			writeFile(t, filepath.Join(directory, filepath.FromSlash(name)), string(body), 0o600)
-			return nil
-		})
+	err = fs.WalkDir(files, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		body, err := fs.ReadFile(files, name)
 		if err != nil {
-			t.Fatal(err)
+			return err
+		}
+		mode := os.FileMode(0o600)
+		if strings.HasPrefix(name, "scripts/") {
+			mode = 0o700
+		}
+		writeFile(t, filepath.Join(directory, filepath.FromSlash(name)), string(body), mode)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setPipeline adds or replaces a named pipeline inside factory/factory.yaml.
+func setPipeline(t *testing.T, directory, name, pipelineYAML string) {
+	t.Helper()
+	path := filepath.Join(directory, factory.FactoryFileName)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc, item yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	if err := yaml.Unmarshal([]byte(pipelineYAML), &item); err != nil {
+		t.Fatalf("parse pipeline %s: %v", name, err)
+	}
+	root := doc.Content[0]
+	var pipelines *yaml.Node
+	for i := 0; i < len(root.Content); i += 2 {
+		if root.Content[i].Value == "pipelines" {
+			pipelines = root.Content[i+1]
+			break
 		}
 	}
+	if pipelines == nil || pipelines.Kind != yaml.MappingNode {
+		t.Fatalf("%s missing pipelines mapping", path)
+	}
+	replaced := false
+	for i := 0; i < len(pipelines.Content); i += 2 {
+		if pipelines.Content[i].Value == name {
+			pipelines.Content[i+1] = item.Content[0]
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		pipelines.Content = append(pipelines.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name},
+			item.Content[0],
+		)
+	}
+	updated, err := yaml.Marshal(&doc)
+	if err != nil {
+		t.Fatalf("encode %s: %v", path, err)
+	}
+	writeFile(t, path, string(updated), 0o600)
 }
 
 // start runs a real control plane and a real local runner. The shipped default
@@ -344,7 +394,7 @@ func (s *system) createTicketWithPipeline(t *testing.T, pipeline string) tickets
 // shipped review and revise steps and a review-enforcing merge step.
 func installReviewPipeline(t *testing.T, directory string) {
 	t.Helper()
-	writeFile(t, filepath.Join(directory, "pipelines/with-review.yaml"), `description: Default steps with review and revise.
+	setPipeline(t, directory, "with-review", `description: Default steps with review and revise.
 extends: default
 steps:
   - name: review
@@ -356,7 +406,7 @@ steps:
     run: revise.sh
   - name: merge
     run: machinist merge --require-gate
-`, 0o600)
+`)
 }
 
 // waitForState waits until a ticket is in the wanted state. It waits as long

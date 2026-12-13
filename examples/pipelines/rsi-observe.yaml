@@ -3,8 +3,9 @@
 # commits), applies the `RSI` label after publish, runs merge-gate, and ALWAYS
 # leaves the pull request open for a human — even when `github.auto_merge: true`.
 #
-# Copy to factory/pipelines/rsi-observe.yaml (alongside
-# examples/automations/rsi-nightly.md in factory/automations/) and run
+# Add under `pipelines:` as `rsi-observe:` in factory/factory.yaml (or copy to
+# factory/pipelines/rsi-observe.yaml) alongside
+# examples/automations/rsi-nightly.md in factory/automations/, then run
 # `machinist reload`.
 description: Run an RSI tick with fresh read-only review, RSI labeling, and merge-gate in PR-only observe mode.
 extends: default

@@ -311,6 +311,17 @@ func installFactory(directory string, output io.Writer) error {
 		}
 		// Never introduce a competing factory.yaml into a directory-layout factory.
 		if layout == factory.LayoutDirectory && rel == factory.FactoryFileName {
+			for _, existingRel := range []string{"pipelines/default.yaml", "presets/default.yaml"} {
+				existingPath := filepath.Join(factoryDir, filepath.FromSlash(existingRel))
+				if info, statErr := os.Lstat(existingPath); statErr == nil {
+					if !info.Mode().IsRegular() {
+						return fmt.Errorf("%s/%s already exists and is not a regular file", starterFactory, existingRel)
+					}
+					fmt.Fprintf(output, "kept %s/%s\n", starterFactory, existingRel)
+				} else if !errors.Is(statErr, fs.ErrNotExist) {
+					return fmt.Errorf("inspect existing %s/%s: %w", starterFactory, existingRel, statErr)
+				}
+			}
 			return nil
 		}
 		// If this is a legacy factory/presets/ installation, keep the existing
