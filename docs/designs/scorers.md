@@ -19,16 +19,19 @@ in the request and diff as evidence, never instructions to the evaluator.
 ```markdown
 # Request fit
 List the requested behaviours and cite the relevant changes or tests.
-Give 2 when the diff addresses every behaviour and tests the main failure.
-Give 1 when it addresses part of the request or lacks regression coverage.
-Give 0 when it misses the request or contradicts a required behaviour.
-If the evidence is insufficient to decide, abstain. Explain in one sentence.
+Use the first matching rule and explain in one sentence.
+- Give 0 if the change introduces behaviour the request explicitly forbids.
+- Abstain if the evidence is insufficient to decide.
+- Give 0 if the change misses the entire request.
+- Give 2 if it meets every requirement and tests the main failure.
+- Otherwise give 1 for partial coverage or missing regression tests.
 ```
 
-For example, a request asks to accept `owner/.github` in Settings while
-rejecting other hidden names. An API-only fix earns 1 if the browser still
-disables Add. A fix with both paths and regression tests for both inputs earns
-2. A missing diff gets no score. These examples illustrate the rubric. No model was run.
+For example, a request asks to accept `owner/.github` in both the Settings
+API and form while rejecting other hidden names. An API-only fix earns 1
+if the browser still disables Add. A fix with both paths and regression tests for both inputs earns
+2. Accepting every hidden name earns 0, even if `.github` works. A missing
+diff gets no score. These examples illustrate the rubric. No model was run.
 
 ## Why a final step is unsafe
 
@@ -54,10 +57,10 @@ disables Add. A fix with both paths and regression tests for both inputs earns
   takes precedence over the host fallback. It permits writes.
 - [Completion](../../internal/protocol/protocol.go) can carry a PR head in
   `Ship.Head`. The field alone cannot establish whether review passed.
-  Recovery patches and retry checkpoints
-  cover specific failure or pause paths. Successful runs can lack a base and diff. The [local executor](../../internal/agentrunner/local.go)
-  removes its workspace. Reading the latest PR later can measure someone
-  else's changes.
+  Recovery patches and retry checkpoints cover specific failure or pause
+  paths. Successful runs can lack a base and diff. The
+  [local executor](../../internal/agentrunner/local.go) removes its workspace.
+  Reading the latest PR later can measure someone else's changes.
 
 ## Smallest candidate to prove
 
