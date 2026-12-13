@@ -144,8 +144,9 @@ The file stem is the reference. Require an explicit scorer harness and allow
 an optional model. Never inherit a builder override. Only consolidated
 factories can opt in. Freeze the opt-in and rubric with the run before
 reloads can change them. If this evidence is unavailable, skip scoring.
-Require a nonempty rubric, unique label
-values, integer scores and labels on both sides of the threshold. Sampling
+Require a nonempty rubric, unique label values and integer scores. A label
+passes when `score >= passing_score`. Require at least one passing label
+and one below the threshold. Sampling
 is an integer percentage, default 100. Zero disables calls. Validate
 references and reject invalid definitions before any work starts.
 
@@ -154,7 +155,8 @@ references and reject invalid definitions before any work starts.
 ```
 
 This contract replaces the earlier scalar reference, numeric response and
-abstention format. Only accept a declared label and a bounded nonempty plain-text reason.
+abstention format. Accept only a declared label and a bounded, nonempty
+plain-text reason.
 Machinist derives the score and whether it meets the threshold. Neither
 feeds a gate, retry, trigger or success decision.
 
