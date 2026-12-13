@@ -53,6 +53,7 @@ server:
 
 github:
   handle: machinist-bot
+  # Use owner/.github for a community health repository.
   repositories: [owner/name]
   auto_merge: true
   steward_retries: 2

@@ -9,11 +9,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/owainlewis/machinist/internal/githubauth"
 )
 
 // GitHubAPIEndpoint is GitHub's REST API base URL.
@@ -36,10 +37,7 @@ const (
 	githubFinishComment = "Machinist's pull request was merged. Closing this issue."
 )
 
-var (
-	githubRepoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
-	errGitHubNotFound = errors.New("github: not found")
-)
+var errGitHubNotFound = errors.New("github: not found")
 
 // GitHubIssues watches open GitHub issues carrying Label across Repositories,
 // verifies the actor who applied Label via issue timeline events, reads human
@@ -590,7 +588,7 @@ func formatGitHubIssue(repo string, number int) string {
 }
 
 func validateGitHubRepo(repo string) error {
-	if !githubRepoPattern.MatchString(repo) || strings.Contains(repo, "..") {
+	if !githubauth.ValidRepositoryName(repo) || strings.Contains(repo, "..") {
 		return fmt.Errorf("github: invalid repository %q", repo)
 	}
 	return nil

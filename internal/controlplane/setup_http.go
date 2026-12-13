@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/githubapp"
+	"github.com/owainlewis/machinist/internal/githubauth"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -24,9 +24,6 @@ type githubApp interface {
 	Identity(ctx context.Context) (githubapp.Identity, error)
 	Installed(ctx context.Context, repository string) error
 }
-
-// repositoryName is owner/name, as GitHub allows them.
-var repositoryName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
 
 // docs is where the setup page sends people to read more.
 const docs = "https://github.com/owainlewis/machinist/blob/main/docs/"
@@ -238,7 +235,7 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request, tokenName st
 	}
 	repository := strings.TrimSpace(request.Repo)
 	repository = strings.TrimSuffix(strings.TrimPrefix(repository, "https://github.com/"), "/")
-	if !repositoryName.MatchString(repository) {
+	if !githubauth.ValidRepositoryName(repository) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("%q is not a repository name like owner/name", request.Repo))
 		return
 	}

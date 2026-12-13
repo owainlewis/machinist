@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/owainlewis/machinist/internal/githubauth"
 )
 
 const (
@@ -36,7 +38,6 @@ const (
 )
 
 var (
-	repositoryPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,99})/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,99})$`)
 	secretPattern     = regexp.MustCompile(`(?i)(github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9_]+)`)
 	httpStatusPattern = regexp.MustCompile(`(?i)\bhttp\s+([1-5][0-9]{2})\b`)
 )
@@ -221,7 +222,7 @@ func decode(operation string, output []byte, target any) error {
 }
 
 func validRepository(repository string) error {
-	if !repositoryPattern.MatchString(repository) || strings.Contains(repository, "..") {
+	if !githubauth.ValidRepositoryName(repository) || strings.Contains(repository, "..") {
 		return fmt.Errorf("invalid GitHub repository %q", repository)
 	}
 	return nil

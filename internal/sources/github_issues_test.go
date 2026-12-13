@@ -1198,3 +1198,11 @@ func TestGitHubIssuesPipelineLabelValidationErrorsAndDedup(t *testing.T) {
 		t.Fatalf("tickets after fixing #201 = %+v, want #201 with spec-and-build", listed)
 	}
 }
+
+func TestCommunityRepository(t *testing.T) {
+	for _, repo := range []string{"owner/.github", "owner/.hidden", "owner/.github/extra", ".github/repo", "owner/..", "owner/.github.."} {
+		if err := validateGitHubRepo(repo); (err == nil) != (repo == "owner/.github") {
+			t.Errorf("%q: %v", repo, err)
+		}
+	}
+}
