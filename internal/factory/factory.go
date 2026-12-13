@@ -321,14 +321,21 @@ type Automation struct {
 }
 
 type Factory struct {
+	// Layout records whether pipelines were loaded from factory.yaml
+	// (LayoutConsolidated) or from pipelines/ and presets/ (LayoutDirectory).
+	Layout Layout
 	// SchemaVersion is the schema_version from factory.yaml, or empty for
 	// directory-based factories.
 	SchemaVersion string
 	// Name and Description are optional display metadata from factory.yaml.
 	Name        string
 	Description string
-	Presets     map[string]Preset
-	Automations []Automation
+	// PipelineSources maps each pipeline name to its file path relative to the
+	// factory directory (such as "factory.yaml", "pipelines/default.yaml", or
+	// "presets/legacy.yaml").
+	PipelineSources map[string]string
+	Presets         map[string]Preset
+	Automations     []Automation
 	// Agents are agents/*.md by name. A step with agent: <name> runs one.
 	Agents map[string]harness.Agent
 	// Scorers are scorers/*.md by file stem when scorer loading is enabled for
@@ -340,6 +347,43 @@ type Factory struct {
 	// Updates lists shipped factory files that are out of date, edited against
 	// an older shipped version, or missing from the factory directory.
 	Updates []FileUpdate
+}
+
+// EffectiveLayout returns the factory's layout, inferring it for Factory values
+// constructed directly in memory without Load.
+func (f *Factory) EffectiveLayout() Layout {
+	if f == nil {
+		return LayoutNone
+	}
+	if f.Layout != LayoutNone {
+		return f.Layout
+	}
+	if f.SchemaVersion != "" {
+		return LayoutConsolidated
+	}
+	if len(f.Presets) > 0 {
+		return LayoutDirectory
+	}
+	return LayoutNone
+}
+
+// PipelineSource returns the file path relative to the factory directory where
+// pipeline name is defined (for example "factory.yaml" or
+// "pipelines/default.yaml"), or empty if the pipeline is not in the factory.
+func (f *Factory) PipelineSource(name string) string {
+	if f == nil {
+		return ""
+	}
+	if src := f.PipelineSources[name]; src != "" {
+		return src
+	}
+	if _, ok := f.Presets[name]; !ok {
+		return ""
+	}
+	if f.EffectiveLayout() == LayoutConsolidated {
+		return FactoryFileName
+	}
+	return "pipelines/" + name + ".yaml"
 }
 
 // Every run carries the factory's files, so they share one size limit.
@@ -371,6 +415,7 @@ func load(directory string, opts loadOptions) (*Factory, error) {
 		return nil, fmt.Errorf("pipeline: %w", err)
 	}
 	var rawPresets map[string]rawPreset
+	pipelineSources := map[string]string{}
 	switch layout {
 	case LayoutConsolidated:
 		if opts.enableScorers {
@@ -388,10 +433,14 @@ func load(directory string, opts loadOptions) (*Factory, error) {
 		if err != nil {
 			return nil, fmt.Errorf("pipeline: %w", err)
 		}
+		factory.Layout = LayoutConsolidated
 		factory.SchemaVersion = meta.schemaVersion
 		factory.Name = meta.name
 		factory.Description = meta.description
 		rawPresets = parsed
+		for name := range parsed {
+			pipelineSources[name] = FactoryFileName
+		}
 	default:
 		for _, subdir := range []string{"pipelines", "presets"} {
 			if old, _ := filepath.Glob(filepath.Join(directory, subdir, "*.toml")); len(old) > 0 {
@@ -399,7 +448,6 @@ func load(directory string, opts loadOptions) (*Factory, error) {
 			}
 		}
 		rawPresets = map[string]rawPreset{}
-		pipelineSources := map[string]string{}
 		for _, subdir := range []string{"pipelines", "presets"} {
 			if err := eachFile(filepath.Join(directory, subdir), "*.yaml", func(name, body string) error {
 				relPath := subdir + "/" + name + ".yaml"
@@ -420,7 +468,9 @@ func load(directory string, opts loadOptions) (*Factory, error) {
 		if len(rawPresets) == 0 {
 			return nil, fmt.Errorf("factory %s has no pipelines", directory)
 		}
+		factory.Layout = LayoutDirectory
 	}
+	factory.PipelineSources = pipelineSources
 	presets, err := resolvePresets(rawPresets)
 	if err != nil {
 		if layout == LayoutConsolidated {

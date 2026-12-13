@@ -4,7 +4,7 @@ import { settingsHref } from "./routes.js";
 import { defaultSettingsPage, visibleSettingsPages } from "./settings.js";
 import { factoryUpdates, missingSteps } from "./setup.js";
 import { OverviewPage, ProjectsPage } from "./setup-page.jsx";
-import { GitHubPage, LinearPage, PipelinesPage, TokensPage } from "./settings-pages.jsx";
+import { FactoryPage, GitHubPage, LinearPage, TokensPage } from "./settings-pages.jsx";
 import { AccountPage, TeamPage } from "./team-pages.jsx";
 
 const pages = {
@@ -14,12 +14,12 @@ const pages = {
   linear: LinearPage,
   tokens: TokensPage,
   team: TeamPage,
-  pipelines: PipelinesPage,
+  factory: FactoryPage,
   account: AccountPage,
 };
 
 // SettingsPage shows how Machinist is configured, one topic a page, beside a
-// side nav. Non-admins only see Pipelines and My Account.
+// side nav. Non-admins only see Factory and My Account.
 export function SettingsPage({ page, setup, me, role = "admin", onSignedOut, onSetupChange }) {
   const allowed = visibleSettingsPages(role);
   const allowedSet = new Set(allowed.map(([name]) => name));
@@ -39,11 +39,11 @@ export function SettingsPage({ page, setup, me, role = "admin", onSignedOut, onS
       {allowed.map(([name, label]) => <a key={name} href={settingsHref(name)} aria-current={name === resolvedPage ? "page" : undefined} className={cn("settings-nav-item", name === resolvedPage && "settings-nav-item-active")}>
         {label}
         {name === "overview" && missing && <span className="nav-dot" aria-label="Setup needs attention" />}
-        {name === "pipelines" && outdatedFactory && <span className="nav-dot" aria-label="Factory files are out of date" />}
+        {name === "factory" && outdatedFactory && <span className="nav-dot" aria-label="Factory files are out of date" />}
       </a>)}
     </nav>
     <div className="settings-body">
-      <Page key={resolvedPage} setup={setup} me={me} onSignedOut={onSignedOut} onChange={onSetupChange} />
+      <Page key={resolvedPage} setup={setup} me={me} role={role} onSignedOut={onSignedOut} onChange={onSetupChange} />
     </div>
   </div>;
 }

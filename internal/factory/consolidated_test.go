@@ -1171,3 +1171,67 @@ func TestConsolidatedLayoutCheckUpgradeAndInitManifest(t *testing.T) {
 		}
 	})
 }
+
+func TestLoadRecordsLayoutAndPipelineSources(t *testing.T) {
+	consDir := writeFiles(t, map[string]string{
+		"factory.yaml": `schema_version: "1"
+name: gradientwork
+description: Engineering jobs
+pipelines:
+  default:
+    description: Default pipeline.
+    steps:
+      - name: work
+        run: true
+  quick:
+    extends: default
+`,
+	})
+	cons, err := Load(consDir)
+	if err != nil {
+		t.Fatalf("Load consolidated: %v", err)
+	}
+	if cons.Layout != LayoutConsolidated || cons.EffectiveLayout() != LayoutConsolidated || cons.Layout.String() != "consolidated" {
+		t.Fatalf("cons layout = %v (%q), want consolidated", cons.Layout, cons.Layout.String())
+	}
+	for _, name := range []string{"default", "quick"} {
+		if got := cons.PipelineSource(name); got != "factory.yaml" {
+			t.Fatalf("cons.PipelineSource(%q) = %q, want factory.yaml", name, got)
+		}
+	}
+	if got := cons.PipelineSource("missing"); got != "" {
+		t.Fatalf("cons.PipelineSource(missing) = %q, want empty", got)
+	}
+
+	dirFactory := writeFiles(t, map[string]string{
+		"pipelines/default.yaml": "description: Default.\nsteps:\n  - name: work\n    run: true\n",
+		"presets/legacy.yaml":    "description: Legacy.\nsteps:\n  - name: work\n    run: true\n",
+	})
+	dirLoaded, err := Load(dirFactory)
+	if err != nil {
+		t.Fatalf("Load directory: %v", err)
+	}
+	if dirLoaded.Layout != LayoutDirectory || dirLoaded.EffectiveLayout() != LayoutDirectory || dirLoaded.Layout.String() != "directory" {
+		t.Fatalf("dir layout = %v (%q), want directory", dirLoaded.Layout, dirLoaded.Layout.String())
+	}
+	if got := dirLoaded.PipelineSource("default"); got != "pipelines/default.yaml" {
+		t.Fatalf("dirLoaded.PipelineSource(default) = %q, want pipelines/default.yaml", got)
+	}
+	if got := dirLoaded.PipelineSource("legacy"); got != "presets/legacy.yaml" {
+		t.Fatalf("dirLoaded.PipelineSource(legacy) = %q, want presets/legacy.yaml", got)
+	}
+
+	// In-memory Factory values infer layout and pipeline sources gracefully.
+	memCons := &Factory{SchemaVersion: FactorySchemaVersion, Presets: map[string]Preset{"default": {Name: "default"}}}
+	if memCons.EffectiveLayout() != LayoutConsolidated || memCons.PipelineSource("default") != "factory.yaml" {
+		t.Fatalf("memCons layout=%v source=%q", memCons.EffectiveLayout(), memCons.PipelineSource("default"))
+	}
+	memDir := &Factory{Presets: map[string]Preset{"default": {Name: "default"}}}
+	if memDir.EffectiveLayout() != LayoutDirectory || memDir.PipelineSource("default") != "pipelines/default.yaml" {
+		t.Fatalf("memDir layout=%v source=%q", memDir.EffectiveLayout(), memDir.PipelineSource("default"))
+	}
+	var nilFactory *Factory
+	if nilFactory.EffectiveLayout() != LayoutNone || nilFactory.EffectiveLayout().String() != "" || nilFactory.PipelineSource("default") != "" {
+		t.Fatalf("nilFactory unexpected layout/source")
+	}
+}

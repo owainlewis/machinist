@@ -1173,6 +1173,17 @@ func TestReloadConsolidatedFactoryAndInvalidReloadPreservesActiveWork(t *testing
 	runnerToken := rf.newToken(t, "runner-1", tickets.RoleRunner)
 
 	// Switch from directory layout to consolidated factory.yaml.
+	respBefore, bodyBefore := rf.call(t, http.MethodGet, "/api/v1/factory", rf.token, nil)
+	if respBefore.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/factory before reload = %d %s", respBefore.StatusCode, bodyBefore)
+	}
+	var viewBefore FactoryView
+	if err := json.Unmarshal(bodyBefore, &viewBefore); err != nil {
+		t.Fatal(err)
+	}
+	if viewBefore.Layout != "directory" || viewBefore.EditLocations.Pipelines != "factory/presets/" {
+		t.Fatalf("factory before reload = %+v", viewBefore)
+	}
 	if err := os.Remove(filepath.Join(rf.factoryDir, "presets", "default.yaml")); err != nil {
 		t.Fatal(err)
 	}
@@ -1196,10 +1207,24 @@ pipelines:
 	if status != http.StatusOK {
 		t.Fatalf("switch to consolidated reload failed: %d %q", status, errMsg)
 	}
-	for _, want := range []string{"factory name updated", "factory description updated", "pipeline updated: default", "pipeline removed: legacy"} {
+	for _, want := range []string{"factory layout: directory -> consolidated", "factory name updated", "factory description updated", "pipeline updated: default", "pipeline removed: legacy"} {
 		if !slices.Contains(res.Changed, want) {
 			t.Fatalf("changed = %q, missing %q", res.Changed, want)
 		}
+	}
+	respCons, bodyCons := rf.call(t, http.MethodGet, "/api/v1/factory", rf.token, nil)
+	if respCons.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/factory after switch = %d %s", respCons.StatusCode, bodyCons)
+	}
+	var viewCons FactoryView
+	if err := json.Unmarshal(bodyCons, &viewCons); err != nil {
+		t.Fatal(err)
+	}
+	if viewCons.Layout != "consolidated" || viewCons.SchemaVersion != "1" || viewCons.Name != "acme" || viewCons.Description != "Initial consolidated factory." || viewCons.EditLocations.Pipelines != "factory/factory.yaml" {
+		t.Fatalf("factory after switch = %+v", viewCons)
+	}
+	if len(viewCons.Pipelines) != 1 || viewCons.Pipelines[0].Source != "factory/factory.yaml" {
+		t.Fatalf("factory pipelines after switch = %+v", viewCons.Pipelines)
 	}
 
 	// Start an active running job and a queued job on the consolidated factory.
@@ -1267,6 +1292,10 @@ pipelines:
 			if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "echo consolidated-v1") {
 				t.Fatalf("presets mutated after failed reload: %d %s", resp.StatusCode, body)
 			}
+			fResp, fBody := rf.call(t, http.MethodGet, "/api/v1/factory", rf.token, nil)
+			if fResp.StatusCode != http.StatusOK || !strings.Contains(string(fBody), `"name":"acme"`) || !strings.Contains(string(fBody), "echo consolidated-v1") {
+				t.Fatalf("factory mutated after failed reload: %d %s", fResp.StatusCode, fBody)
+			}
 		})
 	}
 
@@ -1312,5 +1341,9 @@ pipelines:
 	resp, body = rf.call(t, http.MethodGet, "/api/v1/presets", rf.token, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"name":"quick-fix"`) || !strings.Contains(string(body), "echo consolidated-v2") {
 		t.Fatalf("presets after valid reload = %d %s", resp.StatusCode, body)
+	}
+	resp, body = rf.call(t, http.MethodGet, "/api/v1/factory", rf.token, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"name":"acme-v2"`) || !strings.Contains(string(body), `"name":"quick-fix"`) {
+		t.Fatalf("factory after valid reload = %d %s", resp.StatusCode, body)
 	}
 }

@@ -159,3 +159,19 @@ test("reduced-motion skeleton override follows the base .skeleton rule and mobil
   assert.match(phoneBlock, /\.step-row \{ grid-template-columns: auto minmax\(0, 1fr\) auto auto; \}/);
   assert.match(phoneBlock, /\.step-error,\s*\.step-note,\s*\.step-spend \{ display: none; \}/);
 });
+
+test("Factory view edit locations collapse to one column on mobile and wrap long paths cleanly", async () => {
+  const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  const settingsPages = await readFile(new URL("./settings-pages.jsx", import.meta.url), "utf8");
+
+  assert.match(styles, /\.preset-card-top \{[^}]*flex-wrap: wrap;/);
+  assert.match(styles, /\.preset-source code \{[^}]*overflow-wrap: anywhere;/);
+  assert.match(styles, /\.factory-locations \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/);
+  const settingsMobileStart = styles.indexOf("@media (max-width: 767px) {\n  .settings-nav {");
+  assert.notEqual(settingsMobileStart, -1);
+  const settingsMobile = styles.slice(settingsMobileStart, styles.indexOf("\n}", settingsMobileStart));
+  assert.match(settingsMobile, /\.factory-locations \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+  assert.match(settingsMobile, /\.settings-fact \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+  assert.match(settingsMobile, /\.preset-meta-row \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+  assert.match(settingsPages, /function FactorySkeleton\(\)/);
+});

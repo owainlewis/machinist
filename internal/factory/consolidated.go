@@ -37,6 +37,18 @@ const (
 	LayoutConsolidated
 )
 
+// String returns the stable machine-readable name of a factory layout.
+func (l Layout) String() string {
+	switch l {
+	case LayoutConsolidated:
+		return "consolidated"
+	case LayoutDirectory:
+		return "directory"
+	default:
+		return ""
+	}
+}
+
 // DetectLayout inspects directory and reports its pipeline layout. It rejects
 // non-regular factory.yaml entries and mixed layouts that contain both
 // factory.yaml and directory pipeline definitions. Empty pipelines/ or presets/
