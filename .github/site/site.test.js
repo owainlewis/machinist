@@ -189,6 +189,8 @@ test('the explainer video and its poster ship with the site', async () => {
   const source = await read('./index.html');
   assert.match(source, /src="\/machinist\.mp4"/);
   assert.match(source, /poster="\/poster\.jpg"/);
+  assert.match(source, /<video\b[^>]*\bcontrols\b/);
+  assert.doesNotMatch(source, /<video\b[^>]*\bautoplay\b/);
   await access(new URL('./public/machinist.mp4', import.meta.url));
   await access(new URL('./public/poster.jpg', import.meta.url));
 });
@@ -211,7 +213,7 @@ test('repository quick start links to guides that exist', async () => {
 
 test('every page shares the header and footer, marks itself in the nav and links only to pages that exist', async () => {
   const { access } = await import('node:fs/promises');
-  const paths = new Set(Object.values(pages).map((page) => page.path));
+  const paths = new Map(Object.values(pages).map((page) => [page.path, page.file]));
   const titles = new Set();
   for (const [name, page] of Object.entries(pages)) {
     const source = await read(`./${page.file}`);
@@ -237,7 +239,14 @@ test('every page shares the header and footer, marks itself in the nav and links
         continue;
       }
       assert.ok(href.startsWith('/'), `${page.file} links ${href} from the site root, so it works on every page`);
-      if (paths.has(href)) continue;
+      const [path, fragment] = href.split('#');
+      if (paths.has(path)) {
+        if (fragment) {
+          const target = await rendered(paths.get(path));
+          assert.ok(target.includes(`id="${fragment}"`), `${page.file} links to existing section ${href}`);
+        }
+        continue;
+      }
       const asset = href.slice(1);
       await access(new URL(`./public/${asset}`, import.meta.url)).catch(() => access(new URL(`./${asset}`, import.meta.url)));
     }
@@ -284,4 +293,11 @@ test('exploded assembly math maps scroll progress monotonically across all 5 lay
     assert.equal(themePalette(stock), THEMES[stock]);
   }
   assert.equal(themePalette('unknown'), THEMES.obsidian);
+});
+
+test('the homepage attributes the testimonial only to a Machinist user', async () => {
+  const home = await rendered('index.html');
+  const quotes = [...home.matchAll(/<figure class="testimonial"[^>]*>([\s\S]*?)<\/figure>/g)];
+  assert.equal(quotes.length, 1);
+  assert.match(quotes[0][1], /<blockquote>[^<]+<\/blockquote>\s*<figcaption>Machinist user<\/figcaption>/);
 });
