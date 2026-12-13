@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -229,13 +230,15 @@ func collectScorerEvidence(ctx context.Context, store *tickets.Store, remoteRepo
 	}
 	var parentRunID string
 	for i := len(runs) - 1; i >= 0; i-- {
-		if runs[i].Kind == tickets.RunKindAgent && runs[i].Status == tickets.RunSucceeded {
-			parentRunID = runs[i].ID
+		if runs[i].Kind == tickets.RunKindAgent {
+			if runs[i].Status == tickets.RunSucceeded {
+				parentRunID = runs[i].ID
+			}
 			break
 		}
 	}
 	if parentRunID == "" {
-		return scorerEvidence{}, "no succeeded parent run", nil
+		return scorerEvidence{}, "latest parent run did not succeed", nil
 	}
 
 	entries, err := store.Entries(ctx, ticketID)
@@ -307,11 +310,13 @@ func collectScorerEvidence(ctx context.Context, store *tickets.Store, remoteRepo
 func gitOutput(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("git %v: %w: %s", args, err, strings.TrimSpace(string(out)))
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git %v: %w: %s", args, err, strings.TrimSpace(stderr.String()))
 	}
-	return string(out), nil
+	return stdout.String(), nil
 }
 
 func escapeUntrustedTag(body string) string {
@@ -455,7 +460,13 @@ func assertScorerDirsCleanedUp(t *testing.T, dataDir string) {
 
 func builderClaudeWithCodeChange(output string) string {
 	return `#!/bin/sh
-` + fakeLaterSteps(output) + `cat > ` + output + `/builder-prompt
+` + fakeLaterSteps(output) + `out=` + fmt.Sprintf("%q", output) + `
+cat > "$out/builder-prompt"
+if [ -f "$out/fail-next-builder" ]; then
+  rm -f "$out/fail-next-builder"
+  echo "simulated builder failure" >&2
+  exit 2
+fi
 suffix=$(printf '%s' "$MACHINIST_JOB_ID" | tr -c 'A-Za-z0-9' '_')
 cat > "allowlist_${suffix}.go" <<EOF
 package allowlist
@@ -482,7 +493,7 @@ echo '{"type":"result","subtype":"success","num_turns":1,"duration_ms":500,"tota
 func installFakeCodex(t *testing.T, binDir, outDir string) {
 	t.Helper()
 	script := `#!/bin/sh
-out=` + outDir + `
+out=` + fmt.Sprintf("%q", outDir) + `
 printf '1\n' >> "$out/codex-calls"
 env > "$out/codex-env"
 printf '%s' "$*" > "$out/codex-args"
@@ -620,11 +631,15 @@ func TestTrustedScorerBoundary_SuccessLeavesParentUnchanged(t *testing.T) {
 	s.github.SetChecks([]map[string]string{{"name": "test", "bucket": "pass"}})
 
 	// Parent merges via CheckPRs -> LookOnce -> SetShipping, and its on_merge
-	// deploy child completes independently.
+	// deploy child completes independently (including MarkTriggerDelivered).
 	s.waitForState(t, created.ID, tickets.StateDone)
-	eventually(t, "on_merge deploy child job", func() bool {
+	eventually(t, "on_merge deploy child job and trigger delivery", func() bool {
 		children, err := s.store.ChildTickets(t.Context(), created.ID)
-		return err == nil && len(children) == 1 && children[0].State == tickets.StateDone
+		if err != nil || len(children) != 1 || children[0].State != tickets.StateDone {
+			return false
+		}
+		pending, err := s.store.PendingTriggersForParent(t.Context(), created.ID)
+		return err == nil && len(pending) == 0
 	})
 
 	// Prove durable parent state on disk across a control-plane restart before
@@ -713,7 +728,7 @@ func TestTrustedScorerBoundary_FailureTimeoutAndMalformedLeaveParentUnchanged(t 
 	parentOpen := s.waitForState(t, created.ID, tickets.StatePRReady)
 	squashSHA := squashBranchOntoMain(t, s.remote, parentOpen.Branch(), "squash for failure tests")
 	s.github.SetBranchPRs(parentOpen.Branch(), []map[string]any{{
-		"number": 7, "state": "MERGED", "isCrossRepository": false,
+		"number": parentOpen.PRNumber, "state": "MERGED", "isCrossRepository": false,
 		"mergedAt":    "2026-01-02T03:04:05Z",
 		"mergeCommit": map[string]string{"oid": squashSHA},
 	}})
@@ -781,13 +796,13 @@ func TestTrustedScorerBoundary_MissingOrAmbiguousInputsSkipScoring(t *testing.T)
 	openTicket := s.waitForState(t, mergedJob.ID, tickets.StatePRReady)
 	squashSHA := squashBranchOntoMain(t, s.remote, openTicket.Branch(), "squash valid change")
 	s.github.SetBranchPRs(openTicket.Branch(), []map[string]any{{
-		"number": 7, "state": "MERGED", "isCrossRepository": false,
+		"number": openTicket.PRNumber, "state": "MERGED", "isCrossRepository": false,
 		"mergedAt":    "2026-01-02T03:04:05Z",
 		"mergeCommit": map[string]string{"oid": squashSHA},
 	}})
 	s.waitForState(t, mergedJob.ID, tickets.StateDone)
 
-	// Create special commits in s.remote for ambiguous/binary/oversized cases.
+	// Create special commits in s.remote for ambiguous/empty/binary/oversized cases.
 	work := t.TempDir()
 	git(t, work, "clone", "--quiet", s.remote, ".")
 	// 1) Multi-parent merge commit (2 parents -> ambiguous history for single-commit squash).
@@ -801,14 +816,17 @@ func TestTrustedScorerBoundary_MissingOrAmbiguousInputsSkipScoring(t *testing.T)
 	git(t, work, "commit", "--quiet", "-m", "main commit")
 	git(t, work, "merge", "--quiet", "--no-ff", "side-branch", "-m", "merge side-branch")
 	multiParentSHA := git(t, work, "rev-parse", "HEAD")
-	// 2) Binary diff commit.
+	// 2) Empty diff commit.
+	git(t, work, "commit", "--quiet", "--allow-empty", "-m", "empty commit")
+	emptyDiffSHA := git(t, work, "rev-parse", "HEAD")
+	// 3) Binary diff commit.
 	if err := os.WriteFile(filepath.Join(work, "image.bin"), []byte{0x00, 0x01, 0x02, 0xff, 0x00, 0xfe}, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	git(t, work, "add", "image.bin")
 	git(t, work, "commit", "--quiet", "-m", "add binary asset")
 	binarySHA := git(t, work, "rev-parse", "HEAD")
-	// 3) Oversized diff commit (exceeds 1 KiB cap used in subtest).
+	// 4) Oversized diff commit (exceeds 1 KiB cap used in subtest).
 	writeFile(t, filepath.Join(work, "large.txt"), strings.Repeat("a", 4096)+"\n", 0o600)
 	git(t, work, "add", "large.txt")
 	git(t, work, "commit", "--quiet", "-m", "add large text")
@@ -831,7 +849,7 @@ func TestTrustedScorerBoundary_MissingOrAmbiguousInputsSkipScoring(t *testing.T)
 	}
 	blankOpen := s.waitForState(t, blankReqTicket.ID, tickets.StatePRReady)
 	s.github.SetBranchPRs(blankOpen.Branch(), []map[string]any{{
-		"number": 8, "state": "MERGED", "isCrossRepository": false,
+		"number": blankOpen.PRNumber, "state": "MERGED", "isCrossRepository": false,
 		"mergedAt":    "2026-01-02T03:04:05Z",
 		"mergeCommit": map[string]string{"oid": squashSHA},
 	}})
@@ -855,7 +873,7 @@ func TestTrustedScorerBoundary_MissingOrAmbiguousInputsSkipScoring(t *testing.T)
 		t.Fatalf("cancel ticket: %v", err)
 	}
 	s.github.SetBranchPRs(cancelledOpen.Branch(), []map[string]any{{
-		"number": 9, "state": "MERGED", "isCrossRepository": false,
+		"number": cancelledOpen.PRNumber, "state": "MERGED", "isCrossRepository": false,
 		"mergedAt":    "2026-01-02T03:04:05Z",
 		"mergeCommit": map[string]string{"oid": squashSHA},
 	}})
@@ -894,10 +912,41 @@ func TestTrustedScorerBoundary_MissingOrAmbiguousInputsSkipScoring(t *testing.T)
 	}
 	closedOpen := s.waitForState(t, closedJob.ID, tickets.StatePRReady)
 	s.github.SetBranchPRs(closedOpen.Branch(), []map[string]any{{
-		"number": 10, "state": "CLOSED", "isCrossRepository": false,
+		"number": closedOpen.PRNumber, "state": "CLOSED", "isCrossRepository": false,
 		"closedAt": "2026-01-02T03:04:05Z",
 	}})
 	s.waitForState(t, closedJob.ID, tickets.StateDone)
+
+	// Prepare a job whose first run opened a PR, whose rerun failed, and whose
+	// PR was then merged externally (SetPRState moves StateFailed+PRMerged to
+	// StateDone, but the latest agent run failed -> must skip scoring).
+	failedMergedJob, created, err := s.store.CreateTicket(t.Context(), tickets.NewTicket{
+		Source:    "api",
+		Repo:      "owner/repo",
+		Title:     "Failed rerun later merged",
+		Body:      "Rerun fails before external merge.",
+		Agent:     "default",
+		CreatedBy: "alice",
+		SourceKey: "scorer-failed-merged",
+	})
+	if err != nil || !created {
+		t.Fatalf("create failed-merged ticket: created=%v err=%v", created, err)
+	}
+	failedOpen := s.waitForState(t, failedMergedJob.ID, tickets.StatePRReady)
+	writeFile(t, filepath.Join(s.output, "fail-next-builder"), "1", 0o600)
+	if _, err := s.store.Rerun(t.Context(), failedMergedJob.ID, "alice"); err != nil {
+		t.Fatalf("rerun failed-merged ticket: %v", err)
+	}
+	s.waitForState(t, failedMergedJob.ID, tickets.StateFailed)
+	s.github.SetBranchPRs(failedOpen.Branch(), []map[string]any{{
+		"number": failedOpen.PRNumber, "state": "MERGED", "isCrossRepository": false,
+		"mergedAt":    "2026-01-02T03:04:05Z",
+		"mergeCommit": map[string]string{"oid": squashSHA},
+	}})
+	eventually(t, "failed job moved to done on external merge", func() bool {
+		tk, err := s.store.Ticket(t.Context(), failedMergedJob.ID)
+		return err == nil && tk.State == tickets.StateDone && tk.PRState == tickets.PRMerged
+	})
 
 	// Snapshot merged parent after remote test commits were pushed.
 	beforeMerged := snapshotParentState(t, s, mergedJob.ID)
@@ -920,11 +969,13 @@ func TestTrustedScorerBoundary_MissingOrAmbiguousInputsSkipScoring(t *testing.T)
 		{name: "empty merge SHA", ticketID: mergedJob.ID, sha: "", selection: optedIn, maxBytes: proofMaxScorerDiffBytes, wantSkip: "missing or invalid merge SHA"},
 		{name: "unavailable commit", ticketID: mergedJob.ID, sha: strings.Repeat("a", 40), selection: optedIn, maxBytes: proofMaxScorerDiffBytes, wantSkip: "merge commit unavailable"},
 		{name: "multi-parent merge commit", ticketID: mergedJob.ID, sha: multiParentSHA, selection: optedIn, maxBytes: proofMaxScorerDiffBytes, wantSkip: "ambiguous commit history (2 parents)"},
+		{name: "empty diff", ticketID: mergedJob.ID, sha: emptyDiffSHA, selection: optedIn, maxBytes: proofMaxScorerDiffBytes, wantSkip: "empty diff"},
 		{name: "binary diff", ticketID: mergedJob.ID, sha: binarySHA, selection: optedIn, maxBytes: proofMaxScorerDiffBytes, wantSkip: "binary diff"},
 		{name: "oversized diff", ticketID: mergedJob.ID, sha: oversizedSHA, selection: optedIn, maxBytes: 1024, wantSkip: "diff exceeds 1024 byte cap"},
 		{name: "open unmerged PR", ticketID: openOnlyJob.ID, sha: squashSHA, selection: optedIn, maxBytes: proofMaxScorerDiffBytes, wantSkip: "parent not durably merged (state=pr_ready"},
 		{name: "closed without merge", ticketID: closedJob.ID, sha: squashSHA, selection: optedIn, maxBytes: proofMaxScorerDiffBytes, wantSkip: "parent not durably merged (state=done pr_state=closed)"},
 		{name: "cancelled parent whose PR merged", ticketID: cancelledJob.ID, sha: squashSHA, selection: optedIn, maxBytes: proofMaxScorerDiffBytes, wantSkip: "parent not durably merged (state=cancelled"},
+		{name: "failed latest run merged externally", ticketID: failedMergedJob.ID, sha: squashSHA, selection: optedIn, maxBytes: proofMaxScorerDiffBytes, wantSkip: "latest parent run did not succeed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, skipReason, err := collectScorerEvidence(t.Context(), s.store, s.remote, tc.ticketID, tc.sha, tc.selection, tc.maxBytes)

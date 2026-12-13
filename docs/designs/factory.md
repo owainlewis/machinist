@@ -226,23 +226,28 @@ a fake `gh` CLI and a local bare Git remote.
   unchanged.
 - **Write and credential exposure.** Under the v1 trusted-runner model in
   [SECURITY.md](../../SECURITY.md), a scorer step has writable ephemeral
-  `workspace/`, `control/`, `home/` and temp directories, outbound
-  network access (subject to any Docker/Kubernetes proxy allowlist) and
-  the runner's configured `env:` model credentials. It never sees the
-  parent's deleted workspace, parent control files or unallowlisted host
-  secrets. When the control plane collects the diff and sets
-  `Repository: ""`, `runner.PrepareWorkspace` omits `GH_TOKEN` and
-  `GITHUB_TOKEN` from step environments on local runners; however,
-  `runner.RunToken` (`internal/runner/request.go`) still requires either
+  `workspace/`, `control/`, `home/` and temp directories (except local
+  runners with `login: true`, where `HOME` is the OS user's real home
+  directory), outbound network access (subject to any Docker/Kubernetes
+  proxy allowlist) and the runner's configured `env:` model credentials.
+  It never sees the parent's deleted workspace, parent control files or
+  unallowlisted host secrets. When the control plane collects the diff
+  and sets `Repository: ""`, `runner.PrepareWorkspace` omits `GH_TOKEN`
+  and `GITHUB_TOKEN` from step environments on local runners unless
+  explicitly listed in `runner.yaml` `env:`; however, `runner.RunToken`
+  (`internal/runner/request.go`) still requires either
   `request.GitHubToken` or host `GH_TOKEN` (failing on GitHub App
   deployments with no host `GH_TOKEN`), `dockerrunner.BuildRunArgs`
-  forwards `-e GH_TOKEN` when non-empty and `kuberunner` exposes the
-  Pod's Secret env. Passing `Repository: ticket.Repo` with a per-repo
-  GitHub App token exposes a write-capable repo token to the scorer
-  step. Step 8 should collect the bounded diff on the control plane via
-  `ghclient` (`GET repos/{repo}/commits/{sha}`) and allow empty
+  forwards `-e GH_TOKEN` when non-empty and `kuberunner` mounts the
+  Pod's configured Secret via `envFrom` (so a non-App Secret containing
+  `GH_TOKEN` remains readable to same-UID processes via `/proc/1/environ`
+  even when stripped from step env). Passing `Repository: ticket.Repo`
+  with a per-repo GitHub App token exposes a write-capable repo token to
+  the scorer step. Step 8 should collect the bounded diff on the control
+  plane via `ghclient` (`GET repos/{repo}/commits/{sha}`) and allow empty
   `GitHubToken` when `Repository == ""` across local, Docker and
-  Kubernetes runners so scorers need no GitHub token at all.
+  Kubernetes runners so GitHub App deployments pass no repository token
+  to scorers at all.
 - **Evidence availability and skip rules.** Today `ticket_entries`
   (`kind=request`) holds the original request and `ghclient.FindPR` /
   `MergePR` report `MergeSHA` (not yet persisted on the parent job row).
