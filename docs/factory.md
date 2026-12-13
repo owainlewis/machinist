@@ -676,8 +676,8 @@ Step names are letters, digits, hyphens and underscores, and are unique in a pip
 | `MACHINIST_INPUT_<NAME>` | Value of each declared pipeline input (`<NAME>` upper-cased), such as `MACHINIST_INPUT_ENVIRONMENT` |
 | `MACHINIST_PARENT_JOB_ID` | The parent job's ID, when the job was started by a `trigger` step or `on_merge` |
 | `MACHINIST_MERGE_SHA` | The merge commit SHA landed on the base branch, when the job was started by `on_merge` |
-| `MACHINIST_HARNESS` | Effective harness override for the step, when set by the pipeline or step; read by `machinist agent` |
-| `MACHINIST_MODEL` | Effective model override for the step, when set by the pipeline or step; read by `machinist agent` |
+| `MACHINIST_HARNESS` | Effective harness override for the step, when set by the pipeline, step or job; read by `machinist agent` |
+| `MACHINIST_MODEL` | Effective model override for the step, when set by the pipeline, step or job; read by `machinist agent` |
 | `MACHINIST_AUTO_MERGE` | `"true"` or `"false"`, from `github.auto_merge` in `config.yaml` |
 | `GH_TOKEN` | The runner's GitHub token, for `gh` and `git` |
 | `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | The bot's name and email |
