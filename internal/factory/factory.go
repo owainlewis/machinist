@@ -137,6 +137,9 @@ type Preset struct {
 	// OnMerge lists downstream presets started automatically once a job's pull
 	// request merges.
 	OnMerge []TriggerSpec
+	// Scorers lists the post-completion scorer reference (at most one) resolved
+	// for a consolidated pipeline. Empty means scoring is off.
+	Scorers []string
 	Steps   []runner.Step
 
 	// inheritedNonEmpty records optional inputs on this preset that are
@@ -289,6 +292,7 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 	// preset model onto a step whose model was cleared by a harness switch.
 	overridden.Harness, overridden.Model = "", ""
 	overridden.OnMerge = cloneTriggerSpecs(p.OnMerge)
+	overridden.Scorers = slices.Clone(p.Scorers)
 	if len(p.inheritedNonEmpty) > 0 {
 		overridden.inheritedNonEmpty = maps.Clone(p.inheritedNonEmpty)
 	}
@@ -330,6 +334,9 @@ type Factory struct {
 	Automations   []Automation
 	// Agents are agents/*.md by name. A step with agent: <name> runs one.
 	Agents map[string]harness.Agent
+	// Scorers are scorers/*.md by file stem when scorer loading is enabled for
+	// a consolidated factory.
+	Scorers map[string]Scorer
 	// Files are agents/*.md, prompts/*.md and scripts/*, by path. Every run
 	// carries them into its control directory, where steps read them.
 	Files map[string]string
@@ -341,8 +348,16 @@ type Factory struct {
 // Every run carries the factory's files, so they share one size limit.
 const maxFactoryFiles = 4 << 20
 
+type loadOptions struct {
+	enableScorers bool
+}
+
 // Load reads and validates a factory directory.
 func Load(directory string) (*Factory, error) {
+	return load(directory, loadOptions{})
+}
+
+func load(directory string, opts loadOptions) (*Factory, error) {
 	factory := &Factory{Presets: map[string]Preset{}, Agents: map[string]harness.Agent{}}
 	layout, _, err := detectPipelineLayout(directory)
 	if err != nil {
@@ -378,7 +393,14 @@ func Load(directory string) (*Factory, error) {
 	var rawPresets map[string]rawPreset
 	switch layout {
 	case LayoutConsolidated:
-		parsed, err := buildConsolidatedPresets(parsedFactory.decoded.Pipelines, factory.Agents)
+		if opts.enableScorers {
+			scorers, err := loadScorers(directory)
+			if err != nil {
+				return nil, fmt.Errorf("scorer: %w", err)
+			}
+			factory.Scorers = scorers
+		}
+		parsed, err := buildConsolidatedPresets(parsedFactory.decoded.Pipelines, factory.Agents, factory.Scorers, opts.enableScorers)
 		if err != nil {
 			return nil, fmt.Errorf("pipeline: %w", err)
 		}
@@ -397,7 +419,7 @@ func Load(directory string) (*Factory, error) {
 				if prev, exists := pipelineSources[name]; exists {
 					return fmt.Errorf("duplicate pipeline %q defined in both %s and %s", name, prev, relPath)
 				}
-				preset, err := parsePreset(name, body, factory.Agents)
+				preset, err := parsePreset(name, body, factory.Agents, opts.enableScorers)
 				if err != nil {
 					return err
 				}
@@ -616,6 +638,8 @@ type rawPreset struct {
 	inputs      map[string]Input
 	onMerge     []TriggerSpec
 	hasOnMerge  bool
+	scorers     []string
+	hasScorers  bool
 	steps       []rawStep
 }
 
@@ -926,18 +950,19 @@ type presetYAML struct {
 	RunsOn      *[]string                  `yaml:"runs_on"`
 	Inputs      map[string]presetInputYAML `yaml:"inputs"`
 	OnMerge     yaml.Node                  `yaml:"on_merge"`
+	Scorers     yaml.Node                  `yaml:"scorers"`
 	Steps       []presetStepYAML           `yaml:"steps"`
 }
 
-func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset, error) {
+func parsePreset(name, body string, agents map[string]harness.Agent, allowScorers bool) (rawPreset, error) {
 	var settings presetYAML
 	if err := config.DecodeStrict(name, []byte(body), &settings); err != nil {
 		return rawPreset{}, err
 	}
-	return buildRawPreset(name, settings, agents)
+	return buildRawPreset(name, settings, agents, nil, allowScorers, false)
 }
 
-func buildRawPreset(name string, settings presetYAML, agents map[string]harness.Agent) (rawPreset, error) {
+func buildRawPreset(name string, settings presetYAML, agents map[string]harness.Agent, availableScorers map[string]Scorer, allowScorers, consolidated bool) (rawPreset, error) {
 	timeout, err := parseDuration("timeout", settings.Timeout)
 	if err != nil {
 		return rawPreset{}, err
@@ -981,6 +1006,22 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 	if err != nil {
 		return rawPreset{}, err
 	}
+	var (
+		scorers    []string
+		hasScorers bool
+	)
+	if settings.Scorers.Kind != 0 {
+		if !allowScorers {
+			return rawPreset{}, fmt.Errorf("unknown key scorers on line %d; remove or rename the unknown key", settings.Scorers.Line)
+		}
+		if !consolidated {
+			return rawPreset{}, fmt.Errorf("line %d: scorers is only supported in %s", settings.Scorers.Line, FactoryFileName)
+		}
+		scorers, hasScorers, err = parseScorers(&settings.Scorers, availableScorers)
+		if err != nil {
+			return rawPreset{}, err
+		}
+	}
 	preset := rawPreset{
 		name:        name,
 		extends:     settings.Extends,
@@ -993,6 +1034,8 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 		inputs:      inputs,
 		onMerge:     onMerge,
 		hasOnMerge:  hasOnMerge,
+		scorers:     scorers,
+		hasScorers:  hasScorers,
 	}
 	if preset.extends == "" && len(settings.Steps) == 0 {
 		return rawPreset{}, errors.New("a pipeline needs at least one step")
@@ -1142,6 +1185,8 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			inputs:      cloneInputs(base.inputs),
 			onMerge:     cloneTriggerSpecs(base.onMerge),
 			hasOnMerge:  base.hasOnMerge,
+			scorers:     slices.Clone(base.scorers),
+			hasScorers:  base.hasScorers,
 			steps:       append([]rawStep(nil), base.steps...),
 		}
 		if current.description != "" {
@@ -1157,6 +1202,10 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		if current.hasOnMerge {
 			merged.onMerge = cloneTriggerSpecs(current.onMerge)
 			merged.hasOnMerge = true
+		}
+		if current.hasScorers {
+			merged.scorers = slices.Clone(current.scorers)
+			merged.hasScorers = true
 		}
 		if len(current.inputs) > 0 {
 			if merged.inputs == nil {
@@ -1431,6 +1480,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			RunsOn:      slices.Clone(done.runsOn),
 			Inputs:      cloneInputs(done.inputs),
 			OnMerge:     cloneTriggerSpecs(done.onMerge),
+			Scorers:     slices.Clone(done.scorers),
 			Steps:       steps,
 		}
 	}

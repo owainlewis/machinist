@@ -622,6 +622,16 @@ pipelines:
 			want: "cannot mix factory.yaml with directory pipeline definitions (pipelines/extra.yaml)",
 		},
 		{
+			name: "unfinished scorer setting unavailable to users",
+			setup: func() {
+				writeConfigFile(t, factoryDir, factory.FactoryFileName, "schema_version: \"1\"\npipelines:\n  default:\n    description: Test.\n    scorers: [quality]\n    steps:\n      - name: work\n        run: true\n")
+			},
+			clean: func() {
+				writeConfigFile(t, factoryDir, factory.FactoryFileName, validConsolidated)
+			},
+			want: "unknown key scorers",
+		},
+		{
 			name: "agent missing effective harness when agent_defaults omitted",
 			setup: func() {
 				writeConfigFile(t, factoryDir, "agents/defaulted.md", "---\nmodel: gpt-5-codex\n---\nMissing harness.\n")

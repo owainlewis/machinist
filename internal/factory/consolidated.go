@@ -157,7 +157,7 @@ func decodeFactoryFile(body string) (*parsedFactoryFile, error) {
 		return nil, fmt.Errorf("%s: line %d: document root must be a YAML mapping; set schema_version: %q and \"pipelines\"", FactoryFileName, root.Line, FactorySchemaVersion)
 	}
 
-	if err := checkDuplicateYAMLKeys(root, ""); err != nil {
+	if err := checkDuplicateYAMLKeys(FactoryFileName, root, ""); err != nil {
 		return nil, err
 	}
 
@@ -247,10 +247,10 @@ func decodeFactoryFile(body string) (*parsedFactoryFile, error) {
 	return &parsedFactoryFile{meta: meta, decoded: decoded}, nil
 }
 
-func buildConsolidatedPresets(pipelines map[string]presetYAML, agents map[string]harness.Agent) (map[string]rawPreset, error) {
+func buildConsolidatedPresets(pipelines map[string]presetYAML, agents map[string]harness.Agent, scorers map[string]Scorer, allowScorers bool) (map[string]rawPreset, error) {
 	rawPresets := make(map[string]rawPreset, len(pipelines))
 	for _, name := range slices.Sorted(maps.Keys(pipelines)) {
-		preset, err := buildRawPreset(name, pipelines[name], agents)
+		preset, err := buildRawPreset(name, pipelines[name], agents, scorers, allowScorers, true)
 		if err != nil {
 			return nil, fmt.Errorf("%s: pipelines.%s: %w", FactoryFileName, name, err)
 		}
@@ -337,14 +337,14 @@ func resolveYAMLNode(node *yaml.Node) *yaml.Node {
 	return node
 }
 
-func checkDuplicateYAMLKeys(node *yaml.Node, path string) error {
+func checkDuplicateYAMLKeys(source string, node *yaml.Node, path string) error {
 	if node == nil {
 		return nil
 	}
 	switch node.Kind {
 	case yaml.DocumentNode:
 		for _, child := range node.Content {
-			if err := checkDuplicateYAMLKeys(child, path); err != nil {
+			if err := checkDuplicateYAMLKeys(source, child, path); err != nil {
 				return err
 			}
 		}
@@ -354,7 +354,7 @@ func checkDuplicateYAMLKeys(node *yaml.Node, path string) error {
 			if path == "" {
 				childPath = fmt.Sprintf("[%d]", idx)
 			}
-			if err := checkDuplicateYAMLKeys(child, childPath); err != nil {
+			if err := checkDuplicateYAMLKeys(source, child, childPath); err != nil {
 				return err
 			}
 		}
@@ -372,14 +372,14 @@ func checkDuplicateYAMLKeys(node *yaml.Node, path string) error {
 					childPath = key
 				}
 				if firstLine, dup := seen[key]; dup {
-					if path == "pipelines" {
-						return fmt.Errorf("%s: line %d: duplicate pipeline %q (first defined on line %d); keep only one definition under \"pipelines\"", FactoryFileName, keyNode.Line, key, firstLine)
+					if source == FactoryFileName && path == "pipelines" {
+						return fmt.Errorf("%s: line %d: duplicate pipeline %q (first defined on line %d); keep only one definition under \"pipelines\"", source, keyNode.Line, key, firstLine)
 					}
-					return fmt.Errorf("%s: line %d: duplicate key %q (first defined on line %d); remove the duplicate key", FactoryFileName, keyNode.Line, childPath, firstLine)
+					return fmt.Errorf("%s: line %d: duplicate key %q (first defined on line %d); remove the duplicate key", source, keyNode.Line, childPath, firstLine)
 				}
 				seen[key] = keyNode.Line
 			}
-			if err := checkDuplicateYAMLKeys(valNode, childPath); err != nil {
+			if err := checkDuplicateYAMLKeys(source, valNode, childPath); err != nil {
 				return err
 			}
 		}
