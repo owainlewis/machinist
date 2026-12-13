@@ -1,8 +1,12 @@
 # Scoring a completed change
 
-**Decision for ENG-366.** Defer execution. The current runner cannot make a
+**Original decision for ENG-366.** Defer execution. The current runner cannot make a
 normal agent step a read-only observer. The examples below describe a proposal.
 They are unsupported today. Existing factories need no changes.
+
+The [factory plan](factory.md#4-measure-completed-work) proposes a trusted
+runner for v1. That proposal supersedes the isolation assumption, pipeline
+field and result format below. These earlier examples are historical.
 
 A reviewer helps the builder fix a change. A merge gate decides whether the
 team's policy permits a merge. A scorer answers a different question after the
