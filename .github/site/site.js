@@ -40,17 +40,6 @@ export function toggleSound(video, button) {
 if (typeof document !== 'undefined') {
   initWorkshop();
 
-  const video = document.getElementById('explainer');
-  const soundButton = document.querySelector('[data-sound]');
-  if (video && soundButton) {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      video.removeAttribute('autoplay');
-      video.pause();
-      video.controls = true;
-    }
-    soundButton.addEventListener('click', () => toggleSound(video, soundButton));
-  }
-
   const copyButtons = document.querySelectorAll('[data-copy]');
 
   for (const button of copyButtons) {
