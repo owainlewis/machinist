@@ -776,7 +776,7 @@ function StepInspector({ step, index, agentsByName, onClose }) {
       const frontMatter = agentFrontMatter(fileAgent);
       return <div key={`${stepAgent.name}-${agentIndex}`} className="inspector-agent">
         <div className="inspector-agent-head">
-          <span className="inspector-file-label"><code>factory/agents/{stepAgent.name}.md</code></span>
+          <span className="inspector-file-label"><code>{fileAgent?.source || `factory/agents/${stepAgent.name}.md`}</code></span>
           <AgentBadge agent={stepAgent} />
           {overridden && <span className="pill pill-info">Overridden</span>}
           {overridden && fileAgent && <span className="ticket-meta">File default: {harnessLabel(fileAgent.harness)}{fileAgent.model ? ` · ${fileAgent.model}` : " default"}</span>}

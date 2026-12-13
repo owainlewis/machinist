@@ -737,6 +737,7 @@ a.source:hover span { text-decoration: underline; }
 .preset-card-head { display: flex; flex-direction: column; gap: 6px; }
 .preset-card-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .preset-source { display: inline-flex; min-width: 0; align-items: center; gap: 5px; color: var(--muted-foreground); font-size: 12px; }
+.preset-source svg { flex: none; }
 .preset-source code { border-radius: 5px; background: var(--muted); padding: 1px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--foreground); overflow-wrap: anywhere; }
 .factory-locations { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; margin: 0; padding: 0; list-style: none; }
 .factory-locations li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
