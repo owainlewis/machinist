@@ -317,6 +317,12 @@ type Automation struct {
 }
 
 type Factory struct {
+	// SchemaVersion is the schema_version from factory.yaml, or empty for
+	// directory-based factories.
+	SchemaVersion string
+	// Name and Description are optional display metadata from factory.yaml.
+	Name        string
+	Description string
 	Presets     map[string]Preset
 	Automations []Automation
 	// Agents are agents/*.md by name. A step with agent: <name> runs one.
@@ -345,35 +351,59 @@ func Load(directory string) (*Factory, error) {
 	}); err != nil {
 		return nil, fmt.Errorf("agent: %w", err)
 	}
-	for _, subdir := range []string{"pipelines", "presets"} {
-		if old, _ := filepath.Glob(filepath.Join(directory, subdir, "*.toml")); len(old) > 0 {
-			return nil, fmt.Errorf("pipeline: %s is TOML, and Machinist now reads YAML. Rewrite it as %s", old[0], strings.TrimSuffix(old[0], ".toml")+".yaml")
-		}
+	layout, _, err := detectPipelineLayout(directory)
+	if err != nil {
+		return nil, fmt.Errorf("pipeline: %w", err)
 	}
-	rawPresets := map[string]rawPreset{}
-	pipelineSources := map[string]string{}
-	for _, subdir := range []string{"pipelines", "presets"} {
-		if err := eachFile(filepath.Join(directory, subdir), "*.yaml", func(name, body string) error {
-			relPath := subdir + "/" + name + ".yaml"
-			if prev, exists := pipelineSources[name]; exists {
-				return fmt.Errorf("duplicate pipeline %q defined in both %s and %s", name, prev, relPath)
-			}
-			preset, err := parsePreset(name, body, factory.Agents)
-			if err != nil {
-				return err
-			}
-			rawPresets[name] = preset
-			pipelineSources[name] = relPath
-			return nil
-		}); err != nil {
+	var rawPresets map[string]rawPreset
+	switch layout {
+	case LayoutConsolidated:
+		body, err := readFile(filepath.Join(directory, FactoryFileName))
+		if err != nil {
 			return nil, fmt.Errorf("pipeline: %w", err)
 		}
-	}
-	if len(rawPresets) == 0 {
-		return nil, fmt.Errorf("factory %s has no pipelines", directory)
+		meta, parsed, err := parseFactoryFile(body, factory.Agents)
+		if err != nil {
+			return nil, fmt.Errorf("pipeline: %w", err)
+		}
+		factory.SchemaVersion = meta.schemaVersion
+		factory.Name = meta.name
+		factory.Description = meta.description
+		rawPresets = parsed
+	default:
+		for _, subdir := range []string{"pipelines", "presets"} {
+			if old, _ := filepath.Glob(filepath.Join(directory, subdir, "*.toml")); len(old) > 0 {
+				return nil, fmt.Errorf("pipeline: %s is TOML, and Machinist now reads YAML. Rewrite it as %s", old[0], strings.TrimSuffix(old[0], ".toml")+".yaml")
+			}
+		}
+		rawPresets = map[string]rawPreset{}
+		pipelineSources := map[string]string{}
+		for _, subdir := range []string{"pipelines", "presets"} {
+			if err := eachFile(filepath.Join(directory, subdir), "*.yaml", func(name, body string) error {
+				relPath := subdir + "/" + name + ".yaml"
+				if prev, exists := pipelineSources[name]; exists {
+					return fmt.Errorf("duplicate pipeline %q defined in both %s and %s", name, prev, relPath)
+				}
+				preset, err := parsePreset(name, body, factory.Agents)
+				if err != nil {
+					return err
+				}
+				rawPresets[name] = preset
+				pipelineSources[name] = relPath
+				return nil
+			}); err != nil {
+				return nil, fmt.Errorf("pipeline: %w", err)
+			}
+		}
+		if len(rawPresets) == 0 {
+			return nil, fmt.Errorf("factory %s has no pipelines", directory)
+		}
 	}
 	presets, err := resolvePresets(rawPresets)
 	if err != nil {
+		if layout == LayoutConsolidated {
+			return nil, fmt.Errorf("pipeline: %s: %w", FactoryFileName, err)
+		}
 		return nil, fmt.Errorf("pipeline: %w", err)
 	}
 	factory.Presets = presets
@@ -826,36 +856,46 @@ func ValidateHarnessOverride(value string) error {
 
 func validateHarnessOverride(value string) error { return ValidateHarnessOverride(value) }
 
+type presetInputYAML struct {
+	Description string  `yaml:"description"`
+	Default     *string `yaml:"default"`
+}
+
+type presetStepYAML struct {
+	Name        string         `yaml:"name"`
+	Before      string         `yaml:"before"`
+	After       string         `yaml:"after"`
+	Run         string         `yaml:"run"`
+	Agent       string         `yaml:"agent"`
+	Gate        rawGateYAML    `yaml:"gate"`
+	Trigger     rawTriggerYAML `yaml:"trigger"`
+	Timeout     string         `yaml:"timeout"`
+	IdleTimeout string         `yaml:"idle_timeout"`
+	Harness     string         `yaml:"harness"`
+	Model       string         `yaml:"model"`
+}
+
+type presetYAML struct {
+	Description string                     `yaml:"description"`
+	Extends     string                     `yaml:"extends"`
+	Timeout     string                     `yaml:"timeout"`
+	Harness     string                     `yaml:"harness"`
+	Model       string                     `yaml:"model"`
+	RunsOn      *[]string                  `yaml:"runs_on"`
+	Inputs      map[string]presetInputYAML `yaml:"inputs"`
+	OnMerge     yaml.Node                  `yaml:"on_merge"`
+	Steps       []presetStepYAML           `yaml:"steps"`
+}
+
 func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset, error) {
-	var settings struct {
-		Description string    `yaml:"description"`
-		Extends     string    `yaml:"extends"`
-		Timeout     string    `yaml:"timeout"`
-		Harness     string    `yaml:"harness"`
-		Model       string    `yaml:"model"`
-		RunsOn      *[]string `yaml:"runs_on"`
-		Inputs      map[string]struct {
-			Description string  `yaml:"description"`
-			Default     *string `yaml:"default"`
-		} `yaml:"inputs"`
-		OnMerge yaml.Node `yaml:"on_merge"`
-		Steps   []struct {
-			Name        string         `yaml:"name"`
-			Before      string         `yaml:"before"`
-			After       string         `yaml:"after"`
-			Run         string         `yaml:"run"`
-			Agent       string         `yaml:"agent"`
-			Gate        rawGateYAML    `yaml:"gate"`
-			Trigger     rawTriggerYAML `yaml:"trigger"`
-			Timeout     string         `yaml:"timeout"`
-			IdleTimeout string         `yaml:"idle_timeout"`
-			Harness     string         `yaml:"harness"`
-			Model       string         `yaml:"model"`
-		} `yaml:"steps"`
-	}
+	var settings presetYAML
 	if err := config.DecodeStrict(name, []byte(body), &settings); err != nil {
 		return rawPreset{}, err
 	}
+	return buildRawPreset(name, settings, agents)
+}
+
+func buildRawPreset(name string, settings presetYAML, agents map[string]harness.Agent) (rawPreset, error) {
 	timeout, err := parseDuration("timeout", settings.Timeout)
 	if err != nil {
 		return rawPreset{}, err

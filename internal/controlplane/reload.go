@@ -505,6 +505,13 @@ func diffFactory(prev, next *factory.Factory) []string {
 		next = &factory.Factory{}
 	}
 
+	if prev.Name != next.Name {
+		changed = append(changed, "factory name updated")
+	}
+	if prev.Description != next.Description {
+		changed = append(changed, "factory description updated")
+	}
+
 	for _, name := range sortedUnionKeys(prev.Presets, next.Presets) {
 		oldPreset, hadOld := prev.Presets[name]
 		newPreset, hasNew := next.Presets[name]
