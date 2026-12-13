@@ -17,7 +17,7 @@ export function setupLine(setup) {
 // when the text is not a repository.
 export function repoName(text) {
   const value = text.trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "").replace(/\/+$/, "");
-  return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(value) ? value : "";
+  return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,99}|\.github)$/.test(value) ? value : "";
 }
 
 // shouldOpenSetup is true when someone opens the app at its start page and a

@@ -390,3 +390,11 @@ func TestCappedStderrBufferBoundsMemoryWithoutWriteError(t *testing.T) {
 		t.Fatalf("Bytes() = %q, want %q", got, "0123456789ABCDEF")
 	}
 }
+
+func TestCommunityRepository(t *testing.T) {
+	for _, repo := range []string{"owner/.github", "owner/.hidden", "owner/.github/extra", ".github/repo", "owner/..", "owner/.github.."} {
+		if err := validRepository(repo); (err == nil) != (repo == "owner/.github") {
+			t.Errorf("%q: %v", repo, err)
+		}
+	}
+}

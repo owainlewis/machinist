@@ -16,6 +16,7 @@ import (
 	machinistexamples "github.com/owainlewis/machinist/examples"
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/githubauth"
 	"github.com/owainlewis/machinist/internal/tickets"
 	"github.com/spf13/cobra"
 )
@@ -34,7 +35,6 @@ var (
 		"runner.yaml",
 	}
 	initHandlePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
-	initRepoPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
 )
 
 type initOptions struct {
@@ -80,7 +80,7 @@ func validateInitOptions(opts initOptions, handleChanged bool) (initOptions, err
 		repos := make([]string, 0, len(opts.repos))
 		for _, raw := range opts.repos {
 			repo := strings.TrimSpace(raw)
-			if !initRepoPattern.MatchString(repo) || strings.Contains(repo, "..") {
+			if !githubauth.ValidRepositoryName(repo) || strings.Contains(repo, "..") {
 				return initOptions{}, fmt.Errorf("invalid --repo %q: expected owner/name", raw)
 			}
 			if slices.ContainsFunc(repos, func(existing string) bool { return strings.EqualFold(existing, repo) }) {

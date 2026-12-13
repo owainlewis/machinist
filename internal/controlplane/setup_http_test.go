@@ -640,3 +640,11 @@ func TestSetupAndSettingsCacheRaceFree(t *testing.T) {
 	}
 	wait.Wait()
 }
+
+func TestAddCommunityRepository(t *testing.T) {
+	f := newFixture(t)
+	status, setup := f.setup(t, http.MethodPost, "/api/v1/projects", map[string]string{"repo": "https://github.com/owner/.github"})
+	if status != http.StatusOK || len(setup.Projects) != 1 {
+		t.Fatalf("status=%d setup=%+v", status, setup)
+	}
+}
