@@ -36,21 +36,46 @@ func TestInitInstallsDefaultConfiguration(t *testing.T) {
 	installed := regularFiles(t, directory)
 	for _, name := range []string{
 		"config.yaml", "runner.yaml", ".machinist/runner.token", ".gitignore",
-		"factory/pipelines/default.yaml", "factory/prompts/rules.md", "factory/prompts/merge-policy.md", "factory/agents/implement.md", "factory/agents/review.md", "factory/agents/revise.md", "factory/agents/publish.md", "factory/agents/merge-gate.md", "factory/scripts/checkout.sh", "factory/scripts/review.sh", "factory/scripts/revise.sh", "factory/scripts/publish.sh", "factory/scripts/merge-gate.sh",
+		"factory/factory.yaml", "factory/prompts/rules.md", "factory/prompts/merge-policy.md", "factory/agents/implement.md", "factory/agents/review.md", "factory/agents/revise.md", "factory/agents/publish.md", "factory/agents/merge-gate.md", "factory/scripts/checkout.sh", "factory/scripts/review.sh", "factory/scripts/revise.sh", "factory/scripts/publish.sh", "factory/scripts/merge-gate.sh",
 	} {
 		if !slices.Contains(installed, name) {
 			t.Fatalf("%s is missing from %q", name, installed)
 		}
 	}
 	for _, name := range installed {
-		if strings.HasPrefix(name, "factory/pipelines/") && name != "factory/pipelines/default.yaml" {
-			t.Fatalf("init installed a pipeline besides default: %s", name)
+		if strings.HasPrefix(name, "factory/pipelines/") {
+			t.Fatalf("fresh init should not create directory factory/pipelines file: %s", name)
 		}
 		if strings.HasPrefix(name, "factory/presets/") {
 			t.Fatalf("fresh init should not create legacy factory/presets file: %s", name)
 		}
 	}
+	for _, legacyDir := range []string{"pipelines", "presets"} {
+		if _, err := os.Stat(filepath.Join(directory, "factory", legacyDir)); !os.IsNotExist(err) {
+			t.Fatalf("fresh init should not create factory/%s directory: err=%v", legacyDir, err)
+		}
+	}
 	assertStarterFactoryAndTokenWork(t, directory)
+	for _, args := range [][]string{{"factory", "validate"}, {"factory", "validate", filepath.Join(directory, "factory")}} {
+		var valOut, valErr bytes.Buffer
+		if code := Execute(t.Context(), args, strings.NewReader(""), &valOut, &valErr, "test"); code != 0 {
+			t.Fatalf("args %v exit=%d stderr=%q", args, code, valErr.String())
+		}
+	}
+
+	// Repeating init is safe and idempotent.
+	var reinitOut, reinitErr bytes.Buffer
+	if code := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &reinitOut, &reinitErr, "test"); code != 0 {
+		t.Fatalf("re-init exit=%d stderr=%q", code, reinitErr.String())
+	}
+	if !strings.Contains(reinitOut.String(), "kept factory/factory.yaml") {
+		t.Fatalf("re-init stdout missing kept factory/factory.yaml:\n%s", reinitOut.String())
+	}
+	for _, legacyDir := range []string{"pipelines", "presets"} {
+		if _, err := os.Stat(filepath.Join(directory, "factory", legacyDir)); !os.IsNotExist(err) {
+			t.Fatalf("re-init created factory/%s directory: err=%v", legacyDir, err)
+		}
+	}
 	want, err := machinistexamples.Files.ReadFile("config.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -281,6 +306,9 @@ func assertStarterFactoryAndTokenWork(t *testing.T, directory string) {
 	}
 	if err := loaded.Validate("default", nil); err != nil {
 		t.Fatal(err)
+	}
+	if loaded.SchemaVersion != factory.FactorySchemaVersion {
+		t.Fatalf("SchemaVersion = %q, want %q", loaded.SchemaVersion, factory.FactorySchemaVersion)
 	}
 	if len(loaded.Presets["default"].Steps) != 5 || len(loaded.Presets) != 1 || len(loaded.Automations) != 0 {
 		t.Fatalf("factory = %+v", loaded)

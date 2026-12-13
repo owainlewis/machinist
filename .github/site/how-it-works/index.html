@@ -56,14 +56,16 @@
         </div>
         <div class="code-stack">
           <div class="code-window">
-            <div class="code-bar"><span>factory/pipelines/default.yaml</span><span>YAML</span></div>
-<pre><code><span class="code-line" data-step-line="task"><span class="c-key">description</span>: Implement, open a PR, and run the merge gate.</span><span class="code-line"><span class="c-key">steps</span>:</span><span class="code-line is-active" data-step-line="checkout">  - <span class="c-key">name</span>: checkout
-    <span class="c-key">run</span>: checkout.sh</span><span class="code-line" data-step-line="implement">  - <span class="c-key">name</span>: implement
-    <span class="c-key">agent</span>: implement</span><span class="code-line" data-step-line="publish">  - <span class="c-key">name</span>: publish
-    <span class="c-key">run</span>: publish.sh
-  - <span class="c-key">name</span>: merge-gate
-    <span class="c-key">run</span>: merge-gate.sh</span><span class="code-line" data-step-line="merge">  - <span class="c-key">name</span>: merge
-    <span class="c-key">run</span>: machinist merge --without-review --require-gate</span></code></pre>
+            <div class="code-bar"><span>factory/factory.yaml</span><span>YAML</span></div>
+<pre><code><span class="code-line"><span class="c-key">schema_version</span>: "1"
+<span class="c-key">pipelines</span>:
+  <span class="c-key">default</span>:</span><span class="code-line" data-step-line="task">    <span class="c-key">description</span>: Implement, open a PR, and run the merge gate.</span><span class="code-line">    <span class="c-key">steps</span>:</span><span class="code-line is-active" data-step-line="checkout">      - <span class="c-key">name</span>: checkout
+        <span class="c-key">run</span>: checkout.sh</span><span class="code-line" data-step-line="implement">      - <span class="c-key">name</span>: implement
+        <span class="c-key">agent</span>: implement</span><span class="code-line" data-step-line="publish">      - <span class="c-key">name</span>: publish
+        <span class="c-key">run</span>: publish.sh
+      - <span class="c-key">name</span>: merge-gate
+        <span class="c-key">run</span>: merge-gate.sh</span><span class="code-line" data-step-line="merge">      - <span class="c-key">name</span>: merge
+        <span class="c-key">run</span>: machinist merge --without-review --require-gate</span></code></pre>
           </div>
           <div class="code-window">
             <div class="code-bar"><span>factory/agents/implement.md</span><span>Markdown</span></div>
@@ -81,7 +83,7 @@ Add tests and run the repository's checks before finishing.</code></pre>
           <span class="kicker">Required checks</span>
           <h2 id="execution-title">Run tests before publishing</h2>
           <p>Asking an agent to test its work leaves the decision to the agent. A separate shell step makes the test result part of the pipeline.</p>
-          <p>For a Go project, save this recipe in <code>factory/pipelines/</code> and run <code>machinist reload</code>. Choose <code>verify-before-publish</code> for the next job.</p>
+          <p>For a Go project, add this recipe under <code>pipelines:</code> in <code>factory/factory.yaml</code> (or save it in <code>factory/pipelines/</code>) and run <code>machinist reload</code>. Choose <code>verify-before-publish</code> for the next job.</p>
           <p>The recipe inherits the default steps and inserts a test before publication. If the suite fails or exceeds ten minutes, the job stops before it opens a pull request.</p>
         </div>
         <div class="code-window">
