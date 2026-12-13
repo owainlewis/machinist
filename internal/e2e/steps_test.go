@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,7 +25,7 @@ steps:
   - name: check
     run: cat tested.txt > "$MACHINIST_DIR/result.md"
 `, test)
-		writeFile(t, filepath.Join(directory, "presets/ship.yaml"), preset, 0o600)
+		setPipeline(t, directory, "ship", preset)
 	}})
 	ticket, created, err := s.store.CreateTicket(t.Context(), tickets.NewTicket{Source: "api", Repo: "owner/repo", Title: "Add a thing", Body: "THE REQUEST", Agent: "ship", CreatedBy: "alice", SourceKey: "api:1"})
 	if err != nil || !created {

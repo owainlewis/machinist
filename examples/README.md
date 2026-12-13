@@ -10,18 +10,21 @@
 - `factory/prompts/` holds shared prompts (`rules.md` for every agent, and `merge-policy.md`
   for `merge-gate`).
 - `factory/scripts/` holds shell scripts on `PATH`.
-- `factory/pipelines/default.yaml` is the default pipeline: `checkout`, `implement`, `publish`,
-  `merge-gate`, and `merge`. When `github.auto_merge` is `true`, low-risk approved pull requests
-  merge once their checks pass. (`review`, `revise`, and their scripts also ship in `factory/` for
-  opt-in review pipelines such as `pipelines/cross-model-review.yaml`.) To run the same steps on
-  another harness or model without copying agents or scripts, add a pipeline with `extends: default`
-  and pipeline-level or per-step `harness:` and `model:` overrides:
+- `factory/factory.yaml` holds every pipeline in one versioned file, starting with the `default`
+  pipeline: `checkout`, `implement`, `publish`, `merge-gate`, and `merge`. When `github.auto_merge`
+  is `true`, low-risk approved pull requests merge once their checks pass. (`review`, `revise`, and
+  their scripts also ship in `factory/` for opt-in review pipelines such as
+  `pipelines/cross-model-review.yaml`.) To run the same steps on another harness or model without
+  copying agents or scripts, add an entry under `pipelines:` in `factory/factory.yaml` with
+  `extends: default` and pipeline-level or per-step `harness:` and `model:` overrides:
 
   ```yaml
-  description: Default steps on Antigravity (Gemini 4 Neon).
-  extends: default
-  harness: agy
-  model: gemini-4-neon-high
+  pipelines:
+    neon:
+      description: Default steps on Antigravity (Gemini 4 Neon).
+      extends: default
+      harness: agy
+      model: gemini-4-neon-high
   ```
 
 `merge-policies/` holds starter `.machinist/merge-policy.md` templates (`conservative`,
@@ -30,10 +33,12 @@
 `pipelines/` holds copy-paste pipeline recipes (cross-model review, spec with approval gate,
 `on_merge` staged deploy, parameterized `inputs` with `trigger`, PR-only observe mode, and
 `rsi-observe.yaml` for reviewed PR-only RSI runs).
-They are not installed by `machinist init`; copy the ones you want into `factory/pipelines/` and
+They are not installed by `machinist init`; add the ones you want under `pipelines:` in
+`factory/factory.yaml` (or copy them into `factory/pipelines/` if using the directory layout) and
 run `machinist reload`. See [Pipeline recipes](../docs/pipelines.md).
 
 `automations/` holds copy-paste scheduled automation recipes (such as `rsi-nightly.md`, which runs
-one bounded RSI tick per weekday via `rsi-observe.yaml` against `RSI.md` and `principles.md`). Copy
-the pipeline into `factory/pipelines/` and the automation into `factory/automations/`, then run
-`machinist reload`. See [Automations](../docs/factory.md#automations).
+one bounded RSI tick per weekday via `rsi-observe.yaml` against `RSI.md` and `principles.md`). Add
+the pipeline under `pipelines:` in `factory/factory.yaml` (or copy it into `factory/pipelines/`)
+and copy the automation into `factory/automations/`, then run `machinist reload`. See
+[Automations](../docs/factory.md#automations).

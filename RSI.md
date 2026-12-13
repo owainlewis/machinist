@@ -8,7 +8,7 @@ Every RSI change must follow [WORKFLOW.md](WORKFLOW.md), [principles.md](princip
 
 Use this mode for nightly or weekday scheduled runs inside Machinist:
 
-1. Copy [examples/pipelines/rsi-observe.yaml](examples/pipelines/rsi-observe.yaml) into `factory/pipelines/rsi-observe.yaml` and [examples/automations/rsi-nightly.md](examples/automations/rsi-nightly.md) into `factory/automations/rsi-nightly.md`, then run `machinist reload`.
+1. Add [examples/pipelines/rsi-observe.yaml](examples/pipelines/rsi-observe.yaml) as `rsi-observe:` under `pipelines:` in `factory/factory.yaml` (or copy it to `factory/pipelines/rsi-observe.yaml` if using directory-based pipelines) and copy [examples/automations/rsi-nightly.md](examples/automations/rsi-nightly.md) into `factory/automations/rsi-nightly.md`, then run `machinist reload`.
 2. In this pipeline, `checkout` prepares `$MACHINIST_BRANCH` (`machinist/<job-id>`), `implement` stays on `$MACHINIST_BRANCH` and commits **one** improvement locally (or leaves zero commits and writes its audit summary to `$MACHINIST_DIR/result.md` when nothing clears the Anti-Fluff Gate), `review` and `revise` run a fresh read-only review pass, `publish` pushes and opens the PR, `label-rsi` applies the `RSI` label, `merge-gate` evaluates risk locally without GitHub tokens, and `merge` runs with `MACHINIST_AUTO_MERGE=false` so every nightly PR waits for human review.
 3. Rotate across the seven pillars in Section 4 of [principles.md](principles.md):
    1. Correctness & Reliability

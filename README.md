@@ -78,7 +78,7 @@ its configuration, so keep that directory in git and run every command below fro
 ```text
 config.yaml          the control plane
 runner.yaml          a local runner
-factory/pipelines/   the default pipeline, a short list of steps
+factory/factory.yaml the default pipeline, a short list of steps
 factory/agents/      the agents those steps run: harness, model and prompt
 factory/prompts/     rules every agent follows
 factory/scripts/     the shell those steps run
@@ -175,7 +175,7 @@ or a parallel merge causes a conflict, **PR Steward** starts a fix run on the sa
 `merge-gate` still comments its verdict on every pull request, and leaves every pull request
 open for a person. See [Merge gate and policy](docs/factory.md#merge-gate-and-policy),
 [Merge policies](docs/merge-policies.md), and [Pipeline recipes](docs/pipelines.md). Add a pipeline to
-`factory/pipelines/` only when a job needs different steps (legacy `factory/presets/` remains supported).
+`factory/factory.yaml` only when a job needs different steps (directory-based `factory/pipelines/` and legacy `factory/presets/` remain supported).
 
 ### Start jobs from GitHub Issues
 

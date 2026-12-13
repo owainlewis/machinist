@@ -207,71 +207,137 @@ func TestFactoryUpgradeCLIHandlesUneditedEditedMissingAndForce(t *testing.T) {
 	}
 }
 
-func TestInitAndUpgradePreserveLegacyPresetsLayout(t *testing.T) {
-	directory := inTempDirectory(t)
-	if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, "test"); exitCode != 0 {
-		t.Fatalf("init exit code = %d", exitCode)
-	}
+func TestInitAndUpgradePreserveDirectoryLayouts(t *testing.T) {
+	for _, dirName := range []string{"pipelines", "presets"} {
+		otherDir := "presets"
+		if dirName == "presets" {
+			otherDir = "pipelines"
+		}
+		relPath := dirName + "/default.yaml"
 
-	// Migrate the initialized factory to legacy factory/presets/ layout with an older shipped default.yaml.
-	factoryDir := filepath.Join(directory, "factory")
-	oldDefault := []byte("description: Legacy shipped default.\nsteps:\n  - name: work\n    run: echo old\n")
-	if err := os.RemoveAll(filepath.Join(factoryDir, "pipelines")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(factoryDir, "presets"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(factoryDir, "presets", "default.yaml"), oldDefault, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	manifest, _, err := factory.LoadManifest(factoryDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	delete(manifest.Files, "pipelines/default.yaml")
-	manifest.Files["presets/default.yaml"] = factory.HashBytes(oldDefault)
-	if err := factory.WriteManifest(factoryDir, manifest); err != nil {
-		t.Fatal(err)
-	}
+		t.Run(dirName, func(t *testing.T) {
+			directory := inTempDirectory(t)
+			if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, "test"); exitCode != 0 {
+				t.Fatalf("init exit code = %d", exitCode)
+			}
 
-	// Re-running init keeps factory/presets/default.yaml and does not create factory/pipelines/default.yaml.
-	var stdout, stderr bytes.Buffer
-	if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
-		t.Fatalf("re-init exit = %d, stderr = %q", exitCode, stderr.String())
-	}
-	if !strings.Contains(stdout.String(), "kept factory/presets/default.yaml") {
-		t.Fatalf("re-init stdout missing kept factory/presets/default.yaml:\n%s", stdout.String())
-	}
-	if _, err := os.Stat(filepath.Join(factoryDir, "pipelines", "default.yaml")); err == nil {
-		t.Fatal("re-init created duplicate factory/pipelines/default.yaml")
-	}
-	if _, err := factory.Load(factoryDir); err != nil {
-		t.Fatalf("factory.Load after re-init failed: %v", err)
-	}
+			// Set up an existing directory-layout factory with an older unedited default.yaml.
+			factoryDir := filepath.Join(directory, "factory")
+			oldDefault := []byte("description: Older shipped default.\nsteps:\n  - name: work\n    run: echo old\n")
+			if err := os.Remove(filepath.Join(factoryDir, factory.FactoryFileName)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(factoryDir, dirName), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(factoryDir, filepath.FromSlash(relPath)), oldDefault, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			manifest, _, err := factory.LoadManifest(factoryDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			delete(manifest.Files, factory.FactoryFileName)
+			manifest.Files[relPath] = factory.HashBytes(oldDefault)
+			if err := factory.WriteManifest(factoryDir, manifest); err != nil {
+				t.Fatal(err)
+			}
 
-	// Running factory upgrade updates presets/default.yaml in place without creating pipelines/default.yaml.
-	stdout.Reset()
-	stderr.Reset()
-	if exitCode := Execute(t.Context(), []string{"factory", "upgrade"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
-		t.Fatalf("upgrade exit = %d, stderr = %q", exitCode, stderr.String())
-	}
-	if !strings.Contains(stdout.String(), "updated presets/default.yaml") {
-		t.Fatalf("upgrade stdout = %q, want updated presets/default.yaml", stdout.String())
-	}
-	if _, err := os.Stat(filepath.Join(factoryDir, "pipelines", "default.yaml")); err == nil {
-		t.Fatal("upgrade created duplicate factory/pipelines/default.yaml")
-	}
-	wantDefault, _ := machinistexamples.Files.ReadFile("factory/pipelines/default.yaml")
-	if got, err := os.ReadFile(filepath.Join(factoryDir, "presets", "default.yaml")); err != nil || !bytes.Equal(got, wantDefault) {
-		t.Fatalf("presets/default.yaml not upgraded: err=%v", err)
-	}
-	if _, err := factory.Load(factoryDir); err != nil {
-		t.Fatalf("factory.Load after upgrade failed: %v", err)
-	}
-	updates, err := factory.Check(factoryDir)
-	if err != nil || len(updates) != 0 {
-		t.Fatalf("Check after upgrade = %+v, err = %v", updates, err)
+			// Re-running init keeps factory/<dirName>/default.yaml and does not create factory.yaml or the other directory.
+			var stdout, stderr bytes.Buffer
+			if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
+				t.Fatalf("re-init exit = %d, stderr = %q", exitCode, stderr.String())
+			}
+			if !strings.Contains(stdout.String(), "kept factory/"+relPath) {
+				t.Fatalf("re-init stdout missing kept factory/%s:\n%s", relPath, stdout.String())
+			}
+			if _, err := os.Stat(filepath.Join(factoryDir, factory.FactoryFileName)); err == nil {
+				t.Fatal("re-init created competing factory/factory.yaml")
+			}
+			if _, err := os.Stat(filepath.Join(factoryDir, otherDir, "default.yaml")); err == nil {
+				t.Fatalf("re-init created competing factory/%s/default.yaml", otherDir)
+			}
+			if _, err := factory.Load(factoryDir); err != nil {
+				t.Fatalf("factory.Load after re-init failed: %v", err)
+			}
+
+			// Running factory upgrade updates <dirName>/default.yaml in place without creating factory.yaml or the other directory.
+			stdout.Reset()
+			stderr.Reset()
+			if exitCode := Execute(t.Context(), []string{"factory", "upgrade"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
+				t.Fatalf("upgrade exit = %d, stderr = %q", exitCode, stderr.String())
+			}
+			if !strings.Contains(stdout.String(), "updated "+relPath) {
+				t.Fatalf("upgrade stdout = %q, want updated %s", stdout.String(), relPath)
+			}
+			if strings.Contains(stdout.String(), factory.FactoryFileName) {
+				t.Fatalf("upgrade stdout unexpectedly mentioned factory.yaml:\n%s", stdout.String())
+			}
+			if _, err := os.Stat(filepath.Join(factoryDir, factory.FactoryFileName)); err == nil {
+				t.Fatal("upgrade created competing factory/factory.yaml")
+			}
+			if _, err := os.Stat(filepath.Join(factoryDir, otherDir, "default.yaml")); err == nil {
+				t.Fatalf("upgrade created competing factory/%s/default.yaml", otherDir)
+			}
+			loaded, err := factory.Load(factoryDir)
+			if err != nil {
+				t.Fatalf("factory.Load after upgrade failed: %v", err)
+			}
+			def, ok := loaded.Pipeline("default")
+			if !ok || len(def.Steps) != 5 || def.Steps[4].Run != "machinist merge --without-review --require-gate" {
+				t.Fatalf("upgraded %s default pipeline = %+v, ok=%v", relPath, def, ok)
+			}
+			updates, err := factory.Check(factoryDir)
+			if err != nil || len(updates) != 0 {
+				t.Fatalf("Check after upgrade = %+v, err = %v", updates, err)
+			}
+
+			// Editing on top of the current version (customized) stays untouched even with --force.
+			customized := "description: Team customized default.\nsteps:\n  - name: work\n    run: echo custom\n"
+			if err := os.WriteFile(filepath.Join(factoryDir, filepath.FromSlash(relPath)), []byte(customized), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stdout.Reset()
+			stderr.Reset()
+			if exitCode := Execute(t.Context(), []string{"factory", "upgrade", "--force"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
+				t.Fatalf("customized forced upgrade exit = %d, stderr = %q", exitCode, stderr.String())
+			}
+			if strings.TrimSpace(stdout.String()) != "factory is up to date" {
+				t.Fatalf("customized forced upgrade stdout = %q, want factory is up to date", stdout.String())
+			}
+			if got, _ := os.ReadFile(filepath.Join(factoryDir, filepath.FromSlash(relPath))); string(got) != customized {
+				t.Fatalf("customized %s overwritten: %q", relPath, got)
+			}
+
+			// Editing against an older manifest hash shows a diff without overwriting until --force.
+			manifest, _, err = factory.LoadManifest(factoryDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest.Files[relPath] = factory.HashBytes(oldDefault)
+			if err := factory.WriteManifest(factoryDir, manifest); err != nil {
+				t.Fatal(err)
+			}
+			stdout.Reset()
+			stderr.Reset()
+			if exitCode := Execute(t.Context(), []string{"factory", "upgrade"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
+				t.Fatalf("edited upgrade exit = %d, stderr = %q", exitCode, stderr.String())
+			}
+			out := stdout.String()
+			for _, want := range []string{
+				"skipped " + relPath,
+				"--- " + relPath + " (installed)",
+				"+++ " + relPath + " (shipped)",
+				"-    run: echo custom",
+			} {
+				if !strings.Contains(out, want) {
+					t.Fatalf("edited upgrade stdout missing %q:\n%s", want, out)
+				}
+			}
+			if got, _ := os.ReadFile(filepath.Join(factoryDir, filepath.FromSlash(relPath))); string(got) != customized {
+				t.Fatalf("edited %s overwritten without --force: %q", relPath, got)
+			}
+		})
 	}
 }
 
@@ -319,8 +385,8 @@ func TestInitAndUpgradePreserveConsolidatedFactoryLayout(t *testing.T) {
 	}
 
 	factoryDir := filepath.Join(directory, "factory")
-	// Convert to a consolidated factory.yaml with custom edits and an empty pipelines/ directory.
-	if err := os.Remove(filepath.Join(factoryDir, "pipelines", "default.yaml")); err != nil {
+	// Customize factory.yaml on top of the current shipped version and add an empty pipelines/ dir.
+	if err := os.MkdirAll(filepath.Join(factoryDir, "pipelines"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	localFactory := `schema_version: "1"
@@ -370,7 +436,7 @@ pipelines:
 		t.Fatalf("factory.Load after re-init failed: %v", err)
 	}
 
-	// Upgrading (safe and forced) upgrades scripts/publish.sh without creating pipelines/default.yaml or touching factory.yaml.
+	// Upgrading (safe and forced) upgrades scripts/publish.sh without creating pipelines/default.yaml or touching customized factory.yaml.
 	stdout.Reset()
 	stderr.Reset()
 	if exitCode := Execute(t.Context(), []string{"factory", "upgrade"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
@@ -394,11 +460,40 @@ pipelines:
 		t.Fatal("upgrade created competing factory/pipelines/default.yaml")
 	}
 	if got, err := os.ReadFile(filepath.Join(factoryDir, factory.FactoryFileName)); err != nil || string(got) != localFactory {
-		t.Fatalf("upgrade modified factory.yaml: err=%v, got=%q", err, got)
+		t.Fatalf("upgrade modified customized factory.yaml: err=%v, got=%q", err, got)
 	}
 	updates, err := factory.Check(factoryDir)
 	if err != nil || len(updates) != 0 {
 		t.Fatalf("Check after upgrade = %+v, err = %v", updates, err)
+	}
+
+	// When factory.yaml was edited against an older shipped version, upgrade treats it as one unit and prints a diff without overwriting.
+	manifest, _, err = factory.LoadManifest(factoryDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.Files[factory.FactoryFileName] = factory.HashBytes([]byte("schema_version: \"1\"\npipelines:\n  default:\n    description: Older.\n    steps:\n      - name: work\n        run: true\n"))
+	if err := factory.WriteManifest(factoryDir, manifest); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if exitCode := Execute(t.Context(), []string{"factory", "upgrade"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
+		t.Fatalf("edited factory.yaml upgrade exit = %d, stderr = %q", exitCode, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"skipped factory.yaml",
+		"--- factory.yaml (installed)",
+		"+++ factory.yaml (shipped)",
+		"-        run: echo local-edit",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("edited factory.yaml upgrade stdout missing %q:\n%s", want, out)
+		}
+	}
+	if got, _ := os.ReadFile(filepath.Join(factoryDir, factory.FactoryFileName)); string(got) != localFactory {
+		t.Fatalf("edited factory.yaml overwritten without --force: %q", got)
 	}
 }
 
@@ -411,9 +506,6 @@ func TestConsolidatedFactoryValidateAndStartAgree(t *testing.T) {
 	writeConfigFile(t, directory, "config.yaml", "server:\n  listen: 127.0.0.1:0\n  database: .machinist/tickets.db\n  factory: factory\n\ngithub:\n  handle: machinist-bot\n")
 
 	factoryDir := filepath.Join(directory, "factory")
-	if err := os.Remove(filepath.Join(factoryDir, "pipelines", "default.yaml")); err != nil {
-		t.Fatal(err)
-	}
 	validConsolidated := `schema_version: "1"
 name: acme
 description: Acme engineering factory.
