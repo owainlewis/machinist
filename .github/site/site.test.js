@@ -285,3 +285,10 @@ test('exploded assembly math maps scroll progress monotonically across all 5 lay
   }
   assert.equal(themePalette('unknown'), THEMES.obsidian);
 });
+
+test('the homepage attributes the testimonial only to a Machinist user', async () => {
+  const home = await rendered('index.html');
+  const quotes = [...home.matchAll(/<figure class="testimonial"[^>]*>([\s\S]*?)<\/figure>/g)];
+  assert.equal(quotes.length, 1);
+  assert.match(quotes[0][1], /<blockquote>[^<]+<\/blockquote>\s*<figcaption>Machinist user<\/figcaption>/);
+});

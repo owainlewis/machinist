@@ -52,15 +52,8 @@
 
   /* Editorial contrast plate (§ 03): Warm Cotton Vellum insert inside Obsidian */
   --insert-bg: #f1ece1;
-  --insert-surface: #faf7f0;
-  --insert-sidebar: #e7e0d2;
-  --insert-border: #cfc6b4;
-  --insert-border-strong: #b2a68f;
   --insert-fg: #14161d;
   --insert-muted: #4b4e5a;
-  --insert-faint: #757166;
-  --insert-accent: #533399;
-  --insert-brass: #96662d;
 
   --container: min(1160px, calc(100% - 48px));
   --ease-out: cubic-bezier(.16, 1, .3, 1);
@@ -118,15 +111,8 @@ html[data-theme="vellum"] {
 
   /* Editorial contrast plate flips inversely to Machined Obsidian */
   --insert-bg: #14161d;
-  --insert-surface: #1b1e27;
-  --insert-sidebar: #101218;
-  --insert-border: #2c303c;
-  --insert-border-strong: #414658;
   --insert-fg: #f0f1f5;
   --insert-muted: #a2a6b5;
-  --insert-faint: #7c8191;
-  --insert-accent: #a689f5;
-  --insert-brass: #d8b07b;
 }
 
 /* STOCK 03: 1842 PRUSSIAN CYANOTYPE BLUEPRINT */
@@ -178,15 +164,8 @@ html[data-theme="cyanotype"] {
 
   /* Editorial contrast plate becomes chalk-white technical blueprint sheet */
   --insert-bg: #f4f8ff;
-  --insert-surface: #ffffff;
-  --insert-sidebar: #e5effd;
-  --insert-border: #b8d0f2;
-  --insert-border-strong: #7fa7e0;
   --insert-fg: #0b1f40;
   --insert-muted: #2c4a7a;
-  --insert-faint: #5878ab;
-  --insert-accent: #533399;
-  --insert-brass: #0e4a9e;
 }
 
 * { box-sizing: border-box; }
@@ -1055,129 +1034,29 @@ nav a:hover, nav a[aria-current="page"] { color: var(--foreground); }
 .sound-toggle[aria-pressed="true"] { border-color: var(--signal); color: var(--signal); }
 .video-frame video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #0b0c10; }
 
-/* =========================================================
-   PHYSICAL EDITORIAL MONOGRAPH INSERT (§ 03 // INFRASTRUCTURE & CRAFT)
-   Full-bleed architectural paper band breaking up the vertical flow edge-to-edge
-   ========================================================= */
-.monograph-spread {
+.testimonial {
   position: relative;
-  width: 100%;
   margin: 96px 0 0;
-  padding: 76px 0 58px;
-  border-top: 1px solid var(--insert-border-strong);
-  border-bottom: 1px solid var(--insert-border-strong);
-  background-color: var(--insert-bg);
-  background-image:
-    linear-gradient(rgb(0 0 0 / .038) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(0 0 0 / .038) 1px, transparent 1px);
-  background-size: 32px 32px;
+  padding: clamp(40px, 6vw, 76px) 0;
+  background: var(--insert-bg);
   color: var(--insert-fg);
+  text-align: center;
   z-index: 2;
 }
-.monograph-inner {
-  position: relative;
+.testimonial blockquote {
   width: var(--container);
-  margin-inline: auto;
-  display: grid;
-  grid-template-columns: minmax(0, .86fr) minmax(0, 1.14fr);
-  gap: 48px 52px;
-  align-items: start;
-}
-.monograph-spread::before,
-.monograph-spread::after {
-  content: "";
-  position: absolute;
-  width: 16px;
-  height: 16px;
-  pointer-events: none;
-}
-.monograph-spread::before {
-  top: 14px;
-  left: max(24px, calc((100vw - 1160px) / 2));
-  border-top: 1.5px solid var(--insert-accent);
-  border-left: 1.5px solid var(--insert-accent);
-}
-.monograph-spread::after {
-  bottom: 14px;
-  right: max(24px, calc((100vw - 1160px) / 2));
-  border-bottom: 1.5px solid var(--insert-accent);
-  border-right: 1.5px solid var(--insert-accent);
-}
-.monograph-num {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font: 400 .75rem "JetBrains Mono", ui-monospace, monospace;
-  color: var(--insert-accent);
-  letter-spacing: .1em;
-  margin-bottom: 14px;
-}
-.monograph-num::before {
-  content: "";
-  width: 14px;
-  height: 1.5px;
-  background: var(--insert-accent);
-}
-.monograph-quote {
+  max-width: 34ch;
+  margin: 0 auto;
   font-size: clamp(1.65rem, 2.85vw, 2.35rem);
   font-weight: 600;
-  line-height: 1.12;
+  line-height: 1.2;
   letter-spacing: -.038em;
-  color: var(--insert-fg);
-  margin: 0;
+  text-wrap: balance;
 }
-.monograph-note {
-  margin: 18px 0 0;
+.testimonial figcaption {
+  margin-top: 16px;
   color: var(--insert-muted);
-  font-size: .95rem;
-  line-height: 1.66;
-  max-width: 44ch;
 }
-.monograph-stamp {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 22px;
-  padding: 5px 10px;
-  border: 1px solid var(--insert-accent);
-  border-radius: 2px;
-  font: 400 .66rem "JetBrains Mono", ui-monospace, monospace;
-  letter-spacing: .09em;
-  text-transform: uppercase;
-  color: var(--insert-accent);
-}
-.tolerance-table {
-  border: 1px solid var(--insert-border-strong);
-  border-radius: 2px;
-  overflow: hidden;
-  background: var(--insert-surface);
-}
-.tolerance-head {
-  display: grid;
-  grid-template-columns: 1.12fr .78fr 1.6fr;
-  gap: 12px;
-  padding: 10px 16px;
-  background: var(--insert-sidebar);
-  border-bottom: 1px solid var(--insert-border);
-  font: 400 .66rem "JetBrains Mono", ui-monospace, monospace;
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  color: var(--insert-faint);
-}
-.tolerance-row {
-  display: grid;
-  grid-template-columns: 1.12fr .78fr 1.6fr;
-  gap: 12px;
-  padding: 15px 16px;
-  border-bottom: 1px dashed var(--insert-border);
-  align-items: baseline;
-  font-size: .87rem;
-}
-.tolerance-row:last-child { border-bottom: 0; }
-.tolerance-row strong { font-weight: 600; color: var(--insert-fg); }
-.tolerance-val { font: 400 .77rem "JetBrains Mono", ui-monospace, monospace; color: var(--insert-accent); }
-.tolerance-mech { color: var(--insert-muted); font-size: .85rem; }
-.caliper-rule-svg { grid-column: 1 / -1; width: 100%; height: 38px; display: block; margin-top: 4px; }
 
 /* =========================================================
    INTERACTIVE DRAFTING BENCH — ANIMATED JIG BLUEPRINT
@@ -1674,8 +1553,6 @@ html.js-reveal [data-reveal].is-visible { opacity: 1; transform: translateY(0); 
   .hero-grid { grid-template-columns: minmax(0, 1fr); gap: 28px; }
   .hero-plate-ribbon { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .story-grid { grid-template-columns: minmax(0, 1fr); }
-  .monograph-spread { padding: 52px 0 42px; }
-  .monograph-inner { grid-template-columns: minmax(0, 1fr); gap: 30px; }
   .pillars { grid-template-columns: minmax(0, 1fr); }
   .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .split { grid-template-columns: minmax(0, 1fr); gap: 36px; }
@@ -1703,14 +1580,10 @@ html.js-reveal [data-reveal].is-visible { opacity: 1; transform: translateY(0); 
   .hero h1 { font-size: 2.08rem; }
   .hero-plate-ribbon { grid-template-columns: minmax(0, 1fr); }
   .hero-install { display: flex; width: 100%; justify-content: space-between; }
-  .monograph-spread { padding: 40px 0 32px; }
-  .tolerance-head,
-  .tolerance-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-  .tolerance-head span:not(:first-child) { display: none; }
   .bench-schematic-wrap { display: none; }
   .bench-log-pane { white-space: pre-wrap; overflow-wrap: anywhere; }
   .layer-specs { grid-template-columns: minmax(0, 1fr); }
-  .cinema-section, .harnesses, .section, .monograph-spread, .story-section { margin-top: 56px; }
+  .cinema-section, .harnesses, .section, .testimonial, .story-section { margin-top: 56px; }
   .section { padding-top: 40px; }
   .section-first { margin-top: 36px; padding-top: 32px; }
   .steps, .feature-grid, .feature-grid.feature-grid-two, .harnesses ul, .bench-stations { grid-template-columns: minmax(0, 1fr); }
