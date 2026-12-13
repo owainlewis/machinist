@@ -356,6 +356,12 @@ func TestPipelineGalleryLoads(t *testing.T) {
 		t.Fatalf("factory.Load(pipeline gallery): %v", err)
 	}
 
+	verify, ok := loaded.Pipeline("verify-before-publish")
+	if !ok || len(verify.Steps) < 4 || verify.Steps[1].Name != "implement" ||
+		verify.Steps[2].Run != "go test ./..." || verify.Steps[3].Name != "publish" {
+		t.Fatalf("expected Go tests between implementation and publication, got %+v", verify.Steps)
+	}
+
 	// Cross-model review recipe.
 	crossModel, ok := loaded.Pipeline("cross-model-review")
 	if !ok {
