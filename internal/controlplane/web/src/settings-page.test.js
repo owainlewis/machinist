@@ -109,12 +109,24 @@ test("Settings: a new install opens on the overview, each page has a route, and 
       tokens = tokens.map(token => token.name === name && !token.revoked_at ? { ...token, revoked_at: now } : token);
       return reply(200, { tokens });
     }
-    if (url === "/api/v1/pipelines") return reply(200, {
-      default: "default",
+    if (url === "/api/v1/factory") return reply(200, {
+      layout: "consolidated",
+      schema_version: "1",
+      name: "gradientwork",
+      description: "Engineering jobs for Gradientwork.",
+      default_pipeline: "default",
+      edit_locations: {
+        pipelines: "factory/factory.yaml",
+        agents: "factory/agents/",
+        scripts: "factory/scripts/",
+        automations: "factory/automations/",
+        default_pipeline: "config.yaml",
+      },
       pipelines: [
         {
           name: "default",
           description: "Implement and open a pull request.",
+          source: "factory/factory.yaml",
           timeout_millis: 3600000,
           steps: [
             { name: "checkout", run: "checkout.sh", scripts: [{ path: "scripts/checkout.sh", content: "#!/bin/sh\ngit clone repo\n" }], timeout_millis: 300000, agents: [] },
@@ -125,6 +137,7 @@ test("Settings: a new install opens on the overview, each page has a route, and 
         {
           name: "neon",
           description: "Default pipeline on Antigravity.",
+          source: "factory/factory.yaml",
           extends: "default",
           harness: "agy",
           model: "gemini-4-neon-high",
@@ -136,12 +149,10 @@ test("Settings: a new install opens on the overview, each page has a route, and 
           ],
         },
       ],
-      ...(factoryUpdates.length ? { updates: factoryUpdates } : {}),
-    });
-    if (url === "/api/v1/agents") return reply(200, {
       agents: [
         {
           name: "implement",
+          source: "factory/agents/implement.md",
           harness: "claude",
           model: "opus",
           prompt: "Implement the requested change with tests.",
@@ -153,6 +164,7 @@ test("Settings: a new install opens on the overview, each page has a route, and 
         },
         {
           name: "review",
+          source: "factory/agents/review.md",
           harness: "claude",
           model: "sonnet",
           prompt: "Review the diff carefully.",
@@ -164,6 +176,7 @@ test("Settings: a new install opens on the overview, each page has a route, and 
         },
         {
           name: "implement-legacy",
+          source: "factory/agents/implement-legacy.md",
           harness: "codex",
           model: "gpt-5",
           prompt: "Implement the requested change with tests.",
@@ -174,6 +187,7 @@ test("Settings: a new install opens on the overview, each page has a route, and 
         },
         {
           name: "spec-writer",
+          source: "factory/agents/spec-writer.md",
           harness: "agy",
           prompt: "Write a detailed specification.",
           presets: ["spec"],
@@ -183,12 +197,33 @@ test("Settings: a new install opens on the overview, each page has a route, and 
         },
         {
           name: "unused-codex",
+          source: "factory/agents/unused-codex.md",
           harness: "codex",
           prompt: "Legacy unused instructions.",
           presets: [],
           uses: [],
         },
       ],
+      automations: [
+        {
+          name: "nightly",
+          pipeline: "default",
+          repo: "owner/web",
+          schedule: "0 9 * * *",
+          timezone: "UTC",
+          source: "file",
+          location: "factory/automations/nightly.md",
+          editable: false,
+        },
+        {
+          name: "triage",
+          pipeline: "neon",
+          repo: "owner/api",
+          source: "app",
+          editable: true,
+        },
+      ],
+      ...(factoryUpdates.length ? { updates: factoryUpdates } : {}),
     });
     if (url === "/api/v1/tickets") return reply(200, { tickets: [] });
     if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
@@ -223,7 +258,7 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   await eventually(() => assert.equal(heading(), "Overview"));
   assert.equal(marked(), "Overview");
   assert.equal(document.querySelector('nav[aria-label="Primary"] a[aria-current="page"]').textContent, "Settings");
-  assert.deepEqual([...document.querySelectorAll(".settings-nav a")].map(link => link.getAttribute("href")), ["#/settings/overview", "#/settings/projects", "#/settings/github", "#/settings/linear", "#/settings/tokens", "#/settings/team", "#/settings/pipelines", "#/settings/account"]);
+  assert.deepEqual([...document.querySelectorAll(".settings-nav a")].map(link => link.getAttribute("href")), ["#/settings/overview", "#/settings/projects", "#/settings/github", "#/settings/linear", "#/settings/tokens", "#/settings/team", "#/settings/factory", "#/settings/account"]);
   await eventually(() => assert.match(document.querySelector(".page-sub").textContent, /1 of 3 required steps/));
   assert.ok(document.querySelector('[aria-label="Settings need attention"]'));
   assert.ok(document.querySelector('a[aria-label="Open Projects settings"][href="#/settings/projects"]'));
@@ -288,18 +323,25 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   assert.equal(document.querySelector('[aria-labelledby="teams-title"] .list'), null);
   assert.match(document.querySelector('[aria-labelledby="teams-title"] .empty').textContent, /No projects or teams are mapped/);
 
-  // Pipelines and agents: #/settings/presets redirects cleanly to #/settings/pipelines; horizontal pipelines, extends/override badges, click-to-inspect scripts & prompts, grouped agents, and read-only.
+  // Factory: #/settings/presets and #/settings/pipelines redirect cleanly to #/settings/factory; shows identity, edit locations, horizontal pipelines, extends/override badges, click-to-inspect scripts & prompts, grouped agents, linked automations, and read-only.
   await go("#/settings/presets");
-  await eventually(() => assert.equal(window.location.hash, "#/settings/pipelines"));
-  await eventually(() => assert.equal(heading(), "Pipelines and agents"));
-  assert.equal(marked(), "Pipelines and agents");
+  await eventually(() => assert.equal(window.location.hash, "#/settings/factory"));
+  await eventually(() => assert.equal(heading(), "Factory"));
+  assert.equal(marked(), "Factory");
   await eventually(() => assert.deepEqual([...document.querySelectorAll('[aria-label="Steps of default"] .step-name')].map(name => name.textContent), ["checkout", "implement", "review"]));
-  assert.match(document.querySelector(".page-sub").textContent, /2 pipelines and 5 agents\./);
-  assert.match(document.querySelector(".page-note").textContent, /factory\/pipelines\//);
+  assert.match(document.querySelector(".page-sub").textContent, /2 pipelines, 5 agents, and 2 automations\./);
+  assert.match(document.querySelector(".page-note").textContent, /factory\/factory\.yaml/);
+  const factoryDetails = document.querySelector('[aria-label="Factory details"]').textContent;
+  assert.match(factoryDetails, /Identity.*gradientwork.*Engineering jobs for Gradientwork\./);
+  assert.match(factoryDetails, /Layout.*Single file.*factory\/factory\.yaml.*Schema v1/);
+  assert.match(factoryDetails, /Default pipeline.*default.*config\.yaml/);
+  assert.match(factoryDetails, /Edit locations.*factory\/factory\.yaml.*factory\/agents\/.*factory\/scripts\/.*factory\/automations\//);
   assert.equal(document.querySelectorAll(".preset-pipeline").length, 2, "each pipeline renders a horizontal pipeline");
   const neonCard = [...document.querySelectorAll(".preset-card")].find(card => card.textContent.includes("neon"));
+  assert.match(neonCard.querySelector(".preset-source").textContent, /factory\/factory\.yaml/);
   assert.match(neonCard.textContent, /extends default/);
   assert.match(neonCard.textContent, /Antigravity.*gemini-4-neon-high/);
+  assert.match(neonCard.querySelector(".preset-meta").textContent, /Automations.*triage.*App.*Manual.*owner\/api/);
   assert.match(neonCard.querySelector('[aria-label="Steps of neon"]').textContent, /Shell.*checkout\.sh/);
   assert.match(neonCard.querySelector('[aria-label="Steps of neon"]').textContent, /Agent.*overridden/);
 
@@ -352,10 +394,13 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   assert.ok(unusedToggle);
   await act(async () => unusedToggle.click());
   assert.match(document.querySelector('[aria-label="Unused agents"]').textContent, /unused-codex.*Codex default.*No pipeline/);
+  const linkedAutomations = document.querySelector('[aria-label="Linked automations"]').textContent;
+  assert.match(linkedAutomations, /nightly.*File.*Pipeline default.*factory\/automations\/nightly\.md.*0 9 \* \* \* UTC.*owner\/web/);
+  assert.match(linkedAutomations, /triage.*App.*Pipeline neon.*Managed in Automations.*Manual.*owner\/api/);
   assert.equal(document.querySelector(".settings-body form, .settings-body input, .settings-body textarea"), null, "nothing here edits the factory");
   assert.equal(document.querySelector(".factory-warning"), null, "no factory warning when up to date");
 
-  // Outdated factory files warn on Settings overview and on Pipelines and agents.
+  // Outdated factory files warn on Settings overview and on Factory.
   factoryUpdates = [
     { path: "agents/publish.md", status: "edited" },
     { path: "scripts/publish.sh", status: "outdated" },
@@ -365,10 +410,11 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   await eventually(() => assert.equal(heading(), "Overview"));
   await eventually(() => assert.match(document.querySelector(".setup-checks")?.textContent || "", /Out of dateFactory/));
   assert.match(document.querySelector(".setup-checks").textContent, /machinist factory upgrade/);
-  assert.ok(document.querySelector('a[aria-label="Open Pipelines and agents"][href="#/settings/pipelines"]'));
+  assert.ok(document.querySelector('a[aria-label="Open Factory"][href="#/settings/factory"]'));
   assert.ok(document.querySelector('[aria-label="Factory files are out of date"]'));
   await go("#/settings/pipelines");
-  await eventually(() => assert.equal(heading(), "Pipelines and agents"));
+  await eventually(() => assert.equal(window.location.hash, "#/settings/factory"));
+  await eventually(() => assert.equal(heading(), "Factory"));
   await eventually(() => assert.ok(document.querySelector(".factory-warning")));
   const warningText = document.querySelector(".factory-warning").textContent;
   assert.match(warningText, /3 factory files are out of date/);
@@ -500,7 +546,7 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
   let signedIn = true;
   let githubHandle = "machinist-bot";
   let setupVersion = 1;
-  let holdRoutes = new Set(["/api/v1/setup", "/api/v1/settings/github", "/api/v1/settings/linear", "/api/v1/tokens", "/api/v1/pipelines", "/api/v1/agents"]);
+  let holdRoutes = new Set(["/api/v1/setup", "/api/v1/settings/github", "/api/v1/settings/linear", "/api/v1/tokens", "/api/v1/factory"]);
   let failRoutes = new Map();
   const pending = new Map();
   const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
@@ -532,12 +578,19 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
   const makeTokens = () => ({
     tokens: [{ name: "alice", role: "operator", prefix: "mch_1a2b", created_at: "2026-11-01T12:00:00Z", current: true }],
   });
-  const makePipelines = () => ({
-    default: "default",
-    pipelines: [{ name: "default", description: "Default pipeline.", steps: [{ name: "checkout", run: "checkout.sh", agents: [] }] }],
-  });
-  const makeAgents = () => ({
-    agents: [{ name: "implement", harness: "claude", model: "opus", prompt: "Implement.", pipelines: ["default"], uses: [] }],
+  const makeFactory = () => ({
+    layout: "directory",
+    default_pipeline: "default",
+    edit_locations: {
+      pipelines: "factory/pipelines/",
+      agents: "factory/agents/",
+      scripts: "factory/scripts/",
+      automations: "factory/automations/",
+      default_pipeline: "config.yaml",
+    },
+    pipelines: [{ name: "default", description: "Default pipeline.", source: "factory/pipelines/default.yaml", steps: [{ name: "checkout", run: "checkout.sh", agents: [] }] }],
+    agents: [{ name: "implement", source: "factory/agents/implement.md", harness: "claude", model: "opus", prompt: "Implement.", pipelines: ["default"], uses: [] }],
+    automations: [],
   });
 
   const respond = url => {
@@ -546,8 +599,7 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
     if (url === "/api/v1/settings/github") return reply(200, makeGitHub());
     if (url === "/api/v1/settings/linear") return reply(200, makeLinear());
     if (url === "/api/v1/tokens") return reply(200, makeTokens());
-    if (url === "/api/v1/pipelines") return reply(200, makePipelines());
-    if (url === "/api/v1/agents") return reply(200, makeAgents());
+    if (url === "/api/v1/factory") return reply(200, makeFactory());
     return reply(404, { error: `no route ${url}` });
   };
 
@@ -641,10 +693,10 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
   assert.match(document.querySelector(".settings-skeleton").textContent, /Loading tokens/);
   assert.equal(document.querySelectorAll(".settings-skeleton .token-row").length, 3);
 
-  await go("#/settings/pipelines");
-  await eventually(() => assert.equal(heading(), "Pipelines and agents"));
+  await go("#/settings/factory");
+  await eventually(() => assert.equal(heading(), "Factory"));
   assert.ok(document.querySelector(".settings-head .page-sub .skeleton-sub"));
-  assert.match(document.querySelector(".settings-skeleton").textContent, /Loading pipelines/);
+  assert.match(document.querySelector(".settings-skeleton").textContent, /Loading factory/);
   assert.equal(document.querySelectorAll(".settings-skeleton .preset-card").length, 2);
 
   // Cold error state replaces the skeleton with role="alert" without leaving a loading status behind.
@@ -670,11 +722,11 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
   await eventually(() => assert.match(document.querySelector(".settings-howto")?.textContent || "", /LINEAR_CLIENT_ID/));
   await go("#/settings/tokens");
   await eventually(() => assert.equal(document.querySelectorAll('[aria-label="Tokens"] .token-row').length, 1));
-  await go("#/settings/pipelines");
+  await go("#/settings/factory");
   await eventually(() => assert.equal(document.querySelectorAll(".preset-card").length, 1));
 
   // Now hold requests again and switch between cached tabs: cached data renders immediately with no skeleton flash.
-  holdRoutes = new Set(["/api/v1/setup", "/api/v1/settings/github", "/api/v1/settings/linear", "/api/v1/tokens", "/api/v1/pipelines", "/api/v1/agents"]);
+  holdRoutes = new Set(["/api/v1/setup", "/api/v1/settings/github", "/api/v1/settings/linear", "/api/v1/tokens", "/api/v1/factory"]);
   setupVersion = 2;
   await go("#/settings/projects");
   assert.equal(heading(), "Projects");
@@ -714,12 +766,11 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
   await release("/api/v1/tokens");
   await eventually(() => assert.equal(document.querySelector(".settings-refresh"), null));
 
-  await go("#/settings/pipelines");
+  await go("#/settings/factory");
   assert.equal(document.querySelector(".settings-skeleton"), null);
   assert.equal(document.querySelectorAll(".preset-card").length, 1);
-  assert.ok(document.querySelector('.settings-refresh[aria-label="Refreshing Pipelines and agents"]'));
-  await release("/api/v1/pipelines");
-  await release("/api/v1/agents");
+  assert.ok(document.querySelector('.settings-refresh[aria-label="Refreshing Factory"]'));
+  await release("/api/v1/factory");
   await eventually(() => assert.equal(document.querySelector(".settings-refresh"), null));
 
   // Signing out clears both the SWR resource cache and setup state so the next session cold-loads with skeletons.
@@ -727,8 +778,8 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
   await eventually(() => assert.ok(document.querySelector("#token")));
   await type("#token", "good");
   await act(async () => document.querySelector("form button").click());
-  await eventually(() => assert.equal(heading(), "Pipelines and agents"));
-  assert.ok(document.querySelector(".settings-skeleton"), "Pipelines cache was cleared on sign-out");
+  await eventually(() => assert.equal(heading(), "Factory"));
+  assert.ok(document.querySelector(".settings-skeleton"), "Factory cache was cleared on sign-out");
   assert.equal(document.querySelector(".preset-card:not(.settings-skeleton .preset-card)"), null);
 
   await go("#/settings/overview");
@@ -1008,12 +1059,21 @@ test("Settings surfaces gate/trigger presets, inputs/on_merge/runs_on, linear.pr
         docs: "https://example.com/linear.md#set-it-up",
       });
     }
-    if (url === "/api/v1/pipelines") return reply(200, {
-      default: "release",
-      presets: [
+    if (url === "/api/v1/factory") return reply(200, {
+      layout: "directory",
+      default_pipeline: "release",
+      edit_locations: {
+        pipelines: "factory/pipelines/ and factory/presets/",
+        agents: "factory/agents/",
+        scripts: "factory/scripts/",
+        automations: "factory/automations/",
+        default_pipeline: "config.yaml",
+      },
+      pipelines: [
         {
           name: "release",
           description: "Build, pause for approval, and trigger deploy.",
+          source: "factory/presets/release.yaml",
           runs_on: ["macos", "release"],
           timeout_millis: 3600000,
           inputs: {
@@ -1031,8 +1091,9 @@ test("Settings surfaces gate/trigger presets, inputs/on_merge/runs_on, linear.pr
           ],
         },
       ],
+      agents: [],
+      automations: [],
     });
-    if (url === "/api/v1/agents") return reply(200, { agents: [] });
     return reply(404, { error: `no route ${url}` });
   };
 
@@ -1102,11 +1163,16 @@ test("Settings surfaces gate/trigger presets, inputs/on_merge/runs_on, linear.pr
   assert.match(document.querySelector('[aria-labelledby="linear-projects-title"]').textContent, /Machinist.*owner\/app/);
   assert.match(document.querySelector('[aria-labelledby="teams-title"]').textContent, /ENG.*owner\/eng/);
 
-  // Settings → Pipelines and agents displays gate, trigger, inputs, on_merge, runs_on, and reload copy.
+  // Settings → Factory (reached via legacy #/settings/pipelines) displays directory layout, exact preset edit path, gate, trigger, inputs, on_merge, runs_on, empty agents/automations states, and reload copy.
   await go("#/settings/pipelines");
-  await eventually(() => assert.equal(heading(), "Pipelines and agents"));
+  await eventually(() => assert.equal(window.location.hash, "#/settings/factory"));
+  await eventually(() => assert.equal(heading(), "Factory"));
   await eventually(() => assert.ok(document.querySelector(".preset-card")));
+  assert.match(document.querySelector('[aria-label="Factory details"]').textContent, /Layout.*Directory.*factory\/pipelines\/ and factory\/presets\//);
   const card = document.querySelector(".preset-card");
+  assert.match(card.querySelector(".preset-source").textContent, /factory\/presets\/release\.yaml/);
+  assert.match(document.querySelector('[aria-labelledby="agents-title"] .empty').textContent, /No agents\./);
+  assert.match(document.querySelector('[aria-labelledby="automations-title"] .empty').textContent, /No automations linked to this factory yet\./);
 
   // Header shows runs_on runner labels.
   assert.match(card.querySelector(".preset-runs-on").textContent, /Runs on.*macos.*release/);
@@ -1145,6 +1211,71 @@ test("Settings surfaces gate/trigger presets, inputs/on_merge/runs_on, linear.pr
   assert.match(triggerInspector, /Target pipeline.*deploy/);
   assert.match(triggerInspector, /Variables.*env.*staging.*region.*us-east/);
   assert.doesNotMatch(triggerInspector, /No command or script details available/);
+});
+
+test("FactoryPage renders layout-appropriate empty states for consolidated and directory layouts", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/settings/factory" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  let layout = "consolidated";
+  const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
+  globalThis.fetch = async url => {
+    if (url === "/api/v1/auth/status") return reply(200, { authenticated: true, methods: [], token_signin_enabled: true });
+    if (url === "/api/v1/me") return reply(200, { auth_method: "token", role: "admin", version: "v1.0.0", token_name: "alice" });
+    if (url === "/api/v1/setup") return reply(200, { ready: true, checks: [], projects: [] });
+    if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
+    if (url === "/api/v1/factory") return reply(200, {
+      layout,
+      ...(layout === "consolidated" ? { schema_version: "1" } : {}),
+      default_pipeline: "",
+      edit_locations: {
+        pipelines: layout === "consolidated" ? "factory/factory.yaml" : "factory/pipelines/",
+        agents: "factory/agents/",
+        scripts: "factory/scripts/",
+        automations: "factory/automations/",
+        default_pipeline: "config.yaml",
+      },
+      pipelines: [],
+      agents: [],
+      automations: [],
+    });
+    return reply(404, { error: `no route ${url}` });
+  };
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  let root;
+  context.after(async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    await act(async () => root?.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  root = (await server.ssrLoadModule("/src/main.jsx")).appRoot;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+  await eventually(() => assert.match(document.querySelector('[aria-labelledby="pipelines-title"] .empty')?.textContent || "", /pipelines:.*factory\/factory\.yaml/));
+  assert.match(document.querySelector('[aria-labelledby="agents-title"] .empty').textContent, /factory\/agents\//);
+  assert.match(document.querySelector('[aria-labelledby="automations-title"] .empty').textContent, /factory\/automations\//);
+  assert.equal(document.querySelector(".settings-body form, .settings-body input, .settings-body textarea"), null);
+
+  layout = "directory";
+  await act(async () => {
+    window.location.hash = "#/settings/account";
+    window.dispatchEvent(new window.HashChangeEvent("hashchange"));
+  });
+  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "My Account"));
+  await act(async () => {
+    window.location.hash = "#/settings/factory";
+    window.dispatchEvent(new window.HashChangeEvent("hashchange"));
+  });
+  await eventually(() => assert.match(document.querySelector('[aria-labelledby="pipelines-title"] .empty')?.textContent || "", /Add a YAML file under factory\/pipelines\//));
 });
 
 async function type(selector, value) {

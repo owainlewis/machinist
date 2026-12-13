@@ -11,7 +11,7 @@ import { agentSummary, harnessLabel } from "./agents.js";
 import { relativeTime } from "./display.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
 import { pipelineInputs } from "./new-job.js";
-import { agentFrontMatter, agentOverridden, clearSettingsCache, dayLabel, durationShort, factoryUpdateLine, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, settingsCacheGeneration, settingsResourceCache, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
+import { agentFrontMatter, agentOverridden, automationsByPipeline, clearSettingsCache, dayLabel, durationShort, factoryEditLocations, factoryLayoutLabel, factorySummaryLine, factoryUpdateLine, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, settingsCacheGeneration, settingsResourceCache, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 import { sentence, SettingsHead } from "./setup-page.jsx";
 
 export { clearSettingsCache };
@@ -149,9 +149,14 @@ function TokensSkeleton() {
   </div>;
 }
 
-function PipelinesSkeleton() {
+function FactorySkeleton() {
   return <div className="settings-skeleton" role="status" aria-busy="true">
-    <span className="sr-only">Loading pipelines</span>
+    <span className="sr-only">Loading factory</span>
+    <FactsSkeleton rows={[
+      ["72px", "168px", ""],
+      ["96px", "112px", ""],
+      ["84px", "220px", ""],
+    ]} />
     <section className="settings-section" aria-hidden="true">
       <span className="skeleton skeleton-heading" style={{ width: "76px" }} />
       <ul className="preset-cards">
@@ -586,7 +591,7 @@ function TokenRow({ token, busy, activeAction = "", confirming, onAskRegenerate,
   </li>;
 }
 
-function PipelineCard({ pipeline, isDefault, agentsByName }) {
+function PipelineCard({ pipeline, isDefault, agentsByName, linkedAutomations = [] }) {
   const [selectedIndex, setSelectedIndex] = useState(null);
   const selectedStep = selectedIndex !== null ? pipeline.steps[selectedIndex] : null;
   const timeout = durationShort(pipeline.timeout_millis);
@@ -597,20 +602,23 @@ function PipelineCard({ pipeline, isDefault, agentsByName }) {
 
   return <li className="panel preset-card">
     <div className="preset-card-head">
-      <div className="settings-row-main">
-        <strong>{pipeline.name}</strong>
-        {isDefault && <span className="pill pill-info">Default</span>}
-        {pipeline.extends && <span className="pill preset-extends"><GitFork className="size-3" aria-hidden="true" />extends <code>{pipeline.extends}</code></span>}
-        {(pipeline.harness || pipeline.model) && <span className="agent-badge preset-override-badge" data-harness={pipeline.harness || undefined}>
-          {pipeline.harness && <HarnessMark harness={pipeline.harness} className="agent-badge-mark" />}
-          <span>{pipeline.harness ? harnessLabel(pipeline.harness) : "Model override"}</span>
-          {pipeline.model && <span className="agent-badge-model">{pipeline.model}</span>}
-        </span>}
-        {timeout && <span className="pill">{timeout}</span>}
-        {runsOn.length > 0 && <span className="preset-runs-on" aria-label={`Runs on ${runsOn.join(", ")}`}>
-          <span className="ticket-meta">Runs on</span>
-          {runsOn.map(label => <span key={label} className="runner-label">{label}</span>)}
-        </span>}
+      <div className="preset-card-top">
+        <div className="settings-row-main">
+          <strong>{pipeline.name}</strong>
+          {isDefault && <span className="pill pill-info">Default</span>}
+          {pipeline.extends && <span className="pill preset-extends"><GitFork className="size-3" aria-hidden="true" />extends <code>{pipeline.extends}</code></span>}
+          {(pipeline.harness || pipeline.model) && <span className="agent-badge preset-override-badge" data-harness={pipeline.harness || undefined}>
+            {pipeline.harness && <HarnessMark harness={pipeline.harness} className="agent-badge-mark" />}
+            <span>{pipeline.harness ? harnessLabel(pipeline.harness) : "Model override"}</span>
+            {pipeline.model && <span className="agent-badge-model">{pipeline.model}</span>}
+          </span>}
+          {timeout && <span className="pill">{timeout}</span>}
+          {runsOn.length > 0 && <span className="preset-runs-on" aria-label={`Runs on ${runsOn.join(", ")}`}>
+            <span className="ticket-meta">Runs on</span>
+            {runsOn.map(label => <span key={label} className="runner-label">{label}</span>)}
+          </span>}
+        </div>
+        {pipeline.source && <span className="preset-source"><FileCode2 className="size-3" aria-hidden="true" /><code>{pipeline.source}</code></span>}
       </div>
       {pipeline.description && <p className="ticket-meta">{pipeline.description}</p>}
     </div>
@@ -642,7 +650,7 @@ function PipelineCard({ pipeline, isDefault, agentsByName }) {
         </li>;
       })}</ol>
     </section>
-    {(inputs.length > 0 || onMerge.length > 0) && <dl className="preset-meta" aria-label={`Metadata for ${pipeline.name}`}>
+    {(inputs.length > 0 || onMerge.length > 0 || linkedAutomations.length > 0) && <dl className="preset-meta" aria-label={`Metadata for ${pipeline.name}`}>
       {inputs.length > 0 && <div className="preset-meta-row">
         <dt>Inputs</dt>
         <dd>
@@ -669,6 +677,19 @@ function PipelineCard({ pipeline, isDefault, agentsByName }) {
               {vars.length > 0 && <span className="preset-meta-vars">{vars.map(([name, value]) => <code key={name}>{name}={value}</code>)}</span>}
             </li>;
           })}</ul>
+        </dd>
+      </div>}
+      {linkedAutomations.length > 0 && <div className="preset-meta-row">
+        <dt>Automations</dt>
+        <dd>
+          <ul className="preset-meta-list">{linkedAutomations.map(automation => <li key={automation.name} className="preset-meta-item">
+            <a className="settings-link" href="#/automations">{automation.name}</a>
+            <span className="pill">{automation.source === "file" ? "File" : "App"}</span>
+            {automation.schedule
+              ? <span className="ticket-meta"><code>{automation.schedule}</code>{automation.timezone ? ` ${automation.timezone}` : ""}</span>
+              : <span className="ticket-meta">Manual</span>}
+            {automation.repo && <span className="ticket-meta">{automation.repo}{automation.base_branch ? <> · <code>{automation.base_branch}</code></> : null}</span>}
+          </li>)}</ul>
         </dd>
       </div>}
     </dl>}
@@ -818,7 +839,7 @@ function AgentGroupRow({ group, fileAgentsByName }) {
             return <li key={variant.name} className="inspector-variant">
               <div className="inspector-agent-head">
                 <HarnessMark harness={variant.harness} className="size-4" />
-                <code>factory/agents/{variant.name}.md</code>
+                <code>{variant.source || `factory/agents/${variant.name}.md`}</code>
                 <span className="ticket-meta">{variant.model ? `${harnessLabel(variant.harness)} · ${variant.model}` : agentSummary(variant)}</span>
               </div>
               {frontMatter && <pre className="inspector-code">{`---\n${frontMatter}\n---`}</pre>}
@@ -832,7 +853,7 @@ function AgentGroupRow({ group, fileAgentsByName }) {
         </div>
         : <>
           <div className="inspector-agent-head">
-            <span className="inspector-file-label"><code>factory/agents/{primary.name}.md</code></span>
+            <span className="inspector-file-label"><code>{primary.source || `factory/agents/${primary.name}.md`}</code></span>
             <span className="ticket-meta">{harnessLabel(primary.harness)}{primary.model ? ` · ${primary.model}` : " default"}</span>
           </div>
           {agentFrontMatter(primary) && <div className="inspector-block">
@@ -862,27 +883,68 @@ function AgentGroupRow({ group, fileAgentsByName }) {
   </li>;
 }
 
-export function PipelinesPage({ onSignedOut }) {
-  const { data, error, refreshing, retrying, retry } = useResource(["/api/v1/pipelines", "/api/v1/agents"], onSignedOut);
-  const [pipelinesRes, agents] = data || [];
+function FactoryAutomationRow({ automation }) {
+  const pipeline = automation.pipeline || automation.preset || "";
+  const runsOn = automation.runs_on || [];
+  const vars = sortedEntries(automation.vars);
+  return <li className="settings-row factory-automation-row">
+    <div className="settings-row-main">
+      <strong>{automation.name}</strong>
+      <span className="pill">{automation.source === "file" ? "File" : "App"}</span>
+      {pipeline && <span className="ticket-meta">Pipeline <code>{pipeline}</code></span>}
+      {(automation.harness || automation.model) && <span className="agent-badge preset-override-badge" data-harness={automation.harness || undefined}>
+        {automation.harness && <HarnessMark harness={automation.harness} className="agent-badge-mark" />}
+        <span>{automation.harness ? harnessLabel(automation.harness) : "Model override"}</span>
+        {automation.model && <span className="agent-badge-model">{automation.model}</span>}
+      </span>}
+      {runsOn.length > 0 && <span className="preset-runs-on" aria-label={`Runs on ${runsOn.join(", ")}`}>
+        <span className="ticket-meta">Runs on</span>
+        {runsOn.map(label => <span key={label} className="runner-label">{label}</span>)}
+      </span>}
+    </div>
+    <span className="preset-source">
+      {automation.source === "file"
+        ? <><FileCode2 className="size-3" aria-hidden="true" /><code>{automation.location || `factory/automations/${automation.name}.md`}</code></>
+        : <a className="settings-link" href="#/automations">Managed in Automations</a>}
+    </span>
+    <div className="factory-automation-meta ticket-meta">
+      {automation.schedule
+        ? <span>Schedule <code>{automation.schedule}</code>{automation.timezone ? ` ${automation.timezone}` : ""}</span>
+        : <span>Manual</span>}
+      {automation.repo && <span>{automation.repo}{automation.base_branch ? <> · <code>{automation.base_branch}</code></> : null}</span>}
+      {vars.length > 0 && <span className="preset-meta-vars">{vars.map(([name, value]) => <code key={name}>{name}={value}</code>)}</span>}
+    </div>
+  </li>;
+}
+
+export function FactoryPage({ role = "admin", onSignedOut }) {
+  const { data, error, refreshing, retrying, retry } = useResource(["/api/v1/factory"], onSignedOut);
+  const [factoryRes] = data || [];
   const [showPipelineSpecific, setShowPipelineSpecific] = useState(false);
   const [showUnused, setShowUnused] = useState(false);
-  const pipelineList = pipelinesRes?.pipelines || pipelinesRes?.presets || [];
-  const updates = pipelinesRes?.updates || [];
-  const agentsByName = new Map((agents?.agents || []).map(agent => [agent.name, agent]));
-  const grouped = groupAgents(agents?.agents || []);
+  const pipelineList = factoryRes?.pipelines || factoryRes?.presets || [];
+  const agentList = factoryRes?.agents || [];
+  const automationList = factoryRes?.automations || [];
+  const updates = factoryRes?.updates || [];
+  const defaultPipeline = factoryRes?.default_pipeline || factoryRes?.default || "";
+  const locations = factoryEditLocations(factoryRes);
+  const layoutLabel = factoryLayoutLabel(factoryRes?.layout);
+  const isConsolidated = factoryRes?.layout === "consolidated";
+  const agentsByName = new Map(agentList.map(agent => [agent.name, agent]));
+  const linkedByPipeline = automationsByPipeline(automationList);
+  const grouped = groupAgents(agentList);
   const pipelineSpecificCount = grouped.pipelineGroups.reduce((sum, entry) => sum + entry.groups.length, 0);
   const hasActiveAgents = grouped.primary.length > 0 || pipelineSpecificCount > 0;
   const loading = !data && !error;
 
   return <>
     <SettingsHead
-      title="Pipelines and agents"
-      sub={data && `${pipelineList.length} ${pipelineList.length === 1 ? "pipeline" : "pipelines"} and ${agents.agents.length} ${agents.agents.length === 1 ? "agent" : "agents"}.`}
+      title="Factory"
+      sub={data && factorySummaryLine(pipelineList, agentList, automationList)}
       loading={loading}
       refreshing={Boolean(data && refreshing)}
     />
-    <p className="page-note">These come from <code>factory/pipelines/</code> and <code>factory/agents/</code>. Click any step or agent to inspect its script, front matter, or prompt. Change them in git and run <code>machinist reload</code>.</p>
+    {data && <p className="page-note">Read-only view of the loaded factory from <code>{locations.pipelines}</code>, <code>{locations.agents}</code>, <code>{locations.scripts}</code>, and <code>{locations.automations}</code>. Click any step or agent to inspect its script, front matter, or prompt. Edit files in git and run <code>machinist reload</code>.</p>}
     {updates.length > 0 && <div className="page-warning factory-warning" role="status">
       <p><strong>{factoryUpdateLine(updates)}</strong> Run <code>machinist factory upgrade</code>, then <code>machinist reload</code>.</p>
       <ul className="factory-warning-files">
@@ -894,17 +956,42 @@ export function PipelinesPage({ onSignedOut }) {
       </ul>
     </div>}
     {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
-    {loading && <PipelinesSkeleton />}
+    {loading && <FactorySkeleton />}
     {data && <>
+      <Facts label="Factory details">
+        {(factoryRes.name || factoryRes.description) && <Fact name="Identity" hint={factoryRes.description || undefined}>
+          <strong>{factoryRes.name || "Unnamed factory"}</strong>
+        </Fact>}
+        <Fact name="Layout">
+          <div className="settings-inline">
+            {layoutLabel && <span className={cn("pill", isConsolidated && "pill-info")}>{layoutLabel}</span>}
+            <code>{locations.pipelines}</code>
+            {factoryRes.schema_version && <span className="ticket-meta">Schema v{factoryRes.schema_version}</span>}
+          </div>
+        </Fact>
+        <Fact name="Default pipeline" hint={<>Configured in <code>{locations.default_pipeline}</code>.</>}>
+          {defaultPipeline ? <code>{defaultPipeline}</code> : <span className="ticket-meta">Not set</span>}
+        </Fact>
+        <Fact name="Edit locations">
+          <ul className="factory-locations">
+            <li><span className="ticket-meta">Pipelines</span> <code>{locations.pipelines}</code></li>
+            <li><span className="ticket-meta">Agents</span> <code>{locations.agents}</code></li>
+            <li><span className="ticket-meta">Scripts</span> <code>{locations.scripts}</code></li>
+            <li><span className="ticket-meta">File automations</span> <code>{locations.automations}</code></li>
+          </ul>
+        </Fact>
+      </Facts>
       <section className="settings-section" aria-labelledby="pipelines-title">
         <h2 id="pipelines-title" className="chart-title">Pipelines</h2>
         {pipelineList.length
-          ? <ul className="preset-cards">{pipelineList.map(pipeline => <PipelineCard key={pipeline.name} pipeline={pipeline} isDefault={pipeline.name === pipelinesRes.default} agentsByName={agentsByName} />)}</ul>
-          : <p className="empty">No pipelines yet. Add a YAML file under <code>factory/pipelines/</code> and run <code>machinist reload</code>.</p>}
+          ? <ul className="preset-cards">{pipelineList.map(pipeline => <PipelineCard key={pipeline.name} pipeline={pipeline} isDefault={pipeline.name === defaultPipeline} agentsByName={agentsByName} linkedAutomations={linkedByPipeline.get(pipeline.name) || []} />)}</ul>
+          : <p className="empty">{isConsolidated
+            ? <>No pipelines yet. Add a pipeline under <code>pipelines:</code> in <code>{locations.pipelines}</code> and run <code>machinist reload</code>.</>
+            : <>No pipelines yet. Add a YAML file under <code>{locations.pipelines}</code> and run <code>machinist reload</code>.</>}</p>}
       </section>
       <section className="settings-section" aria-labelledby="agents-title">
         <h2 id="agents-title" className="chart-title">Agents</h2>
-        {agents.agents.length
+        {agentList.length
           ? <>
             {grouped.primary.length > 0 && <div className="agent-section-group">
               {grouped.hasShared && <h3 className="label">Reusable roles</h3>}
@@ -945,8 +1032,21 @@ export function PipelinesPage({ onSignedOut }) {
                 {grouped.unused.map(group => <AgentGroupRow key={group.key} group={group} fileAgentsByName={agentsByName} />)}
               </ul>)}
           </>
-          : <p className="empty">No agents. A step runs one with <code>machinist agent &lt;name&gt;</code>.</p>}
+          : <p className="empty">No agents. Add a Markdown file under <code>{locations.agents}</code> and run it from a step with <code>agent: &lt;name&gt;</code>.</p>}
+      </section>
+      <section className="settings-section" aria-labelledby="automations-title">
+        <div className="section-head">
+          <h2 id="automations-title" className="chart-title">Linked automations</h2>
+          <a className="settings-link" href="#/automations">Open Automations</a>
+        </div>
+        {automationList.length
+          ? <ul className="list" aria-label="Linked automations">{automationList.map(automation => <FactoryAutomationRow key={automation.name} automation={automation} />)}</ul>
+          : <p className="empty">{role === "viewer"
+            ? "No automations linked to this factory yet."
+            : <>No automations linked to this factory yet. Add a Markdown file under <code>{locations.automations}</code> and run <code>machinist reload</code>, or create one in <a className="settings-link" href="#/automations">Automations</a>.</>}</p>}
       </section>
     </>}
   </>;
 }
+
+export { FactoryPage as PipelinesPage };

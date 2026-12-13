@@ -53,6 +53,14 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
     }
     if (url === "/api/v1/pipelines") return reply(200, { default: "coding", pipelines: [{ name: "coding", description: "Implement the prompt and open a pull request.", steps: [{ name: "checkout", agents: [] }, { name: "implement", agents: [{ name: "implement", harness: "claude" }] }, { name: "publish", agents: [{ name: "publish", harness: "claude" }] }] }, { name: "spec", description: "Write a spec.", steps: [{ name: "checkout", agents: [] }, { name: "write", agents: [{ name: "writer", harness: "agy", model: "gemini-4-neon-high" }] }] }] });
     if (url === "/api/v1/agents") return reply(200, { agents: [] });
+    if (url === "/api/v1/factory") return reply(200, {
+      layout: "directory",
+      default_pipeline: "coding",
+      edit_locations: { pipelines: "factory/pipelines/", agents: "factory/agents/", scripts: "factory/scripts/", automations: "factory/automations/", default_pipeline: "config.yaml" },
+      pipelines: [{ name: "coding", description: "Implement the prompt and open a pull request.", source: "factory/pipelines/coding.yaml", steps: [{ name: "checkout", agents: [] }, { name: "implement", agents: [{ name: "implement", harness: "claude" }] }, { name: "publish", agents: [{ name: "publish", harness: "claude" }] }] }, { name: "spec", description: "Write a spec.", source: "factory/pipelines/spec.yaml", steps: [{ name: "checkout", agents: [] }, { name: "write", agents: [{ name: "writer", harness: "agy", model: "gemini-4-neon-high" }] }] }],
+      agents: [],
+      automations: [],
+    });
     if (url === "/machinist/run" && options.method === "POST") {
       started.push(JSON.parse(options.body));
       if (holdRun) return new Promise(resolve => { releaseRun = () => resolve(reply(201, { id: "t_new", state: "queued" })); });
@@ -162,10 +170,13 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   assert.match(started[0].key, /^ui-/);
   assert.deepEqual({ ...started[0], key: undefined }, { key: undefined, pipeline: "spec", vars: { repo: "owner/repo" }, prompt: "Write a spec for dark mode\n\nCover the settings page." });
 
-  // #/settings/presets redirects cleanly to #/settings/pipelines and renders Pipelines and agents.
+  // #/settings/presets and #/settings/pipelines redirect cleanly to #/settings/factory and render Factory.
   await act(async () => { window.location.hash = "#/settings/presets"; });
-  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Pipelines and agents"));
-  assert.equal(window.location.hash, "#/settings/pipelines");
+  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Factory"));
+  assert.equal(window.location.hash, "#/settings/factory");
+  await act(async () => { window.location.hash = "#/settings/pipelines"; });
+  await eventually(() => assert.equal(window.location.hash, "#/settings/factory"));
+  assert.equal(document.querySelector("h1")?.textContent, "Factory");
 
   // A job that starts after someone has left the form must not pull them back.
   holdRun = true;

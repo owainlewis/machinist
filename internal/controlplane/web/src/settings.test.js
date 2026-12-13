@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentFrontMatter, agentOverridden, checkLink, dayLabel, durationShort, factoryUpdateLine, githubLine, githubWarnings, groupAgents, pollLabel, roleLabel, scopeLabel, settingsPages, sortedEntries, stepKind, stepKindLabel, stepNodePreview, stepShellPreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
+import { agentFrontMatter, agentOverridden, automationsByPipeline, checkLink, dayLabel, durationShort, factoryEditLocations, factoryLayoutLabel, factorySummaryLine, factoryUpdateLine, githubLine, githubWarnings, groupAgents, pollLabel, roleLabel, scopeLabel, settingsPages, sortedEntries, stepKind, stepKindLabel, stepNodePreview, stepShellPreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 
 test("the side nav lists one page per topic, overview first", () => {
-  assert.deepEqual(settingsPages.map(([page]) => page), ["overview", "projects", "github", "linear", "tokens", "team", "pipelines", "account"]);
+  assert.deepEqual(settingsPages.map(([page]) => page), ["overview", "projects", "github", "linear", "tokens", "team", "factory", "account"]);
 });
 
 test("a setup check links to the page that holds more about it", () => {
   assert.deepEqual(checkLink("GitHub"), ["#/settings/github", "Open GitHub settings"]);
   assert.deepEqual(checkLink("GitHub Issues"), ["#/settings/github", "Open GitHub settings"]);
   assert.deepEqual(checkLink("Projects"), ["#/settings/projects", "Open Projects settings"]);
-  assert.deepEqual(checkLink("Agents"), ["#/settings/pipelines", "Open Agents settings"]);
-  assert.deepEqual(checkLink("Factory"), ["#/settings/pipelines", "Open Pipelines and agents"]);
+  assert.deepEqual(checkLink("Agents"), ["#/settings/factory", "Open Factory"]);
+  assert.deepEqual(checkLink("Factory"), ["#/settings/factory", "Open Factory"]);
   assert.deepEqual(checkLink("Runner"), ["#/runners", "Open Runners"], "runners have a page of their own");
   assert.deepEqual(checkLink("Unknown"), ["", ""]);
 });
@@ -67,6 +67,42 @@ test("factory updates read as a sentence", () => {
   assert.equal(factoryUpdateLine([]), "");
   assert.equal(factoryUpdateLine([{ path: "scripts/publish.sh", status: "outdated" }]), "1 factory file is out of date.");
   assert.equal(factoryUpdateLine([{ path: "a", status: "outdated" }, { path: "b", status: "missing" }]), "2 factory files are out of date.");
+});
+
+test("factory helpers format layout, edit locations, summary counts, and linked automations", () => {
+  assert.equal(factoryLayoutLabel("consolidated"), "Single file");
+  assert.equal(factoryLayoutLabel("directory"), "Directory");
+  assert.equal(factoryLayoutLabel(""), "");
+
+  assert.deepEqual(factoryEditLocations({ layout: "consolidated" }), {
+    pipelines: "factory/factory.yaml",
+    agents: "factory/agents/",
+    scripts: "factory/scripts/",
+    automations: "factory/automations/",
+    default_pipeline: "config.yaml",
+  });
+  assert.deepEqual(factoryEditLocations({
+    layout: "directory",
+    edit_locations: { pipelines: "factory/pipelines/ and factory/presets/" },
+  }), {
+    pipelines: "factory/pipelines/ and factory/presets/",
+    agents: "factory/agents/",
+    scripts: "factory/scripts/",
+    automations: "factory/automations/",
+    default_pipeline: "config.yaml",
+  });
+
+  assert.equal(factorySummaryLine([{}], [{}, {}], []), "1 pipeline and 2 agents.");
+  assert.equal(factorySummaryLine([{}, {}], [{}], [{}]), "2 pipelines, 1 agent, and 1 automation.");
+  assert.equal(factorySummaryLine([], [], [{}, {}]), "0 pipelines, 0 agents, and 2 automations.");
+
+  const byPipeline = automationsByPipeline([
+    { name: "z-nightly", pipeline: "default" },
+    { name: "a-morning", preset: "default" },
+    { name: "triage", pipeline: "quick" },
+  ]);
+  assert.deepEqual(byPipeline.get("default").map(a => a.name), ["a-morning", "z-nightly"]);
+  assert.deepEqual(byPipeline.get("quick").map(a => a.name), ["triage"]);
 });
 
 test("preset steps distinguish gate, trigger, direct agent, script+agent, and shell steps", () => {

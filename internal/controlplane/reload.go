@@ -505,6 +505,9 @@ func diffFactory(prev, next *factory.Factory) []string {
 		next = &factory.Factory{}
 	}
 
+	if prev.EffectiveLayout() != next.EffectiveLayout() {
+		changed = append(changed, fmt.Sprintf("factory layout: %s -> %s", prev.EffectiveLayout(), next.EffectiveLayout()))
+	}
 	if prev.Name != next.Name {
 		changed = append(changed, "factory name updated")
 	}

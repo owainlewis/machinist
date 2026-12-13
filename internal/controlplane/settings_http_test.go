@@ -3,6 +3,9 @@ package controlplane
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +14,7 @@ import (
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/harness"
+	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/sources"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -613,9 +617,323 @@ func TestSettingsRoutesNeedASignIn(t *testing.T) {
 		{http.MethodPost, "/api/v1/tokens/runner-1/regenerate"},
 		{http.MethodDelete, "/api/v1/tokens/runner-1"},
 		{http.MethodGet, "/api/v1/agents"},
+		{http.MethodGet, "/api/v1/factory"},
 	} {
 		if response, _ := f.call(t, route.method, route.path, "", nil); response.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("%s %s: status = %d", route.method, route.path, response.StatusCode)
 		}
+	}
+}
+
+func TestFactoryEndpointConsolidatedAndDirectoryRoutingParity(t *testing.T) {
+	writeFactoryFiles := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		dir := t.TempDir()
+		for rel, content := range files {
+			full := filepath.Join(dir, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+
+	shared := map[string]string{
+		"agents/implement.md":    "---\nharness: claude\nmodel: sonnet\n---\nImplement the change with tests.\n",
+		"agents/review.md":       "---\nharness: codex\n---\nReview the diff carefully.\n",
+		"scripts/checkout.sh":    "#!/bin/sh\necho checkout\n",
+		"scripts/review.sh":      "#!/bin/sh\nmachinist agent review\n",
+		"automations/nightly.md": "---\nschedule: \"0 9 * * *\"\ntimezone: UTC\nrepo: owner/repo\npipeline: default\n---\nRun nightly checks.\n",
+	}
+
+	consFiles := map[string]string{
+		"factory.yaml": `schema_version: "1"
+name: gradientwork
+description: Engineering jobs for Gradientwork
+pipelines:
+  default:
+    description: Implement and review changes.
+    runs_on: [linux]
+    timeout: 45m
+    steps:
+      - name: checkout
+        run: checkout.sh
+      - name: implement
+        agent: implement
+      - name: review
+        run: review.sh
+  quick:
+    description: Quick fix on Codex.
+    extends: default
+    harness: codex
+    model: gpt-5
+    timeout: 15m
+`,
+	}
+	dirFiles := map[string]string{
+		"pipelines/default.yaml": `description: Implement and review changes.
+runs_on: [linux]
+timeout: 45m
+steps:
+  - name: checkout
+    run: checkout.sh
+  - name: implement
+    agent: implement
+  - name: review
+    run: review.sh
+`,
+		"presets/quick.yaml": `description: Quick fix on Codex.
+extends: default
+harness: codex
+model: gpt-5
+timeout: 15m
+`,
+	}
+	for k, v := range shared {
+		consFiles[k] = v
+		dirFiles[k] = v
+	}
+
+	setupLayout := func(t *testing.T, files map[string]string) (*fixture, string, FactoryView, runner.RunRequest) {
+		t.Helper()
+		dir := writeFactoryFiles(t, files)
+		loaded, err := factory.Load(dir)
+		if err != nil {
+			t.Fatalf("factory.Load: %v", err)
+		}
+		f := newFixture(t)
+		f.server.factory = loaded
+		f.server.presets = presetViews(loaded)
+		f.server.engine.Factory = loaded
+		f.server.intake.Update("default", []string{"owner/repo"}, loaded.Preset)
+		f.server.schedule.SetAutomations(loaded.Automations)
+
+		// Add an app-managed automation linked to quick, plus one shadowed by nightly.md.
+		if _, err := f.store.CreateAutomation(t.Context(), tickets.Automation{
+			Name:      "triage",
+			Repo:      "owner/repo",
+			Pipeline:  "quick",
+			Preset:    "quick",
+			Prompt:    "Triage incoming issues.",
+			Schedule:  "0 12 * * 1-5",
+			Timezone:  "America/New_York",
+			CreatedBy: "alice",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.CreateAutomation(t.Context(), tickets.Automation{
+			Name:      "nightly",
+			Repo:      "owner/repo",
+			Pipeline:  "quick",
+			Preset:    "quick",
+			Prompt:    "Shadowed DB automation.",
+			CreatedBy: "alice",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		status, body := f.get(t, "/api/v1/factory")
+		view := decodeAs[FactoryView](t, status, http.StatusOK, body)
+		if strings.Contains(string(body), dir) {
+			t.Fatalf("GET /api/v1/factory leaked host filesystem path %q: %s", dir, body)
+		}
+
+		// Start a job on quick and claim it with a matching runner to prove routing agrees with displayed settings.
+		resp, jobBody := f.call(t, http.MethodPost, "/machinist/run", f.token, map[string]any{
+			"key":      "parity-quick",
+			"pipeline": "quick",
+			"vars":     map[string]string{"repo": "owner/repo"},
+			"prompt":   "Fix a typo",
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("run quick = %d %s", resp.StatusCode, jobBody)
+		}
+		created := decodeJob(t, jobBody)
+		if err := f.server.engine.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		runnerTok, err := f.store.CreateToken(t.Context(), "vm-linux", tickets.RoleRunner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A runner missing label "linux" must not claim quick (which inherits runs_on: [linux]).
+		if pollResp, _ := f.call(t, http.MethodPost, "/api/v1/runners/poll", runnerTok, protocol.PollRequest{
+			Harnesses: []string{protocol.StepsHarness, "codex"},
+			Probed:    true,
+			Labels:    []string{"macos"},
+		}); pollResp.StatusCode != http.StatusNoContent {
+			t.Fatalf("poll with wrong label = %d, want 204", pollResp.StatusCode)
+		}
+		pollResp, pollBody := f.call(t, http.MethodPost, "/api/v1/runners/poll", runnerTok, protocol.PollRequest{
+			Harnesses: []string{protocol.StepsHarness, "codex"},
+			Probed:    true,
+			Labels:    []string{"linux"},
+		})
+		if pollResp.StatusCode != http.StatusOK {
+			t.Fatalf("poll with matching label = %d %s", pollResp.StatusCode, pollBody)
+		}
+		var claimed runner.RunRequest
+		if err := json.Unmarshal(pollBody, &claimed); err != nil {
+			t.Fatal(err)
+		}
+		if claimed.TicketID != created.ID {
+			t.Fatalf("claimed ticket = %s, want %s", claimed.TicketID, created.ID)
+		}
+
+		// Verify displayed quick pipeline agrees with claimed RunRequest steps & ticket detail.
+		var quickView *presetView
+		for i := range view.Pipelines {
+			if view.Pipelines[i].Name == "quick" {
+				quickView = &view.Pipelines[i]
+				break
+			}
+		}
+		if quickView == nil {
+			t.Fatalf("quick pipeline missing from FactoryView: %+v", view.Pipelines)
+		}
+		if !slices.Equal(quickView.RunsOn, []string{"linux"}) || quickView.TimeoutMillis != (15*time.Minute).Milliseconds() {
+			t.Fatalf("quickView routing metadata = %+v", quickView)
+		}
+		if len(quickView.Steps) != len(claimed.Steps) {
+			t.Fatalf("quickView steps = %d, claimed steps = %d", len(quickView.Steps), len(claimed.Steps))
+		}
+		for i, step := range quickView.Steps {
+			if step.Name != claimed.Steps[i].Name || step.Run != strings.TrimRight(claimed.Steps[i].Run, "\n") {
+				t.Fatalf("step %d mismatch: view=%+v claimed=%+v", i, step, claimed.Steps[i])
+			}
+		}
+		return f, dir, view, claimed
+	}
+
+	_, _, consView, consClaimed := setupLayout(t, consFiles)
+	_, _, dirView, dirClaimed := setupLayout(t, dirFiles)
+
+	// Consolidated identity & edit locations.
+	if consView.Layout != "consolidated" || consView.SchemaVersion != "1" || consView.Name != "gradientwork" || consView.Description != "Engineering jobs for Gradientwork" {
+		t.Fatalf("consolidated identity = %+v", consView)
+	}
+	if consView.EditLocations.Pipelines != "factory/factory.yaml" || consView.EditLocations.DefaultPipeline != "config.yaml" {
+		t.Fatalf("consolidated edit_locations = %+v", consView.EditLocations)
+	}
+	for _, p := range consView.Pipelines {
+		if p.Source != "factory/factory.yaml" {
+			t.Fatalf("consolidated pipeline %s source = %q, want factory/factory.yaml", p.Name, p.Source)
+		}
+	}
+
+	// Directory layout & per-file edit locations (distinguishing pipelines/ vs legacy presets/).
+	if dirView.Layout != "directory" || dirView.SchemaVersion != "" || dirView.Name != "" || dirView.Description != "" {
+		t.Fatalf("directory identity = %+v", dirView)
+	}
+	if dirView.EditLocations.Pipelines != "factory/pipelines/ and factory/presets/" {
+		t.Fatalf("directory edit_locations = %+v", dirView.EditLocations)
+	}
+	dirSources := map[string]string{}
+	for _, p := range dirView.Pipelines {
+		dirSources[p.Name] = p.Source
+	}
+	if dirSources["default"] != "factory/pipelines/default.yaml" || dirSources["quick"] != "factory/presets/quick.yaml" {
+		t.Fatalf("directory pipeline sources = %+v", dirSources)
+	}
+
+	// Effective pipelines (modulo Source), agents, automations, default_pipeline, and claimed steps match across both layouts.
+	if consView.DefaultPipeline != "default" || dirView.DefaultPipeline != "default" {
+		t.Fatalf("default_pipeline mismatch: cons=%q dir=%q", consView.DefaultPipeline, dirView.DefaultPipeline)
+	}
+	stripSources := func(in []presetView) []presetView {
+		out := slices.Clone(in)
+		for i := range out {
+			out[i].Source = ""
+		}
+		return out
+	}
+	if !reflect.DeepEqual(stripSources(consView.Pipelines), stripSources(dirView.Pipelines)) {
+		t.Fatalf("pipelines differ between consolidated and directory:\ncons=%+v\ndir=%+v", consView.Pipelines, dirView.Pipelines)
+	}
+	if !reflect.DeepEqual(consView.Agents, dirView.Agents) {
+		t.Fatalf("agents differ between consolidated and directory:\ncons=%+v\ndir=%+v", consView.Agents, dirView.Agents)
+	}
+	if !reflect.DeepEqual(consView.Automations, dirView.Automations) {
+		t.Fatalf("automations differ between consolidated and directory:\ncons=%+v\ndir=%+v", consView.Automations, dirView.Automations)
+	}
+	if !reflect.DeepEqual(consClaimed.Steps, dirClaimed.Steps) {
+		t.Fatalf("claimed steps differ between layouts:\ncons=%+v\ndir=%+v", consClaimed.Steps, dirClaimed.Steps)
+	}
+
+	// Verify linked automations include both file (taking precedence over shadowed DB row) and app-managed rows.
+	if len(consView.Automations) != 2 {
+		t.Fatalf("automations = %+v, want 2", consView.Automations)
+	}
+	if consView.Automations[0].Name != "nightly" || consView.Automations[0].Source != "file" || consView.Automations[0].Location != "factory/automations/nightly.md" || consView.Automations[0].Editable || consView.Automations[0].Pipeline != "default" {
+		t.Fatalf("nightly automation = %+v", consView.Automations[0])
+	}
+	if consView.Automations[1].Name != "triage" || consView.Automations[1].Source != "app" || consView.Automations[1].Location != "" || !consView.Automations[1].Editable || consView.Automations[1].Pipeline != "quick" {
+		t.Fatalf("triage automation = %+v", consView.Automations[1])
+	}
+}
+
+func TestFactoryEndpointAccessAndNoRestrictedData(t *testing.T) {
+	of := newOAuthFixture(t, "github:boss")
+	of.server.config.Linear = config.Linear{
+		ClientID:     "lin-client-secret-id",
+		ClientSecret: "super-secret-linear-value",
+		Token:        "lin_api_secret_token",
+	}
+	of.gh.setIdentity(1, "boss", "Boss", "https://avatars.githubusercontent.com/u/1", []map[string]any{{"email": "boss@team.example", "primary": true, "verified": true}})
+	_, adminCookie := of.doOAuthLogin(t, "/", nil)
+	_, memberCookie := of.createUserWithSession(t, 2, "dev", "dev@team.example", tickets.UserRoleMember)
+	_, viewerCookie := of.createUserWithSession(t, 3, "obs", "obs@team.example", tickets.UserRoleViewer)
+
+	readTok, err := of.store.CreateScopedToken(t.Context(), "bot-read", tickets.RoleOperator, tickets.ScopeRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runTok, err := of.store.CreateScopedToken(t.Context(), "bot-run", tickets.RoleOperator, tickets.ScopeRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runnerTok, err := of.store.CreateToken(t.Context(), "vm-runner", tickets.RoleRunner)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	adminRec := of.doReq(http.MethodGet, "/api/v1/factory", adminCookie, "", nil)
+	if adminRec.Code != http.StatusOK {
+		t.Fatalf("admin GET /api/v1/factory = %d: %s", adminRec.Code, adminRec.Body.String())
+	}
+	adminBody := adminRec.Body.String()
+	for _, secret := range []string{"super-secret-linear-value", "lin_api_secret_token", "lin-client-secret-id", "boss@team.example", readTok, runTok, runnerTok} {
+		if strings.Contains(adminBody, secret) {
+			t.Fatalf("GET /api/v1/factory exposed restricted value %q", secret)
+		}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		cookie *http.Cookie
+		bearer string
+	}{
+		{"member", memberCookie, ""},
+		{"viewer", viewerCookie, ""},
+		{"read token", nil, readTok},
+		{"run token", nil, runTok},
+	} {
+		rec := of.doReq(http.MethodGet, "/api/v1/factory", tc.cookie, tc.bearer, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s GET /api/v1/factory = %d: %s", tc.name, rec.Code, rec.Body.String())
+		}
+		if rec.Body.String() != adminBody {
+			t.Fatalf("%s GET /api/v1/factory differs from admin response", tc.name)
+		}
+	}
+
+	if rec := of.doReq(http.MethodGet, "/api/v1/factory", nil, "", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth GET /api/v1/factory = %d, want 401", rec.Code)
+	}
+	if rec := of.doReq(http.MethodGet, "/api/v1/factory", nil, runnerTok, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("runner GET /api/v1/factory = %d, want 403", rec.Code)
 	}
 }
