@@ -88,6 +88,38 @@ func Shipped() fs.FS {
 	return sub
 }
 
+// StarterFiles returns the starter factory files for directory, keyed by their
+// relative install path (for example factory.yaml, pipelines/default.yaml, or
+// presets/default.yaml), respecting the installed pipeline layout and manifest.
+func StarterFiles(directory string) (map[string][]byte, error) {
+	return StarterFilesAgainst(directory, Shipped())
+}
+
+// StarterFilesAgainst is StarterFiles with an explicit shipped filesystem.
+func StarterFilesAgainst(directory string, shipped fs.FS) (map[string][]byte, error) {
+	layout, _, err := detectPipelineLayout(directory)
+	if err != nil {
+		return nil, err
+	}
+	manifest, _, err := LoadManifest(directory)
+	if err != nil {
+		return nil, err
+	}
+	files, err := effectiveShippedFiles(directory, layout, manifest, shipped)
+	if err != nil {
+		return nil, err
+	}
+	resolved := make(map[string][]byte, len(files))
+	for _, rel := range slices.Sorted(maps.Keys(files)) {
+		installedRel, _, err := resolveInstalledShippedFile(directory, rel, manifest)
+		if err != nil {
+			return nil, err
+		}
+		resolved[installedRel] = files[rel]
+	}
+	return resolved, nil
+}
+
 func effectiveShippedFiles(directory string, layout Layout, manifest Manifest, shipped fs.FS) (map[string][]byte, error) {
 	files, err := readShippedFiles(shipped)
 	if err != nil {

@@ -1033,6 +1033,19 @@ func TestConsolidatedLayoutCheckUpgradeAndInitManifest(t *testing.T) {
 				}}); err != nil {
 					t.Fatal(err)
 				}
+				starterFiles, err := StarterFilesAgainst(dir, shippedV2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := string(starterFiles[relPath]); got != derivedV2 {
+					t.Fatalf("StarterFilesAgainst(missing sole %s)[%s] = %q, want %q", relPath, relPath, got, derivedV2)
+				}
+				if _, hasFactory := starterFiles[FactoryFileName]; hasFactory {
+					t.Fatalf("StarterFilesAgainst(missing sole %s) unexpectedly included %s", relPath, FactoryFileName)
+				}
+				if _, hasOther := starterFiles[otherDir+"/default.yaml"]; hasOther {
+					t.Fatalf("StarterFilesAgainst(missing sole %s) unexpectedly included %s/default.yaml", relPath, otherDir)
+				}
 				updates, err := CheckAgainst(dir, shippedV2)
 				if err != nil {
 					t.Fatal(err)
@@ -1067,6 +1080,16 @@ func TestConsolidatedLayoutCheckUpgradeAndInitManifest(t *testing.T) {
 					dirName + "/custom.yaml": "description: Custom only.\nsteps:\n  - name: work\n    run: echo custom\n",
 					"scripts/publish.sh":     string(shippedV2["scripts/publish.sh"].Data),
 				})
+				starterFiles, err := StarterFilesAgainst(dir, shippedV2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, hasFactory := starterFiles[FactoryFileName]; hasFactory {
+					t.Fatalf("StarterFilesAgainst(custom only) unexpectedly included %s", FactoryFileName)
+				}
+				if _, hasDefault := starterFiles[relPath]; hasDefault {
+					t.Fatalf("StarterFilesAgainst(custom only) unexpectedly included %s", relPath)
+				}
 				updates, err := CheckAgainst(dir, shippedV2)
 				if err != nil || len(updates) != 0 {
 					t.Fatalf("CheckAgainst(custom only) = %+v, err=%v", updates, err)
@@ -1168,6 +1191,75 @@ func TestConsolidatedLayoutCheckUpgradeAndInitManifest(t *testing.T) {
 		}
 		if _, err := InitManifestAgainst(dir, shipped); err == nil || !strings.Contains(err.Error(), "cannot mix factory.yaml") {
 			t.Fatalf("InitManifestAgainst(mixed) = %v", err)
+		}
+		if _, err := StarterFilesAgainst(dir, shipped); err == nil || !strings.Contains(err.Error(), "cannot mix factory.yaml") {
+			t.Fatalf("StarterFilesAgainst(mixed) = %v", err)
+		}
+	})
+
+	t.Run("StarterFilesAgainst handles fresh, consolidated, non-default manifest, and non-regular files", func(t *testing.T) {
+		shipped := fstest.MapFS{
+			"factory.yaml":       {Data: []byte("schema_version: \"1\"\npipelines:\n  default:\n    description: Default.\n    steps:\n      - name: work\n        run: true\n")},
+			"scripts/publish.sh": {Data: []byte("#!/bin/sh\necho publish\n")},
+		}
+
+		// Fresh empty directory installs factory.yaml.
+		freshDir := t.TempDir()
+		freshFiles, err := StarterFilesAgainst(freshDir, shipped)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := freshFiles[FactoryFileName]; !ok {
+			t.Fatalf("StarterFilesAgainst(fresh) missing %s: %+v", FactoryFileName, freshFiles)
+		}
+		if _, ok := freshFiles["pipelines/default.yaml"]; ok {
+			t.Fatalf("StarterFilesAgainst(fresh) unexpectedly included pipelines/default.yaml")
+		}
+
+		// Consolidated directory keeps factory.yaml only.
+		consDir := writeFiles(t, map[string]string{
+			"factory.yaml": string(shipped["factory.yaml"].Data),
+		})
+		consFiles, err := StarterFilesAgainst(consDir, shipped)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := consFiles[FactoryFileName]; !ok {
+			t.Fatalf("StarterFilesAgainst(consolidated) missing %s", FactoryFileName)
+		}
+		if _, ok := consFiles["pipelines/default.yaml"]; ok {
+			t.Fatalf("StarterFilesAgainst(consolidated) unexpectedly included pipelines/default.yaml")
+		}
+
+		// Manifest tracking only a non-default directory pipeline preserves directory layout without fabricating default.yaml.
+		customTrackedDir := t.TempDir()
+		if err := WriteManifest(customTrackedDir, Manifest{Files: map[string]string{
+			"pipelines/custom.yaml": HashBytes([]byte("custom\n")),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		customFiles, err := StarterFilesAgainst(customTrackedDir, shipped)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := customFiles[FactoryFileName]; ok {
+			t.Fatalf("StarterFilesAgainst(custom tracked) unexpectedly included %s", FactoryFileName)
+		}
+		if _, ok := customFiles["pipelines/default.yaml"]; ok {
+			t.Fatalf("StarterFilesAgainst(custom tracked) unexpectedly included pipelines/default.yaml")
+		}
+
+		// Non-regular manifest.yaml fails closed.
+		symManifestDir := t.TempDir()
+		target := filepath.Join(t.TempDir(), "manifest.yaml")
+		if err := os.WriteFile(target, []byte("files: {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(symManifestDir, ManifestName)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := StarterFilesAgainst(symManifestDir, shipped); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("StarterFilesAgainst(symlink manifest) = %v, want not a regular file", err)
 		}
 	})
 }
