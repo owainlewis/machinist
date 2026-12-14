@@ -68,6 +68,41 @@ Run `machinist factory upgrade` from the configuration directory to apply them:
 
 Commit the updated files and `factory/manifest.yaml`, then run `machinist reload` (no restart needed).
 
+## Migrating to `factory.yaml`
+
+Migration is strictly opt-in: startup, `machinist init`, and `machinist factory upgrade` never
+migrate a directory-based factory automatically.
+
+To preview consolidating `factory/pipelines/*.yaml` and/or `factory/presets/*.yaml` into a single
+`factory/factory.yaml` without changing any files:
+
+```sh
+machinist factory migrate            # uses config.yaml (or --config)
+machinist factory migrate ./factory  # standalone factory directory
+```
+
+Preview verifies equivalent resolved behavior (steps, inheritance, inputs, gates, triggers,
+routing, and automations) and refuses conflicts or invalid inputs without touching the factory.
+Pass `--apply` to perform the switch:
+
+```sh
+machinist factory migrate --apply
+```
+
+Applying the migration:
+
+- Copies all original `pipelines/*.yaml`, `presets/*.yaml`, and `manifest.yaml` (if present) into
+  `factory/.migration-backup/` outside factory discovery (override with `--backup-dir`).
+- Writes `factory/factory.yaml`, removes the migrated directory pipeline files from discovery,
+  updates `factory/manifest.yaml` upgrade tracking, and re-validates the migrated factory.
+- Is safe to repeat once consolidated (already-consolidated factories exit cleanly with no changes).
+
+To recover or downgrade to an older Machinist binary that does not read `factory/factory.yaml`,
+restore the original directory layout from the backup using the commands printed by
+`machinist factory migrate` (also saved in `factory/.migration-backup/RESTORE.txt`), then run
+`machinist factory validate` and `machinist reload`. Once you have verified the migration and
+committed `factory/factory.yaml`, remove the backup directory and keep it out of git.
+
 ## Pipelines
 
 A pipeline is a list of shell steps. A job names one pipeline, and every job of that pipeline runs
