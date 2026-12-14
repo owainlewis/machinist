@@ -38,7 +38,10 @@ of steps that call them.
 
 `machinist init` creates `factory/factory.yaml` with `schema_version: "1"`, optional `name` and
 `description` display metadata, and a non-empty `pipelines:` mapping starting with `default`.
-Each entry under `pipelines:` uses the same pipeline syntax as standalone files in `pipelines/`.
+`factory/factory.yaml` also accepts optional `agent_defaults` (`harness` and optional `model`) to
+fill missing `harness` and `model` settings across `agents/*.md` (`agent_defaults.model` requires
+`agent_defaults.harness`). Each entry under `pipelines:` uses the same pipeline syntax as
+standalone files in `pipelines/`.
 Do not mix `factory/factory.yaml` with pipeline files in `pipelines/` or `presets/` (empty
 directories are harmless). Re-running `machinist init`, checking for updates, and running
 `machinist factory upgrade` respect the installed layout and never create competing pipeline files.
@@ -233,17 +236,25 @@ Step placement rules in `extends`:
   `approve-spec` above land in order directly before `implement` (and consecutive `after: checkout`
   steps land in order directly after `checkout`).
 
-Override precedence is **step > pipeline > `agents/<name>.md` front matter**:
+Override precedence is **job > step > pipeline > `agents/<name>.md` front matter > `factory.yaml` `agent_defaults`**:
 
+- In consolidated factories (`factory/factory.yaml`), optional `agent_defaults` (`harness` and
+  optional `model`) fills missing agent settings last. Every agent must still resolve to an
+  effective harness or validation fails. The control plane materializes effective `agent_defaults`
+  into each run's shipped `agents/<name>.md` files so separate runners do not need `factory.yaml`.
 - Pipeline-level `harness` and `model` apply to every agent invoked inside the pipeline, whether
   the step uses `agent: <name>` or a shell script such as `review.sh`, `revise.sh` or
   `publish.sh`.
-- Step-level `harness` and `model` override the pipeline for that step alone. The runner passes
-  the effective values to the step as `MACHINIST_HARNESS` and `MACHINIST_MODEL`, which
-  `machinist agent` reads.
-- Switching `harness` without setting `model` drops any model inherited from the previous
-  harness (and any custom `command:` in the agent file), so a model name from one harness is
-  never passed to another.
+- Step-level `harness` and `model` override the pipeline for that step alone. Job-level `harness`
+  and `model` overrides (from the New job form, Run API, MCP or automations) apply on top of the
+  step. The runner passes the effective step override as `MACHINIST_HARNESS` and `MACHINIST_MODEL`,
+  which `machinist agent` reads.
+- **Harness switches:** Changing `harness` at any higher layer (job, step, pipeline, or an agent
+  file switching away from `agent_defaults.harness`) without setting `model` drops any `model`
+  inherited from the previous harness, and switching away from an agent's effective harness also
+  clears any custom `command:` in the agent file, so a model name or binary from one harness is
+  never passed to another. Setting the same `harness` without a `model` keeps the lower layer's
+  `model` (and agent `command:`) for that harness.
 - When extending a pipeline, a step in `steps:` whose `name` matches a base step updates that
   step in place: command steps keep their `run`/`agent` and timeouts unless replaced; gate
   overrides merge `message`, `timeout` and `details` onto an inherited gate; trigger overrides
@@ -521,12 +532,17 @@ An agent file says which harness runs it, which model to ask for, and what to te
 
 ```markdown
 ---
-harness: codex        # agy, claude, codex or pi
-model: gpt-5-codex    # optional; the harness's default otherwise
+harness: codex        # agy, claude, codex or pi (optional when factory.yaml sets agent_defaults.harness)
+model: gpt-5-codex    # optional; inherits agent_defaults.model for the same harness, or the harness's default
 command: /opt/codex   # optional; the program to run, if it is not on PATH
 ---
 Review the change on this branch...
 ```
+
+When `factory/factory.yaml` sets `agent_defaults.harness`, an agent file may omit `harness:` (or
+omit front matter altogether) to inherit `agent_defaults`, or set a different `harness:` to
+override it without inheriting an incompatible `agent_defaults.model`. Without an effective
+harness from either the agent file or `agent_defaults`, validation fails.
 
 `machinist agent <name>` gives the agent a system prompt in three parts: where it is
 working (the repository, the branch and the control directory), then `prompts/rules.md`
@@ -704,8 +720,8 @@ Step names are letters, digits, hyphens and underscores, and are unique in a pip
 | `MACHINIST_INPUT_<NAME>` | Value of each declared pipeline input (`<NAME>` upper-cased), such as `MACHINIST_INPUT_ENVIRONMENT` |
 | `MACHINIST_PARENT_JOB_ID` | The parent job's ID, when the job was started by a `trigger` step or `on_merge` |
 | `MACHINIST_MERGE_SHA` | The merge commit SHA landed on the base branch, when the job was started by `on_merge` |
-| `MACHINIST_HARNESS` | Effective harness override for the step, when set by the pipeline or step; read by `machinist agent` |
-| `MACHINIST_MODEL` | Effective model override for the step, when set by the pipeline or step; read by `machinist agent` |
+| `MACHINIST_HARNESS` | Effective harness override for the step, when set by the pipeline, step or job; read by `machinist agent` |
+| `MACHINIST_MODEL` | Effective model override for the step, when set by the pipeline, step or job; read by `machinist agent` |
 | `MACHINIST_AUTO_MERGE` | `"true"` or `"false"`, from `github.auto_merge` in `config.yaml` |
 | `GH_TOKEN` | The runner's GitHub token, for `gh` and `git` |
 | `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | The bot's name and email |

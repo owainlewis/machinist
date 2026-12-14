@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/owainlewis/machinist/internal/harness"
 )
 
 type fileSnapshot struct {
@@ -1145,4 +1147,76 @@ func runShellCommands(t *testing.T, cmds []string) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("restore shell script failed: %v\nscript:\n%s\noutput:\n%s", err, script, out)
 	}
+}
+
+func TestMigratePreservesAgentDefaultsInvariants(t *testing.T) {
+	t.Run("does not inject agent_defaults from shipped factory.yaml", func(t *testing.T) {
+		shippedWithDefaults := `schema_version: "1"
+agent_defaults:
+  harness: claude
+  model: sonnet
+pipelines:
+  default:
+    description: Starter default.
+    steps:
+      - name: work
+        agent: coder
+`
+		shippedFS := fstest.MapFS{
+			FactoryFileName: &fstest.MapFile{Data: []byte(shippedWithDefaults)},
+		}
+		derivedDefault, ok, err := extractDirectoryDefaultPipeline([]byte(shippedWithDefaults))
+		if err != nil || !ok {
+			t.Fatalf("extractDirectoryDefaultPipeline = (ok=%v, err=%v)", ok, err)
+		}
+
+		root := writeFiles(t, map[string]string{
+			"agents/coder.md":        "---\nharness: claude\n---\nCode.\n",
+			"pipelines/default.yaml": string(derivedDefault),
+		})
+		res, err := Migrate(root, MigrateOptions{Apply: true, Shipped: shippedFS})
+		if err != nil {
+			t.Fatalf("Migrate = %v", err)
+		}
+		if res.Loaded.AgentDefaults != (harness.AgentDefaults{}) {
+			t.Fatalf("migrated AgentDefaults = %+v, want empty", res.Loaded.AgentDefaults)
+		}
+		if got := res.Loaded.Agents["coder"]; got.Harness != "claude" || got.Model != "" {
+			t.Fatalf("migrated coder agent = %+v, want claude with empty model", got)
+		}
+		if strings.Contains(string(res.ProposedYAML), "agent_defaults") {
+			t.Fatalf("generated factory.yaml unexpectedly contains agent_defaults:\n%s", res.ProposedYAML)
+		}
+	})
+
+	t.Run("already consolidated factory with agent_defaults validates cleanly", func(t *testing.T) {
+		root := writeFiles(t, map[string]string{
+			FactoryFileName: `schema_version: "1"
+agent_defaults:
+  harness: codex
+  model: gpt-5-codex
+pipelines:
+  default:
+    description: Uses agent defaults.
+    steps:
+      - name: work
+        agent: coder
+`,
+			"agents/coder.md": "Write code.\n",
+		})
+		res, err := Migrate(root, MigrateOptions{})
+		if err != nil {
+			t.Fatalf("Migrate = %v", err)
+		}
+		if !res.AlreadyConsolidated {
+			t.Fatalf("AlreadyConsolidated = false, want true")
+		}
+		wantDefaults := harness.AgentDefaults{Harness: "codex", Model: "gpt-5-codex"}
+		if res.Loaded.AgentDefaults != wantDefaults {
+			t.Fatalf("AgentDefaults = %+v, want %+v", res.Loaded.AgentDefaults, wantDefaults)
+		}
+		if got := res.Loaded.Agents["coder"]; got.Harness != "codex" || got.Model != "gpt-5-codex" {
+			t.Fatalf("coder agent = %+v, want codex/gpt-5-codex", got)
+		}
+	})
 }
