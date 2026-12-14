@@ -801,6 +801,26 @@ pipelines:
 			},
 			want: `scorer "quality" is not in scorers/`,
 		},
+		{
+			name: "agent missing effective harness when agent_defaults omitted",
+			setup: func() {
+				writeConfigFile(t, factoryDir, "agents/defaulted.md", "---\nmodel: gpt-5-codex\n---\nMissing harness.\n")
+			},
+			clean: func() {
+				_ = os.Remove(filepath.Join(factoryDir, "agents", "defaulted.md"))
+			},
+			want: "harness must be one of agy, claude, codex, pi",
+		},
+		{
+			name: "agent_defaults model without harness",
+			setup: func() {
+				writeConfigFile(t, factoryDir, factory.FactoryFileName, "schema_version: \"1\"\nagent_defaults:\n  model: gpt-5-codex\npipelines:\n  default:\n    description: Bad.\n    steps:\n      - name: work\n        run: true\n")
+			},
+			clean: func() {
+				writeConfigFile(t, factoryDir, factory.FactoryFileName, validConsolidated)
+			},
+			want: "agent_defaults.model requires agent_defaults.harness",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.setup()
@@ -813,6 +833,27 @@ pipelines:
 				}
 			}
 		})
+	}
+
+	// Adding agent_defaults.harness makes an agent without harness pass both validate modes and startup.
+	writeConfigFile(t, factoryDir, "agents/defaulted.md", "---\n---\nUses factory defaults.\n")
+	writeConfigFile(t, factoryDir, factory.FactoryFileName, `schema_version: "1"
+name: acme
+agent_defaults:
+  harness: codex
+  model: gpt-5-codex
+pipelines:
+  default:
+    description: Default consolidated pipeline with agent defaults.
+    steps:
+      - name: work
+        agent: defaulted
+`)
+	for _, args := range [][]string{{"factory", "validate", factoryDir}, {"factory", "validate"}} {
+		var stdout, stderr bytes.Buffer
+		if code := Execute(t.Context(), args, strings.NewReader(""), &stdout, &stderr, "test"); code != 0 {
+			t.Fatalf("args %v exit=%d stderr=%q", args, code, stderr.String())
+		}
 	}
 }
 

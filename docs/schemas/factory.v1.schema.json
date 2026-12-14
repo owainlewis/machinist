@@ -19,6 +19,9 @@
       "type": ["string", "null"],
       "description": "Optional short description of the factory."
     },
+    "agent_defaults": {
+      "$ref": "#/$defs/agentDefaults"
+    },
     "pipelines": {
       "type": "object",
       "description": "Non-empty mapping of pipeline names to pipeline definitions.",
@@ -43,6 +46,55 @@
     "harness": {
       "type": "string",
       "enum": ["agy", "claude", "codex", "pi"]
+    },
+    "agentDefaults": {
+      "description": "Optional factory-wide fallback harness and model settings for agents/*.md. Setting a non-empty model requires setting harness.",
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "harness": {
+              "oneOf": [
+                { "type": "null" },
+                { "const": "" },
+                { "$ref": "#/$defs/harness" }
+              ]
+            },
+            "model": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "string",
+                  "pattern": "^[^\\x00\\r\\n]*$"
+                }
+              ]
+            }
+          },
+          "anyOf": [
+            {
+              "required": ["harness"],
+              "properties": {
+                "harness": {
+                  "$ref": "#/$defs/harness"
+                }
+              }
+            },
+            {
+              "not": {
+                "required": ["model"],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ]
     },
     "input": {
       "type": ["object", "null"],

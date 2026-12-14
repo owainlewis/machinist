@@ -330,6 +330,9 @@ type Factory struct {
 	// Name and Description are optional display metadata from factory.yaml.
 	Name        string
 	Description string
+	// AgentDefaults holds optional factory-wide fallback harness and model
+	// settings from factory.yaml.
+	AgentDefaults harness.AgentDefaults
 	// PipelineSources maps each pipeline name to its file path relative to the
 	// factory directory (such as "factory.yaml", "pipelines/default.yaml", or
 	// "presets/legacy.yaml").
@@ -392,19 +395,37 @@ const maxFactoryFiles = 4 << 20
 // Load reads and validates a factory directory.
 func Load(directory string) (*Factory, error) {
 	factory := &Factory{Presets: map[string]Preset{}, Agents: map[string]harness.Agent{}}
+	layout, _, err := detectPipelineLayout(directory)
+	if err != nil {
+		return nil, fmt.Errorf("pipeline: %w", err)
+	}
+	var parsedFactory *parsedFactoryFile
+	if layout == LayoutConsolidated {
+		body, err := readFile(filepath.Join(directory, FactoryFileName))
+		if err != nil {
+			return nil, fmt.Errorf("pipeline: %w", err)
+		}
+		parsedFactory, err = decodeFactoryFile(body)
+		if err != nil {
+			return nil, fmt.Errorf("pipeline: %w", err)
+		}
+		factory.Layout = LayoutConsolidated
+		factory.SchemaVersion = parsedFactory.meta.schemaVersion
+		factory.Name = parsedFactory.meta.name
+		factory.Description = parsedFactory.meta.description
+		factory.AgentDefaults = parsedFactory.meta.agentDefaults
+	}
+	rawAgents := map[string]string{}
 	if err := eachFile(filepath.Join(directory, "agents"), "*.md", func(name, body string) error {
-		agent, err := harness.ParseAgent(name, body)
+		agent, err := harness.ParseAgentWithDefaults(name, body, factory.AgentDefaults)
 		if err != nil {
 			return err
 		}
 		factory.Agents[name] = agent
+		rawAgents[name] = body
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("agent: %w", err)
-	}
-	layout, _, err := detectPipelineLayout(directory)
-	if err != nil {
-		return nil, fmt.Errorf("pipeline: %w", err)
 	}
 	var rawPresets map[string]rawPreset
 	pipelineSources := map[string]string{}
@@ -415,18 +436,10 @@ func Load(directory string) (*Factory, error) {
 			return nil, fmt.Errorf("scorer: %w", err)
 		}
 		factory.Scorers = scorers
-		body, err := readFile(filepath.Join(directory, FactoryFileName))
+		parsed, err := buildConsolidatedPresets(parsedFactory.decoded.Pipelines, factory.Agents, factory.Scorers)
 		if err != nil {
 			return nil, fmt.Errorf("pipeline: %w", err)
 		}
-		meta, parsed, err := parseFactoryFile(body, factory.Agents, factory.Scorers)
-		if err != nil {
-			return nil, fmt.Errorf("pipeline: %w", err)
-		}
-		factory.Layout = LayoutConsolidated
-		factory.SchemaVersion = meta.schemaVersion
-		factory.Name = meta.name
-		factory.Description = meta.description
 		rawPresets = parsed
 		for name := range parsed {
 			pipelineSources[name] = FactoryFileName
@@ -469,7 +482,7 @@ func Load(directory string) (*Factory, error) {
 		return nil, fmt.Errorf("pipeline: %w", err)
 	}
 	factory.Presets = presets
-	files, err := loadFiles(directory)
+	files, err := loadFiles(directory, factory.Agents, rawAgents)
 	if err != nil {
 		return nil, err
 	}
@@ -492,8 +505,11 @@ func Load(directory string) (*Factory, error) {
 	return factory, nil
 }
 
-// loadFiles reads the agents, prompts and scripts that steps use.
-func loadFiles(directory string) (map[string]string, error) {
+// loadFiles reads the agents, prompts and scripts that steps use. When
+// factory.yaml agent_defaults supplied or altered an agent's harness or model,
+// the shipped agents/<name>.md copy is materialized with those resolved values
+// so separate runners can parse it without factory.yaml.
+func loadFiles(directory string, agents map[string]harness.Agent, rawAgents map[string]string) (map[string]string, error) {
 	files := map[string]string{}
 	total := 0
 	for _, kind := range []struct{ directory, pattern string }{{"agents", "*.md"}, {"prompts", "*.md"}, {"scripts", "*"}} {
@@ -506,9 +522,35 @@ func loadFiles(directory string) (map[string]string, error) {
 			if !runner.FilePath.MatchString(relative) {
 				return nil, fmt.Errorf("%s: invalid file name", relative)
 			}
-			body, err := readFile(path)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", relative, err)
+			var body string
+			if kind.directory == "agents" {
+				name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+				raw, hasRaw := rawAgents[name]
+				if hasRaw {
+					body = raw
+				} else {
+					var err error
+					body, err = readFile(path)
+					if err != nil {
+						return nil, fmt.Errorf("%s: %w", relative, err)
+					}
+				}
+				if agent, ok := agents[name]; ok {
+					standalone, err := harness.ParseAgent(name, body)
+					if err != nil || standalone != agent {
+						rendered, err := agent.Render()
+						if err != nil {
+							return nil, fmt.Errorf("%s: %w", relative, err)
+						}
+						body = rendered
+					}
+				}
+			} else {
+				var err error
+				body, err = readFile(path)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", relative, err)
+				}
 			}
 			total += len(body)
 			if total > maxFactoryFiles {

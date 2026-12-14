@@ -293,6 +293,93 @@ pipelines:
 			wantValid: false,
 		},
 		{
+			name: "valid with agent_defaults harness and model",
+			yaml: `schema_version: "1"
+agent_defaults:
+  harness: codex
+  model: gpt-5-codex
+pipelines:
+  default:
+    description: Uses agent defaults.
+    steps:
+      - name: implement
+        agent: implement
+`,
+			wantValid: true,
+		},
+		{
+			name: "valid with null agent_defaults",
+			yaml: `schema_version: "1"
+agent_defaults:
+pipelines:
+  default:
+    description: Null agent defaults.
+    steps:
+      - name: implement
+        agent: implement
+`,
+			wantValid: true,
+		},
+		{
+			name: "valid with empty agent_defaults mapping",
+			yaml: `schema_version: "1"
+agent_defaults: {}
+pipelines:
+  default:
+    description: Empty agent defaults.
+    steps:
+      - name: implement
+        agent: implement
+`,
+			wantValid: true,
+		},
+		{
+			name: "invalid agent_defaults model without harness",
+			yaml: `schema_version: "1"
+agent_defaults:
+  model: gpt-5-codex
+pipelines:
+  default:
+    description: Model without harness.
+    steps:
+      - name: work
+        run: echo ok
+`,
+			wantValid: false,
+		},
+		{
+			name: "invalid agent_defaults unknown key",
+			yaml: `schema_version: "1"
+agent_defaults:
+  harness: codex
+  extra: true
+pipelines:
+  default:
+    description: Extra agent_defaults key.
+    steps:
+      - name: work
+        run: echo ok
+`,
+			wantValid: false,
+		},
+		{
+			name: "invalid agent_defaults multiline model",
+			yaml: `schema_version: "1"
+agent_defaults:
+  harness: codex
+  model: |
+    line1
+    line2
+pipelines:
+  default:
+    description: Multiline model.
+    steps:
+      - name: work
+        run: echo ok
+`,
+			wantValid: false,
+		},
+		{
 			name: "invalid unknown harness",
 			yaml: `schema_version: "1"
 pipelines:

@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/owainlewis/machinist/internal/harness"
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 func TestConsolidatedFactoryMatchesDirectoryFactory(t *testing.T) {
@@ -432,8 +435,72 @@ func TestConsolidatedFactoryValidationErrors(t *testing.T) {
 		},
 		{
 			name:  "unknown top-level key",
-			files: map[string]string{"factory.yaml": "schema_version: \"1\"\nagent_defaults:\n  harness: codex\npipelines:\n  default:\n" + validPipeline},
-			wants: []string{"factory.yaml", "unknown key agent_defaults on line 2", "schema_version, name, description, pipelines", "remove or rename"},
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\nscorers:\n  quality: true\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "unknown key scorers on line 2", "schema_version, name, description, agent_defaults, pipelines", "remove or rename"},
+		},
+		{
+			name:  "non-mapping agent_defaults",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\nagent_defaults: codex\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "line 2", "agent_defaults must be a mapping"},
+		},
+		{
+			name:  "unknown key inside agent_defaults (command is not allowed)",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\nagent_defaults:\n  harness: codex\n  command: /opt/codex\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "unknown key agent_defaults.command on line 4", "harness, model", "remove or rename"},
+		},
+		{
+			name:  "duplicate key inside agent_defaults",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\nagent_defaults:\n  harness: codex\n  harness: claude\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "line 4", `duplicate key "agent_defaults.harness"`, "line 3", "remove the duplicate key"},
+		},
+		{
+			name:  "invalid harness in agent_defaults",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\nagent_defaults:\n  harness: gemini\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "line 3", "agent_defaults.harness must be one of agy, claude, codex, pi", `not "gemini"`},
+		},
+		{
+			name:  "non-string harness in agent_defaults",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\nagent_defaults:\n  harness: 123\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "line 3", "agent_defaults.harness must be a string"},
+		},
+		{
+			name:  "non-string model in agent_defaults",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\nagent_defaults:\n  harness: codex\n  model: [a, b]\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "line 4", "agent_defaults.model must be a string"},
+		},
+		{
+			name:  "multiline model in agent_defaults",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\nagent_defaults:\n  harness: codex\n  model: |\n    line1\n    line2\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "line 4", "agent_defaults.model must be a single-line string"},
+		},
+		{
+			name:  "agent_defaults model without harness",
+			files: map[string]string{"factory.yaml": "schema_version: \"1\"\nagent_defaults:\n  model: gpt-5-codex\npipelines:\n  default:\n" + validPipeline},
+			wants: []string{"factory.yaml", "line 3", "agent_defaults.model requires agent_defaults.harness"},
+		},
+		{
+			name: "agent missing effective harness with omitted agent_defaults",
+			files: map[string]string{
+				"factory.yaml":        validYAML,
+				"agents/implement.md": "---\nmodel: sonnet\n---\nImplement.\n",
+			},
+			wants: []string{"agent:", "implement:", "harness must be one of agy, claude, codex, pi"},
+		},
+		{
+			name: "agent missing effective harness with empty agent_defaults",
+			files: map[string]string{
+				"factory.yaml":        "schema_version: \"1\"\nagent_defaults: {}\npipelines:\n  default:\n" + validPipeline,
+				"agents/implement.md": "---\n---\nImplement.\n",
+			},
+			wants: []string{"agent:", "implement:", "harness must be one of agy, claude, codex, pi"},
+		},
+		{
+			name: "agent without front matter rejected when agent_defaults is omitted",
+			files: map[string]string{
+				"factory.yaml":        validYAML,
+				"agents/implement.md": "Implement without front matter.\n",
+			},
+			wants: []string{"agent:", "implement:", "must start with ---"},
 		},
 		{
 			name:  "non-string name metadata",
@@ -1262,6 +1329,246 @@ func TestConsolidatedLayoutCheckUpgradeAndInitManifest(t *testing.T) {
 			t.Fatalf("StarterFilesAgainst(symlink manifest) = %v, want not a regular file", err)
 		}
 	})
+}
+
+func TestConsolidatedAgentDefaultsInheritanceOverridesAndMaterialization(t *testing.T) {
+	explicitClaudeBody := "---\nharness: claude\nmodel: opus\ncommand: /opt/claude\n---\nReview with Claude.\n"
+	explicitClaudeNoModelBody := "---\nharness: claude\n---\nReview with Claude default model.\n"
+	files := map[string]string{
+		"agents/implement.md":       "---\n---\nImplement the change.\n",
+		"agents/plain.md":           "Plain prompt without front matter.\n",
+		"agents/fast.md":            "---\nmodel: gpt-5-mini\n---\nFast Codex agent.\n",
+		"agents/same-harness.md":    "---\nharness: codex\n---\nCodex agent omitting model.\n",
+		"agents/custom-bin.md":      "---\ncommand: /opt/codex\n---\nCustom Codex binary.\n",
+		"agents/review.md":          explicitClaudeNoModelBody,
+		"agents/review-pinned.md":   explicitClaudeBody,
+		"scripts/multi.sh":          "#!/bin/sh\nmachinist agent implement\nmachinist agent review\n",
+		"scripts/custom-wrapper.sh": "#!/bin/sh\nmachinist agent custom-bin\n",
+		"factory.yaml": `schema_version: "1"
+name: defaults-demo
+agent_defaults:
+  harness: codex
+  model: gpt-5-codex
+
+pipelines:
+  default:
+    description: Uses factory agent_defaults and explicit agent overrides.
+    steps:
+      - name: implement
+        agent: implement
+      - name: plain
+        agent: plain
+      - name: fast
+        agent: fast
+      - name: same
+        agent: same-harness
+      - name: custom
+        run: custom-wrapper.sh
+      - name: multi
+        run: multi.sh
+      - name: review-pinned
+        agent: review-pinned
+  pipeline-model:
+    description: Pipeline model override only.
+    extends: default
+    model: gpt-5-turbo
+  pipeline-switch:
+    description: Pipeline harness switch clears incompatible model and command.
+    extends: default
+    harness: agy
+  step-overrides:
+    description: Step overrides beat pipeline overrides.
+    extends: pipeline-switch
+    steps:
+      - name: implement
+        harness: codex
+      - name: review-pinned
+        harness: claude
+      - name: multi
+        harness: pi
+        model: pi-fast
+`,
+	}
+
+	loaded, err := Load(writeFiles(t, files))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if loaded.AgentDefaults != (harness.AgentDefaults{Harness: "codex", Model: "gpt-5-codex"}) {
+		t.Fatalf("AgentDefaults = %+v", loaded.AgentDefaults)
+	}
+
+	// Verify resolved Factory.Agents for every inheritance pattern.
+	wantAgents := map[string]harness.Agent{
+		"implement":     {Name: "implement", Harness: "codex", Model: "gpt-5-codex", Prompt: "Implement the change."},
+		"plain":         {Name: "plain", Harness: "codex", Model: "gpt-5-codex", Prompt: "Plain prompt without front matter."},
+		"fast":          {Name: "fast", Harness: "codex", Model: "gpt-5-mini", Prompt: "Fast Codex agent."},
+		"same-harness":  {Name: "same-harness", Harness: "codex", Model: "gpt-5-codex", Prompt: "Codex agent omitting model."},
+		"custom-bin":    {Name: "custom-bin", Harness: "codex", Model: "gpt-5-codex", Program: "/opt/codex", Prompt: "Custom Codex binary."},
+		"review":        {Name: "review", Harness: "claude", Model: "", Prompt: "Review with Claude default model."},
+		"review-pinned": {Name: "review-pinned", Harness: "claude", Model: "opus", Program: "/opt/claude", Prompt: "Review with Claude."},
+	}
+	if !reflect.DeepEqual(loaded.Agents, wantAgents) {
+		t.Fatalf("Agents mismatch:\ngot  = %#v\nwant = %#v", loaded.Agents, wantAgents)
+	}
+
+	// Unchanged agents keep their exact raw bytes; inheriting agents are
+	// materialized so a separate runner can parse every file without factory.yaml.
+	if loaded.Files["agents/review.md"] != explicitClaudeNoModelBody {
+		t.Fatalf("explicit different-harness agent should keep raw bytes:\ngot:\n%s", loaded.Files["agents/review.md"])
+	}
+	if loaded.Files["agents/review-pinned.md"] != explicitClaudeBody {
+		t.Fatalf("explicit pinned agent should keep raw bytes:\ngot:\n%s", loaded.Files["agents/review-pinned.md"])
+	}
+	for name, want := range wantAgents {
+		body, ok := loaded.Files["agents/"+name+".md"]
+		if !ok {
+			t.Fatalf("missing Files[agents/%s.md]", name)
+		}
+		standalone, err := harness.ParseAgent(name, body)
+		if err != nil {
+			t.Fatalf("standalone ParseAgent(%s) failed: %v\nbody:\n%s", name, err, body)
+		}
+		if standalone != want {
+			t.Fatalf("standalone ParseAgent(%s) = %+v, want %+v", name, standalone, want)
+		}
+	}
+
+	// Verify routing (Needs) and effective displayed agents (StepAgents) across
+	// default, pipeline overrides, extends chains, step overrides, and job overrides.
+	def := loaded.Presets["default"]
+	// custom-bin and review-pinned declare custom command:, so they are excluded from Needs.
+	if got := loaded.Needs(def); !slices.Equal(got, []string{"claude", "codex"}) {
+		t.Fatalf("default Needs = %v, want [claude codex]", got)
+	}
+	if got := loaded.StepAgents(def.EffectiveStep(def.Steps[0])); !slices.Equal(got, []protocol.Agent{{Name: "implement", Harness: "codex", Model: "gpt-5-codex"}}) {
+		t.Fatalf("default implement StepAgents = %+v", got)
+	}
+	if got := loaded.StepAgents(def.EffectiveStep(def.Steps[4])); !slices.Equal(got, []protocol.Agent{{Name: "custom-bin", Harness: "codex", Model: "gpt-5-codex"}}) {
+		t.Fatalf("default custom StepAgents = %+v", got)
+	}
+	if got := loaded.StepAgents(def.EffectiveStep(def.Steps[5])); !slices.Equal(got, []protocol.Agent{
+		{Name: "implement", Harness: "codex", Model: "gpt-5-codex"},
+		{Name: "review", Harness: "claude", Model: ""},
+	}) {
+		t.Fatalf("default multi StepAgents = %+v", got)
+	}
+
+	// Pipeline model-only override keeps each agent's effective harness and replaces model.
+	pipeModel := loaded.Presets["pipeline-model"]
+	if got := loaded.StepAgents(pipeModel.EffectiveStep(pipeModel.Steps[0])); !slices.Equal(got, []protocol.Agent{{Name: "implement", Harness: "codex", Model: "gpt-5-turbo"}}) {
+		t.Fatalf("pipeline-model implement = %+v", got)
+	}
+	if got := loaded.StepAgents(pipeModel.EffectiveStep(pipeModel.Steps[5])); !slices.Equal(got, []protocol.Agent{
+		{Name: "implement", Harness: "codex", Model: "gpt-5-turbo"},
+		{Name: "review", Harness: "claude", Model: "gpt-5-turbo"},
+	}) {
+		t.Fatalf("pipeline-model multi = %+v", got)
+	}
+
+	// Pipeline harness switch clears incompatible model AND custom command (so custom-bin and review-pinned now require agy!).
+	pipeSwitch := loaded.Presets["pipeline-switch"]
+	if got := loaded.Needs(pipeSwitch); !slices.Equal(got, []string{"agy"}) {
+		t.Fatalf("pipeline-switch Needs = %v, want [agy]", got)
+	}
+	for _, idx := range []int{0, 2, 4, 6} {
+		step := pipeSwitch.EffectiveStep(pipeSwitch.Steps[idx])
+		agents := loaded.StepAgents(step)
+		if len(agents) != 1 || agents[0].Harness != "agy" || agents[0].Model != "" {
+			t.Fatalf("pipeline-switch step %s = %+v, want agy with cleared model", step.Name, agents)
+		}
+		// Verify runner-side ParseAgent + Override clears Program too.
+		standalone, err := harness.ParseAgent(agents[0].Name, loaded.Files["agents/"+agents[0].Name+".md"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		overridden, err := standalone.Override(step.Harness, step.Model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if overridden.Harness != "agy" || overridden.Model != "" || overridden.Program != "" {
+			t.Fatalf("runner override for %s = %+v, want agy with cleared model and program", step.Name, overridden)
+		}
+	}
+
+	// Step overrides beat pipeline overrides: switching back to codex/claude preserves
+	// that harness's effective agent model (from agent_defaults or agent front matter).
+	stepOver := loaded.Presets["step-overrides"]
+	if got := loaded.StepAgents(stepOver.EffectiveStep(stepOver.Steps[0])); !slices.Equal(got, []protocol.Agent{{Name: "implement", Harness: "codex", Model: "gpt-5-codex"}}) {
+		t.Fatalf("step-overrides implement = %+v, want codex/gpt-5-codex", got)
+	}
+	if got := loaded.StepAgents(stepOver.EffectiveStep(stepOver.Steps[6])); !slices.Equal(got, []protocol.Agent{{Name: "review-pinned", Harness: "claude", Model: "opus"}}) {
+		t.Fatalf("step-overrides review-pinned = %+v, want claude/opus", got)
+	}
+	if got := loaded.StepAgents(stepOver.EffectiveStep(stepOver.Steps[5])); !slices.Equal(got, []protocol.Agent{
+		{Name: "implement", Harness: "pi", Model: "pi-fast"},
+		{Name: "review", Harness: "pi", Model: "pi-fast"},
+	}) {
+		t.Fatalf("step-overrides multi = %+v, want pi/pi-fast", got)
+	}
+
+	// Job override beats step > pipeline > agent > agent_defaults.
+	jobOver := stepOver.WithOverride("claude", "")
+	if got := loaded.Needs(jobOver); !slices.Equal(got, []string{"claude"}) {
+		t.Fatalf("jobOver Needs = %v, want [claude]", got)
+	}
+	// implement (resolved codex/gpt-5-codex) switched to claude -> model cleared.
+	if got := loaded.StepAgents(jobOver.EffectiveStep(jobOver.Steps[0])); !slices.Equal(got, []protocol.Agent{{Name: "implement", Harness: "claude", Model: ""}}) {
+		t.Fatalf("jobOver implement = %+v, want claude with cleared model", got)
+	}
+	// review-pinned (resolved claude/opus) with job harness=claude -> keeps opus & /opt/claude.
+	if got := loaded.StepAgents(jobOver.EffectiveStep(jobOver.Steps[6])); !slices.Equal(got, []protocol.Agent{{Name: "review-pinned", Harness: "claude", Model: "opus"}}) {
+		t.Fatalf("jobOver review-pinned = %+v, want claude/opus", got)
+	}
+	// multi (step override pi/pi-fast) switched by job to claude -> model cleared!
+	if got := loaded.StepAgents(jobOver.EffectiveStep(jobOver.Steps[5])); !slices.Equal(got, []protocol.Agent{
+		{Name: "implement", Harness: "claude", Model: ""},
+		{Name: "review", Harness: "claude", Model: ""},
+	}) {
+		t.Fatalf("jobOver multi = %+v, want claude with cleared model", got)
+	}
+}
+
+func TestConsolidatedOmittedOrEmptyAgentDefaultsLeavesExistingBehaviorUnchanged(t *testing.T) {
+	shared := map[string]string{
+		"agents/implement.md": "---\nharness: claude\nmodel: sonnet\n---\nImplement.\n",
+		"agents/review.md":    "---\nharness: codex\n---\nReview.\n",
+		"scripts/review.sh":   "#!/bin/sh\nmachinist agent review\n",
+	}
+	dirFiles := maps.Clone(shared)
+	dirFiles["pipelines/default.yaml"] = "description: Default.\nsteps:\n  - name: implement\n    agent: implement\n  - name: review\n    run: review.sh\n"
+
+	dirLoaded, err := Load(writeFiles(t, dirFiles))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, defaultsYAML := range map[string]string{
+		"omitted": "",
+		"null":    "agent_defaults:\n",
+		"empty":   "agent_defaults: {}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			consFiles := maps.Clone(shared)
+			consFiles["factory.yaml"] = "schema_version: \"1\"\n" + defaultsYAML + "pipelines:\n  default:\n    description: Default.\n    steps:\n      - name: implement\n        agent: implement\n      - name: review\n        run: review.sh\n"
+			consLoaded, err := Load(writeFiles(t, consFiles))
+			if err != nil {
+				t.Fatalf("Load(%s) error = %v", name, err)
+			}
+			if consLoaded.AgentDefaults != (harness.AgentDefaults{}) {
+				t.Fatalf("AgentDefaults = %+v, want zero", consLoaded.AgentDefaults)
+			}
+			if !reflect.DeepEqual(consLoaded.Agents, dirLoaded.Agents) {
+				t.Fatalf("Agents mismatch:\ngot  = %#v\nwant = %#v", consLoaded.Agents, dirLoaded.Agents)
+			}
+			if !reflect.DeepEqual(consLoaded.Files, dirLoaded.Files) {
+				t.Fatalf("Files mismatch:\ngot  = %#v\nwant = %#v", consLoaded.Files, dirLoaded.Files)
+			}
+			if !slices.Equal(consLoaded.Needs(consLoaded.Presets["default"]), dirLoaded.Needs(dirLoaded.Presets["default"])) {
+				t.Fatalf("Needs mismatch")
+			}
+		})
+	}
 }
 
 func TestLoadRecordsLayoutAndPipelineSources(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/owainlewis/machinist/internal/harness"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -736,7 +737,11 @@ func verifyConsolidatedEquivalence(directory string, original *Factory, proposed
 	if err != nil {
 		return nil, fmt.Errorf("verify generated %s: scorer: %w", FactoryFileName, err)
 	}
-	meta, rawPresets, err := parseFactoryFile(string(proposedYAML), original.Agents, scorers)
+	parsed, err := decodeFactoryFile(string(proposedYAML))
+	if err != nil {
+		return nil, fmt.Errorf("verify generated %s: %w", FactoryFileName, err)
+	}
+	rawPresets, err := buildConsolidatedPresets(parsed.decoded.Pipelines, original.Agents, scorers)
 	if err != nil {
 		return nil, fmt.Errorf("verify generated %s: %w", FactoryFileName, err)
 	}
@@ -750,9 +755,10 @@ func verifyConsolidatedEquivalence(directory string, original *Factory, proposed
 	}
 	migrated := &Factory{
 		Layout:          LayoutConsolidated,
-		SchemaVersion:   meta.schemaVersion,
-		Name:            meta.name,
-		Description:     meta.description,
+		SchemaVersion:   parsed.meta.schemaVersion,
+		Name:            parsed.meta.name,
+		Description:     parsed.meta.description,
+		AgentDefaults:   parsed.meta.agentDefaults,
 		PipelineSources: sources,
 		Presets:         presets,
 		Automations:     original.Automations,
@@ -806,6 +812,9 @@ func compareFactoriesEquivalent(original, migrated *Factory) error {
 				return fmt.Errorf("equivalence check failed: pipeline %q runtime override (%s/%s) changed after migration", name, ov.harness, ov.model)
 			}
 		}
+	}
+	if original.AgentDefaults != migrated.AgentDefaults {
+		return fmt.Errorf("equivalence check failed: agent_defaults changed from %+v to %+v after migration", original.AgentDefaults, migrated.AgentDefaults)
 	}
 	if !reflect.DeepEqual(original.Agents, migrated.Agents) {
 		return errors.New("equivalence check failed: agents changed after migration")
@@ -935,14 +944,20 @@ func shippedFactoryHasOnlyDefault(body []byte) bool {
 	if root.Kind != yaml.MappingNode {
 		return false
 	}
+	onlyDefault := false
 	for i := 0; i < len(root.Content); i += 2 {
-		if root.Content[i].Value != "pipelines" {
-			continue
+		switch root.Content[i].Value {
+		case "agent_defaults":
+			defaults, err := parseAgentDefaults(resolveYAMLNode(root.Content[i+1]))
+			if err != nil || defaults != (harness.AgentDefaults{}) {
+				return false
+			}
+		case "pipelines":
+			pipelines := resolveYAMLNode(root.Content[i+1])
+			onlyDefault = pipelines.Kind == yaml.MappingNode && len(pipelines.Content) == 2 && pipelines.Content[0].Value == "default"
 		}
-		pipelines := resolveYAMLNode(root.Content[i+1])
-		return pipelines.Kind == yaml.MappingNode && len(pipelines.Content) == 2 && pipelines.Content[0].Value == "default"
 	}
-	return false
+	return onlyDefault
 }
 
 func writeMigrationBackup(
