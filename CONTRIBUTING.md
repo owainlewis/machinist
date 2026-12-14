@@ -52,8 +52,9 @@ npm run build
 ### Optional Go quality scan
 
 With [uv](https://docs.astral.sh/uv/) installed, run `just semgrep` to review
-discarded JSON encoding, decoding and file write errors in non-test Go files
-under `cmd` and `internal`. The first run downloads the pinned Semgrep CLI.
+explicit discards such as `_ = json.Unmarshal(...)`, `body, _ := json.Marshal(...)`
+and `_ = os.WriteFile(...)` in non-test Go files under `cmd` and `internal`.
+Bare calls are outside these rules. The first run downloads the pinned Semgrep CLI.
 The rules are local. Use `just semgrep --json` for machine-readable findings.
 
 Review each match in context. For example, a best-effort write of usage
