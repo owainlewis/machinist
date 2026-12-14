@@ -338,6 +338,112 @@ func TestInitAndUpgradePreserveDirectoryLayouts(t *testing.T) {
 				t.Fatalf("edited %s overwritten without --force: %q", relPath, got)
 			}
 		})
+
+		t.Run(dirName+"/re-init restores missing sole manifest-tracked default without creating factory.yaml", func(t *testing.T) {
+			for _, emptyDirPresent := range []bool{false, true} {
+				caseName := "without-subdir"
+				if emptyDirPresent {
+					caseName = "with-empty-subdir"
+				}
+				t.Run(caseName, func(t *testing.T) {
+					directory := inTempDirectory(t)
+					if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, "test"); exitCode != 0 {
+						t.Fatalf("init exit code = %d", exitCode)
+					}
+
+					// Compute the exact starter default content produced by factory.Upgrade for comparison.
+					upgradeRefDir := t.TempDir()
+					if err := os.MkdirAll(filepath.Join(upgradeRefDir, dirName), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := factory.WriteManifest(upgradeRefDir, factory.Manifest{Files: map[string]string{
+						relPath: factory.HashBytes([]byte("old default\n")),
+					}}); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := factory.Upgrade(upgradeRefDir, false); err != nil {
+						t.Fatalf("reference Upgrade failed: %v", err)
+					}
+					wantDefault, err := os.ReadFile(filepath.Join(upgradeRefDir, filepath.FromSlash(relPath)))
+					if err != nil {
+						t.Fatalf("read reference %s: %v", relPath, err)
+					}
+
+					// Convert to a directory-layout factory whose sole manifest-tracked default pipeline is missing.
+					factoryDir := filepath.Join(directory, "factory")
+					if err := os.Remove(filepath.Join(factoryDir, factory.FactoryFileName)); err != nil {
+						t.Fatal(err)
+					}
+					if emptyDirPresent {
+						if err := os.MkdirAll(filepath.Join(factoryDir, dirName), 0o700); err != nil {
+							t.Fatal(err)
+						}
+					}
+					manifest, _, err := factory.LoadManifest(factoryDir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					delete(manifest.Files, factory.FactoryFileName)
+					manifest.Files[relPath] = factory.HashBytes([]byte("description: Older shipped default.\nsteps:\n  - name: work\n    run: echo old\n"))
+					if err := factory.WriteManifest(factoryDir, manifest); err != nil {
+						t.Fatal(err)
+					}
+
+					var stdout, stderr bytes.Buffer
+					if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 0 {
+						t.Fatalf("re-init exit = %d, stderr = %q", exitCode, stderr.String())
+					}
+					out := stdout.String()
+					if !strings.Contains(out, "created factory/"+relPath) {
+						t.Fatalf("re-init stdout missing created factory/%s:\n%s", relPath, out)
+					}
+					if strings.Contains(out, "created factory/"+factory.FactoryFileName) {
+						t.Fatalf("re-init unexpectedly created factory/factory.yaml:\n%s", out)
+					}
+					if strings.Contains(out, "created factory/"+factory.ManifestName) {
+						t.Fatalf("re-init unexpectedly rewrote factory/manifest.yaml:\n%s", out)
+					}
+					if _, err := os.Stat(filepath.Join(factoryDir, factory.FactoryFileName)); err == nil {
+						t.Fatal("re-init created competing factory/factory.yaml")
+					}
+					if _, err := os.Stat(filepath.Join(factoryDir, otherDir)); err == nil {
+						t.Fatalf("re-init created competing factory/%s directory", otherDir)
+					}
+					gotDefault, err := os.ReadFile(filepath.Join(factoryDir, filepath.FromSlash(relPath)))
+					if err != nil {
+						t.Fatalf("restored factory/%s missing: %v", relPath, err)
+					}
+					if !bytes.Equal(gotDefault, wantDefault) {
+						t.Fatalf("restored factory/%s = %q, want %q", relPath, gotDefault, wantDefault)
+					}
+					updatedManifest, exists, err := factory.LoadManifest(factoryDir)
+					if err != nil || !exists {
+						t.Fatalf("LoadManifest after re-init: exists=%v err=%v", exists, err)
+					}
+					if _, hasFactory := updatedManifest.Files[factory.FactoryFileName]; hasFactory {
+						t.Fatalf("manifest unexpectedly gained %s entry: %+v", factory.FactoryFileName, updatedManifest.Files)
+					}
+					if _, hasOther := updatedManifest.Files[otherDir+"/default.yaml"]; hasOther {
+						t.Fatalf("manifest unexpectedly gained %s/default.yaml entry: %+v", otherDir, updatedManifest.Files)
+					}
+					if updatedManifest.Files[relPath] == "" {
+						t.Fatalf("manifest missing %s entry: %+v", relPath, updatedManifest.Files)
+					}
+					loaded, err := factory.Load(factoryDir)
+					if err != nil {
+						t.Fatalf("factory.Load after re-init failed: %v", err)
+					}
+					def, ok := loaded.Pipeline("default")
+					if !ok || len(def.Steps) != 5 || def.Steps[4].Run != "machinist merge --without-review --require-gate" {
+						t.Fatalf("restored %s default pipeline = %+v, ok=%v", relPath, def, ok)
+					}
+					updates, err := factory.Check(factoryDir)
+					if err != nil || len(updates) != 0 {
+						t.Fatalf("factory.Check after re-init = %+v, err = %v", updates, err)
+					}
+				})
+			}
+		})
 	}
 
 	t.Run("custom-only directory layout re-init creates neither factory.yaml nor default.yaml", func(t *testing.T) {
@@ -371,28 +477,91 @@ func TestInitAndUpgradePreserveDirectoryLayouts(t *testing.T) {
 	})
 
 	t.Run("non-regular directory default.yaml fails closed on re-init", func(t *testing.T) {
-		directory := inTempDirectory(t)
-		if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, "test"); exitCode != 0 {
-			t.Fatalf("init exit code = %d", exitCode)
+		for _, dirName := range []string{"pipelines", "presets"} {
+			t.Run(dirName, func(t *testing.T) {
+				directory := inTempDirectory(t)
+				if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, "test"); exitCode != 0 {
+					t.Fatalf("init exit code = %d", exitCode)
+				}
+				factoryDir := filepath.Join(directory, "factory")
+				if err := os.Remove(filepath.Join(factoryDir, factory.FactoryFileName)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(factoryDir, dirName), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				target := filepath.Join(t.TempDir(), "other.yaml")
+				if err := os.WriteFile(target, []byte("description: External.\nsteps:\n  - name: work\n    run: true\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, filepath.Join(factoryDir, dirName, "default.yaml")); err != nil {
+					t.Fatal(err)
+				}
+				var stdout, stderr bytes.Buffer
+				if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 2 || !strings.Contains(stderr.String(), "not a regular file") {
+					t.Fatalf("re-init symlink exit=%d stderr=%q", exitCode, stderr.String())
+				}
+			})
 		}
-		factoryDir := filepath.Join(directory, "factory")
-		if err := os.Remove(filepath.Join(factoryDir, factory.FactoryFileName)); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(factoryDir, "pipelines"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		target := filepath.Join(t.TempDir(), "other.yaml")
-		if err := os.WriteFile(target, []byte("description: External.\nsteps:\n  - name: work\n    run: true\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(target, filepath.Join(factoryDir, "pipelines", "default.yaml")); err != nil {
-			t.Fatal(err)
-		}
-		var stdout, stderr bytes.Buffer
-		if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 2 || !strings.Contains(stderr.String(), "not a regular file") {
-			t.Fatalf("re-init symlink exit=%d stderr=%q", exitCode, stderr.String())
-		}
+	})
+
+	t.Run("mixed layout and non-regular manifest or factory.yaml fail closed on re-init", func(t *testing.T) {
+		t.Run("mixed layout", func(t *testing.T) {
+			directory := inTempDirectory(t)
+			if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, "test"); exitCode != 0 {
+				t.Fatalf("init exit code = %d", exitCode)
+			}
+			factoryDir := filepath.Join(directory, "factory")
+			writeConfigFile(t, factoryDir, "pipelines/default.yaml", "description: Extra.\nsteps:\n  - name: work\n    run: true\n")
+			var stdout, stderr bytes.Buffer
+			if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 2 || !strings.Contains(stderr.String(), "cannot mix factory.yaml") {
+				t.Fatalf("re-init mixed exit=%d stderr=%q", exitCode, stderr.String())
+			}
+		})
+
+		t.Run("non-regular manifest.yaml", func(t *testing.T) {
+			directory := inTempDirectory(t)
+			if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, "test"); exitCode != 0 {
+				t.Fatalf("init exit code = %d", exitCode)
+			}
+			factoryDir := filepath.Join(directory, "factory")
+			if err := os.Remove(filepath.Join(factoryDir, factory.ManifestName)); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(t.TempDir(), "manifest.yaml")
+			if err := os.WriteFile(target, []byte("files: {}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(factoryDir, factory.ManifestName)); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 2 || !strings.Contains(stderr.String(), "not a regular file") {
+				t.Fatalf("re-init symlink manifest exit=%d stderr=%q", exitCode, stderr.String())
+			}
+		})
+
+		t.Run("non-regular factory.yaml", func(t *testing.T) {
+			directory := inTempDirectory(t)
+			if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, "test"); exitCode != 0 {
+				t.Fatalf("init exit code = %d", exitCode)
+			}
+			factoryDir := filepath.Join(directory, "factory")
+			if err := os.Remove(filepath.Join(factoryDir, factory.FactoryFileName)); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(t.TempDir(), "factory.yaml")
+			if err := os.WriteFile(target, []byte("schema_version: \"1\"\npipelines:\n  default:\n    steps:\n      - name: work\n        run: true\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(factoryDir, factory.FactoryFileName)); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			if exitCode := Execute(t.Context(), []string{"init"}, strings.NewReader(""), &stdout, &stderr, "test"); exitCode != 2 || !strings.Contains(stderr.String(), "not a regular file") {
+				t.Fatalf("re-init symlink factory.yaml exit=%d stderr=%q", exitCode, stderr.String())
+			}
+		})
 	})
 }
 

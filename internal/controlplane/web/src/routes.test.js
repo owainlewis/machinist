@@ -7,17 +7,20 @@ test("the dashboard, jobs, automations, the new job form and runners are address
 });
 
 test("each Settings page has its own route", () => {
-  for (const page of ["overview", "projects", "github", "linear", "tokens", "pipelines"]) {
+  for (const page of ["overview", "projects", "github", "linear", "tokens", "factory", "account"]) {
     assert.deepEqual(routeFromHash(settingsHref(page)), { view: "settings", jobID: "", page });
     assert.equal(redirectFor(settingsHref(page)), "");
   }
 });
 
-test("#/settings/presets redirects cleanly to #/settings/pipelines", () => {
-  for (const role of ["admin", "operator", "viewer"]) {
-    assert.deepEqual(routeFromHash("#/settings/presets", role), { view: "settings", jobID: "", page: "pipelines" });
-    assert.equal(redirectFor("#/settings/presets", role), "#/settings/pipelines");
-    assert.equal(redirectFor("#settings/presets", role), "#/settings/pipelines");
+test("#/settings/presets and #/settings/pipelines redirect cleanly to #/settings/factory", () => {
+  for (const role of ["admin", "member", "viewer"]) {
+    for (const legacy of ["#/settings/presets", "#/settings/pipelines"]) {
+      assert.deepEqual(routeFromHash(legacy, role), { view: "settings", jobID: "", page: "factory" });
+      assert.equal(redirectFor(legacy, role), "#/settings/factory");
+    }
+    assert.deepEqual(routeFromHash("#/settings/factory", role), { view: "settings", jobID: "", page: "factory" });
+    assert.equal(redirectFor("#/settings/factory", role), "");
   }
 });
 

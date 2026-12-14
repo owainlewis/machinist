@@ -641,6 +641,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/setup", s.requireToken(s.getSetup))
 	mux.HandleFunc("POST /api/v1/projects", s.requireToken(s.addProject))
 	mux.HandleFunc("DELETE /api/v1/projects/{owner}/{name}", s.requireToken(s.removeProject))
+	mux.HandleFunc("GET /api/v1/factory", s.requireScope(tickets.ScopeRead, s.getFactory))
 	mux.HandleFunc("GET /api/v1/pipelines", s.requireScope(tickets.ScopeRead, s.listPresets))
 	mux.HandleFunc("GET /api/v1/presets", s.requireScope(tickets.ScopeRead, s.listPresets))
 	mux.HandleFunc("GET /api/v1/agents", s.requireScope(tickets.ScopeRead, s.listAgents))

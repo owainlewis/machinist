@@ -1174,6 +1174,17 @@ func TestReloadConsolidatedFactoryAndInvalidReloadPreservesActiveWork(t *testing
 	runnerToken := rf.newToken(t, "runner-1", tickets.RoleRunner)
 
 	// Switch from directory layout to consolidated factory.yaml.
+	respBefore, bodyBefore := rf.call(t, http.MethodGet, "/api/v1/factory", rf.token, nil)
+	if respBefore.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/factory before reload = %d %s", respBefore.StatusCode, bodyBefore)
+	}
+	var viewBefore FactoryView
+	if err := json.Unmarshal(bodyBefore, &viewBefore); err != nil {
+		t.Fatal(err)
+	}
+	if viewBefore.Layout != "directory" || viewBefore.EditLocations.Pipelines != "factory/presets/" {
+		t.Fatalf("factory before reload = %+v", viewBefore)
+	}
 	if err := os.Remove(filepath.Join(rf.factoryDir, "presets", "default.yaml")); err != nil {
 		t.Fatal(err)
 	}
@@ -1197,10 +1208,24 @@ pipelines:
 	if status != http.StatusOK {
 		t.Fatalf("switch to consolidated reload failed: %d %q", status, errMsg)
 	}
-	for _, want := range []string{"factory name updated", "factory description updated", "pipeline updated: default", "pipeline removed: legacy"} {
+	for _, want := range []string{"factory layout: directory -> consolidated", "factory name updated", "factory description updated", "pipeline updated: default", "pipeline removed: legacy"} {
 		if !slices.Contains(res.Changed, want) {
 			t.Fatalf("changed = %q, missing %q", res.Changed, want)
 		}
+	}
+	respCons, bodyCons := rf.call(t, http.MethodGet, "/api/v1/factory", rf.token, nil)
+	if respCons.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/factory after switch = %d %s", respCons.StatusCode, bodyCons)
+	}
+	var viewCons FactoryView
+	if err := json.Unmarshal(bodyCons, &viewCons); err != nil {
+		t.Fatal(err)
+	}
+	if viewCons.Layout != "consolidated" || viewCons.SchemaVersion != "1" || viewCons.Name != "acme" || viewCons.Description != "Initial consolidated factory." || viewCons.EditLocations.Pipelines != "factory/factory.yaml" {
+		t.Fatalf("factory after switch = %+v", viewCons)
+	}
+	if len(viewCons.Pipelines) != 1 || viewCons.Pipelines[0].Source != "factory/factory.yaml" {
+		t.Fatalf("factory pipelines after switch = %+v", viewCons.Pipelines)
 	}
 
 	// Start an active running job and a queued job on the consolidated factory.
@@ -1268,6 +1293,10 @@ pipelines:
 			if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "echo consolidated-v1") {
 				t.Fatalf("presets mutated after failed reload: %d %s", resp.StatusCode, body)
 			}
+			fResp, fBody := rf.call(t, http.MethodGet, "/api/v1/factory", rf.token, nil)
+			if fResp.StatusCode != http.StatusOK || !strings.Contains(string(fBody), `"name":"acme"`) || !strings.Contains(string(fBody), "echo consolidated-v1") {
+				t.Fatalf("factory mutated after failed reload: %d %s", fResp.StatusCode, fBody)
+			}
 		})
 	}
 
@@ -1313,6 +1342,10 @@ pipelines:
 	resp, body = rf.call(t, http.MethodGet, "/api/v1/presets", rf.token, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"name":"quick-fix"`) || !strings.Contains(string(body), "echo consolidated-v2") {
 		t.Fatalf("presets after valid reload = %d %s", resp.StatusCode, body)
+	}
+	resp, body = rf.call(t, http.MethodGet, "/api/v1/factory", rf.token, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"name":"acme-v2"`) || !strings.Contains(string(body), `"name":"quick-fix"`) {
+		t.Fatalf("factory after valid reload = %d %s", resp.StatusCode, body)
 	}
 }
 
@@ -1408,6 +1441,38 @@ pipelines:
 		{Name: "implement", Harness: "codex", Model: "gpt-5-codex"},
 	}) {
 		t.Fatalf("pipeline check step agents = %+v", got)
+	}
+
+	// Verify /api/v1/factory agrees with /api/v1/agents and /api/v1/pipelines.
+	resp, body = rf.call(t, http.MethodGet, "/api/v1/factory", rf.token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/factory = %d %s", resp.StatusCode, body)
+	}
+	var factoryViewV1 FactoryView
+	if err := json.Unmarshal(body, &factoryViewV1); err != nil {
+		t.Fatal(err)
+	}
+	factoryAgentsV1 := map[string]AgentView{}
+	for _, a := range factoryViewV1.Agents {
+		factoryAgentsV1[a.Name] = a
+	}
+	if impl := factoryAgentsV1["implement"]; impl.Harness != "codex" || impl.Model != "gpt-5-codex" {
+		t.Fatalf("factory.agents[implement] = %+v, want codex/gpt-5-codex", impl)
+	}
+	if rev := factoryAgentsV1["review"]; rev.Harness != "claude" || rev.Model != "" {
+		t.Fatalf("factory.agents[review] = %+v, want claude with cleared model", rev)
+	}
+	if len(factoryViewV1.Pipelines) != 1 || len(factoryViewV1.Pipelines[0].Steps) != 2 {
+		t.Fatalf("factory.pipelines = %+v", factoryViewV1.Pipelines)
+	}
+	if got := factoryViewV1.Pipelines[0].Steps[0].Agents; !slices.Equal(got, []protocol.Agent{{Name: "implement", Harness: "codex", Model: "gpt-5-codex"}}) {
+		t.Fatalf("factory pipeline implement step agents = %+v", got)
+	}
+	if got := factoryViewV1.Pipelines[0].Steps[1].Agents; !slices.Equal(got, []protocol.Agent{
+		{Name: "review", Harness: "claude", Model: ""},
+		{Name: "implement", Harness: "codex", Model: "gpt-5-codex"},
+	}) {
+		t.Fatalf("factory pipeline check step agents = %+v", got)
 	}
 
 	// Queue a job on v1; verify ticket display and routing require BOTH claude and codex.
@@ -1542,5 +1607,25 @@ pipelines:
 	}
 	if parsed, err := harness.ParseAgent("implement", reqV2.Files["agents/implement.md"]); err != nil || parsed.Harness != "agy" || parsed.Model != "gemini-4-neon-high" {
 		t.Fatalf("v2 implement = %+v, err=%v", parsed, err)
+	}
+
+	// Verify /api/v1/factory reflects the reloaded agent_defaults.
+	resp, body = rf.call(t, http.MethodGet, "/api/v1/factory", rf.token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/factory after v2 reload = %d %s", resp.StatusCode, body)
+	}
+	var factoryViewV2 FactoryView
+	if err := json.Unmarshal(body, &factoryViewV2); err != nil {
+		t.Fatal(err)
+	}
+	factoryAgentsV2 := map[string]AgentView{}
+	for _, a := range factoryViewV2.Agents {
+		factoryAgentsV2[a.Name] = a
+	}
+	if impl := factoryAgentsV2["implement"]; impl.Harness != "agy" || impl.Model != "gemini-4-neon-high" {
+		t.Fatalf("v2 factory.agents[implement] = %+v, want agy/gemini-4-neon-high", impl)
+	}
+	if rev := factoryAgentsV2["review"]; rev.Harness != "claude" || rev.Model != "" {
+		t.Fatalf("v2 factory.agents[review] = %+v, want claude with cleared model", rev)
 	}
 }

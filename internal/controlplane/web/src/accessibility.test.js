@@ -194,13 +194,17 @@ test("TokensPage wires #token-name validation aria attributes and StepInspector 
     url: "http://localhost/#/settings/tokens",
     fetchImpl: async url => {
       if (url === "/api/v1/tokens") return reply(200, { tokens: [] });
-      if (url === "/api/v1/pipelines") {
+      if (url === "/api/v1/factory") {
         return reply(200, {
-          default: "ship",
-          pipelines: [{ name: "ship", description: "Ship pipeline", steps: [{ name: "code", run: "echo hi", scripts: [{ path: "scripts/code.sh", content: "echo hi\n" }], agents: [] }] }],
+          layout: "consolidated",
+          schema_version: "1",
+          default_pipeline: "ship",
+          edit_locations: { pipelines: "factory/factory.yaml", agents: "factory/agents/", scripts: "factory/scripts/", automations: "factory/automations/", default_pipeline: "config.yaml" },
+          pipelines: [{ name: "ship", description: "Ship pipeline", source: "factory/factory.yaml", steps: [{ name: "code", run: "echo hi", scripts: [{ path: "scripts/code.sh", content: "echo hi\n" }], agents: [] }] }],
+          agents: [],
+          automations: [],
         });
       }
-      if (url === "/api/v1/agents") return reply(200, { agents: [] });
       throw new Error(`unexpected ${url}`);
     },
   });

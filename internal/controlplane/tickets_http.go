@@ -1191,10 +1191,12 @@ type triggerView struct {
 }
 
 // presetView is what the New job form and Settings show of a pipeline: its name,
-// what it does, any inheritance or model overrides, and its steps in order.
+// what it does, any inheritance or model overrides, where it is defined, and
+// its steps in order.
 type presetView struct {
 	Name          string                   `json:"name"`
 	Description   string                   `json:"description"`
+	Source        string                   `json:"source,omitempty"`
 	Extends       string                   `json:"extends,omitempty"`
 	Harness       string                   `json:"harness,omitempty"`
 	Model         string                   `json:"model,omitempty"`
@@ -1284,9 +1286,14 @@ func presetViews(loaded *factory.Factory) []presetView {
 				onMerge[i] = copied
 			}
 		}
+		var source string
+		if rel := loaded.PipelineSource(name); rel != "" {
+			source = "factory/" + rel
+		}
 		views = append(views, presetView{
 			Name:          name,
 			Description:   preset.Description,
+			Source:        source,
 			Extends:       preset.Extends,
 			Harness:       preset.Harness,
 			Model:         preset.Model,
