@@ -130,7 +130,7 @@ type factoryYAML struct {
 	Pipelines     map[string]presetYAML `yaml:"pipelines"`
 }
 
-func parseFactoryFile(body string, agents map[string]harness.Agent, scorers map[string]Scorer, allowScorers bool) (factoryMetadata, map[string]rawPreset, error) {
+func parseFactoryFile(body string, agents map[string]harness.Agent, scorers map[string]Scorer) (factoryMetadata, map[string]rawPreset, error) {
 	var doc yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader([]byte(body)))
 	if err := decoder.Decode(&doc); err != nil {
@@ -239,7 +239,7 @@ func parseFactoryFile(body string, agents map[string]harness.Agent, scorers map[
 
 	rawPresets := make(map[string]rawPreset, len(decoded.Pipelines))
 	for _, name := range slices.Sorted(maps.Keys(decoded.Pipelines)) {
-		preset, err := buildRawPreset(name, decoded.Pipelines[name], agents, scorers, allowScorers, true)
+		preset, err := buildRawPreset(name, decoded.Pipelines[name], agents, scorers, true)
 		if err != nil {
 			return factoryMetadata{}, nil, fmt.Errorf("%s: pipelines.%s: %w", FactoryFileName, name, err)
 		}
