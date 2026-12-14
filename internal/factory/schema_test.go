@@ -114,8 +114,6 @@ pipelines:
   default:
     description: Build and trigger deploy.
     runs_on: [macos.arm64]
-    inputs:
-      env:
     steps:
       - name: implement
         agent: implement
