@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -311,7 +312,7 @@ func (s Scorer) AgentMarkdown() string {
 	b.WriteString("---\n")
 	b.WriteString("harness: " + s.Harness + "\n")
 	if s.Model != "" {
-		b.WriteString("model: " + s.Model + "\n")
+		b.WriteString("model: " + strconv.Quote(s.Model) + "\n")
 	}
 	b.WriteString("---\n")
 	b.WriteString("You are a post-completion quality scorer evaluating a completed change.\n")

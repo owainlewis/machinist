@@ -38,7 +38,9 @@ const (
 	// MaxScorerErrorBytes caps persisted scorer error and skip messages.
 	MaxScorerErrorBytes = 512
 
-	maxScorerSkipsPerPoll = 16
+	maxScorerSkipsPerPoll    = 16
+	scorerCommitFetchTimeout = 10 * time.Second
+	scorerSkipWriteTimeout   = 5 * time.Second
 )
 
 var scorerFullHexSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -227,12 +229,20 @@ func (e *Engine) assignScorer(ctx context.Context, runnerName string, harnesses 
 		}
 		req, skipReason := e.prepareScorerRequest(ctx, *obs, cfg)
 		if skipReason != "" {
-			if _, compErr := e.Store.CompleteScorerObservation(ctx, tickets.ScorerCompletion{
+			// Use a short-bounded detached context so a cancelled or timed-out
+			// poll request never strands a claimed observation in running.
+			writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), scorerSkipWriteTimeout)
+			_, compErr := e.Store.CompleteScorerObservation(writeCtx, tickets.ScorerCompletion{
 				ID:     obs.ID,
 				Status: tickets.ScorerSkipped,
 				Error:  sanitizeScorerError(skipReason),
-			}); compErr != nil && !errors.Is(compErr, tickets.ErrNotFound) && !errors.Is(compErr, tickets.ErrRunNotActive) {
+			})
+			cancelWrite()
+			if compErr != nil && !errors.Is(compErr, tickets.ErrNotFound) && !errors.Is(compErr, tickets.ErrRunNotActive) {
 				e.logf("machinist: scorer: record skip for %s: %v\n", obs.ID, compErr)
+			}
+			if ctx.Err() != nil {
+				return nil, nil
 			}
 			continue
 		}
@@ -296,7 +306,9 @@ func (e *Engine) prepareScorerRequest(ctx context.Context, obs tickets.ScorerObs
 	if e.Commit == nil {
 		return nil, "commit evidence reader unavailable"
 	}
-	commit, err := e.Commit(ctx, ticket.Repo, sha)
+	commitCtx, cancelCommit := context.WithTimeout(ctx, scorerCommitFetchTimeout)
+	commit, err := e.Commit(commitCtx, ticket.Repo, sha)
+	cancelCommit()
 	if err != nil {
 		return nil, "merge commit unavailable: " + err.Error()
 	}

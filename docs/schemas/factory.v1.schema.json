@@ -36,12 +36,16 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
     },
+    "runnerLabel": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
     "harness": {
       "type": "string",
       "enum": ["agy", "claude", "codex", "pi"]
     },
     "input": {
-      "type": "object",
+      "type": ["object", "null"],
       "additionalProperties": false,
       "properties": {
         "description": {
@@ -76,6 +80,24 @@
         { "required": ["pipeline"] },
         { "required": ["preset"] }
       ]
+    },
+    "stepTriggerMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pipeline": {
+          "$ref": "#/$defs/name"
+        },
+        "preset": {
+          "$ref": "#/$defs/name"
+        },
+        "vars": {
+          "$ref": "#/$defs/triggerVars"
+        }
+      },
+      "not": {
+        "required": ["pipeline", "preset"]
+      }
     },
     "gate": {
       "oneOf": [
@@ -126,7 +148,7 @@
         "trigger": {
           "oneOf": [
             { "$ref": "#/$defs/name" },
-            { "$ref": "#/$defs/triggerMapping" }
+            { "$ref": "#/$defs/stepTriggerMapping" }
           ]
         },
         "timeout": {
@@ -163,9 +185,9 @@
           "type": "string"
         },
         "runs_on": {
-          "type": "array",
+          "type": ["array", "null"],
           "items": {
-            "$ref": "#/$defs/name"
+            "$ref": "#/$defs/runnerLabel"
           }
         },
         "inputs": {

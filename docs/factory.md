@@ -735,7 +735,7 @@ Consolidated `factory/factory.yaml` files have an offline JSON Schema at
 language server at the local file for autocomplete and structural validation without network calls:
 
 ```yaml
-# yaml-language-server: $schema=./docs/schemas/factory.v1.schema.json
+# yaml-language-server: $schema=../docs/schemas/factory.v1.schema.json
 schema_version: "1"
 ```
 

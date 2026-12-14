@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/owainlewis/machinist/internal/harness"
 )
 
 const designExampleScorer = `---
@@ -1145,5 +1147,30 @@ func TestShouldSampleScorerStabilityAndRates(t *testing.T) {
 	}
 	if sampled50 <= sampled25 || sampled50 == 500 {
 		t.Fatalf("rate=50 sampled %d/500 (rate=25 was %d/500)", sampled50, sampled25)
+	}
+}
+
+func TestScorerAgentMarkdownRoundTripsTrickyModels(t *testing.T) {
+	for _, model := range []string{
+		"gpt-5-codex",
+		"provider: model",
+		"foo #fast",
+		"[beta]",
+		`quote"model`,
+	} {
+		t.Run(model, func(t *testing.T) {
+			raw := fmt.Sprintf("---\nharness: codex\nmodel: %q\npassing_score: 1\nlabels:\n  - {value: miss, score: 0}\n  - {value: hit, score: 1}\n---\nCheck fit.\n", model)
+			s, err := ParseScorer("quality", raw)
+			if err != nil {
+				t.Fatalf("ParseScorer(%q): %v", model, err)
+			}
+			agent, err := harness.ParseAgent(s.ID, s.AgentMarkdown())
+			if err != nil {
+				t.Fatalf("harness.ParseAgent(AgentMarkdown) for %q: %v", model, err)
+			}
+			if agent.Harness != "codex" || agent.Model != model {
+				t.Fatalf("round-trip agent = %+v, want harness=codex model=%q", agent, model)
+			}
+		})
 	}
 }

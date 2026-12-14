@@ -60,8 +60,8 @@ type job struct {
 	CostUSD   *float64                    `json:"cost_usd"`
 	Scores    []tickets.ScorerObservation `json:"scores,omitempty"`
 	CreatedBy string                      `json:"created_by"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	CreatedAt time.Time                   `json:"created_at"`
+	UpdatedAt time.Time                   `json:"updated_at"`
 }
 
 // jobState maps a ticket to a job state. A ticket with an open pull request and

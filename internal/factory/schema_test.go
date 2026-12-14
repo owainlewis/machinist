@@ -101,6 +101,41 @@ pipelines:
 			wantValid: true,
 		},
 		{
+			name: "valid with dotted runs_on bare required input and trigger vars override",
+			yaml: `schema_version: "1"
+pipelines:
+  deploy:
+    description: Deploy change.
+    inputs:
+      env:
+    steps:
+      - name: ship
+        run: echo ship
+  default:
+    description: Build and trigger deploy.
+    runs_on: [macos.arm64]
+    inputs:
+      env:
+    steps:
+      - name: implement
+        agent: implement
+      - name: deploy
+        trigger:
+          pipeline: deploy
+          vars:
+            env: staging
+  prod:
+    extends: default
+    runs_on:
+    steps:
+      - name: deploy
+        trigger:
+          vars:
+            env: prod
+`,
+			wantValid: true,
+		},
+		{
 			name: "invalid schema_version integer",
 			yaml: `schema_version: 1
 pipelines:
@@ -438,6 +473,11 @@ func validateSchemaNode(val any, schema map[string]any, defs map[string]any, pat
 		}
 		if !matched {
 			return fmt.Errorf("%s: matched 0 anyOf branches", path)
+		}
+	}
+	if notRaw, has := schema["not"].(map[string]any); has {
+		if validateSchemaNode(val, notRaw, defs, path) == nil {
+			return fmt.Errorf("%s: matched disallowed 'not' schema", path)
 		}
 	}
 	return nil

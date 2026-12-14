@@ -15,7 +15,6 @@ import (
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/protocol"
-	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/tickets"
 	_ "modernc.org/sqlite"
@@ -233,7 +232,7 @@ func TestScorerOptInSamplingAndExecutionLifecycle(t *testing.T) {
 			t.Fatalf("scorer prompt missing pinned request/diff:\n%s", scoreReq.Prompt)
 		}
 		agentMD := scoreReq.Files["agents/quality.md"]
-		if !strings.Contains(agentMD, "harness: codex\n") || !strings.Contains(agentMD, "model: gpt-5-codex\n") || strings.Contains(agentMD, "claude-opus-builder-override") {
+		if !strings.Contains(agentMD, "harness: codex\n") || !strings.Contains(agentMD, "model: \"gpt-5-codex\"\n") || strings.Contains(agentMD, "claude-opus-builder-override") {
 			t.Fatalf("scorer agent file wrong:\n%s", agentMD)
 		}
 
@@ -421,7 +420,7 @@ func TestScorerReloadRestartAndGateResumeFreeze(t *testing.T) {
 			t.Fatalf("Assign after restart = (%+v, %v)", scoreReq, err)
 		}
 		agentMD := scoreReq.Files["agents/quality.md"]
-		if !strings.Contains(agentMD, "Rubric V1 instructions.") || !strings.Contains(agentMD, "model: model-v1") {
+		if !strings.Contains(agentMD, "Rubric V1 instructions.") || !strings.Contains(agentMD, "model: \"model-v1\"") {
 			t.Fatalf("restarted engine did not use pinned V1 rubric:\n%s", agentMD)
 		}
 		if err := eng2.Complete(t.Context(), scoreReq.RunID, protocol.Completion{
@@ -763,6 +762,31 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 		}
 	})
 
+	t.Run("cancelled poll during commit fetch does not strand observation in running", func(t *testing.T) {
+		store := openStore(t)
+		pollCtx, cancelPoll := context.WithCancel(t.Context())
+		eng := New(Options{
+			Store:      store,
+			Factory:    scorerFactoryWithRate(t, 100, "codex", "", "Check fit."),
+			RunTimeout: time.Hour,
+			Handle:     "machinist-bot",
+			Commit: func(ctx context.Context, _, _ string) (ghclient.Commit, error) {
+				cancelPoll()
+				<-ctx.Done()
+				return ghclient.Commit{}, ctx.Err()
+			},
+		})
+		tk, _ := runMergedParentJob(t, eng, "poll-cancel:1", "default", "Request.", testMergeSHA)
+		req, err := eng.Assign(pollCtx, "runner-codex", []string{protocol.StepsHarness, "codex"}, nil, true)
+		if err != nil || req != nil {
+			t.Fatalf("Assign(cancelled poll) = (%+v, %v), want (nil, nil)", req, err)
+		}
+		obs, err := store.ScorerObservationsForTicket(t.Context(), tk.ID)
+		if err != nil || len(obs) != 1 || obs[0].Status != tickets.ScorerSkipped {
+			t.Fatalf("obs after cancelled poll = (%+v, %v), want skipped (not stranded in running)", obs, err)
+		}
+	})
+
 	t.Run("storage failures on scorer tables never affect parent job or auto-merge", func(t *testing.T) {
 		for _, failTable := range []string{"run_scorer_snapshots", "scorer_observations"} {
 			t.Run("fail_"+failTable, func(t *testing.T) {
@@ -870,6 +894,3 @@ func execSQLite(t *testing.T, dbPath, query string, args ...any) {
 		t.Fatalf("exec %q: %v", query, err)
 	}
 }
-
-// Verify runner.Step import is used cleanly when asserting request steps.
-var _ = runner.Step{}

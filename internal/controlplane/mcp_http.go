@@ -566,37 +566,37 @@ type mcpJobStep struct {
 }
 
 type mcpJobDetail struct {
-	ID            string            `json:"id"`
-	Title         string            `json:"title"`
-	Repo          string            `json:"repo"`
-	BaseBranch    string            `json:"base_branch,omitempty"`
-	Pipeline      string            `json:"pipeline"`
-	Preset        string            `json:"preset"`
-	Harness       string            `json:"harness,omitempty"`
-	Model         string            `json:"model,omitempty"`
-	Vars          map[string]string `json:"vars,omitempty"`
-	Source        string            `json:"source"`
-	SourceURL     string            `json:"source_url,omitempty"`
-	State         string            `json:"state"`
-	Gate          *tickets.Gate     `json:"gate,omitempty"`
-	ParentID      string            `json:"parent_id,omitempty"`
-	Children      []childJobView    `json:"children,omitempty"`
-	CurrentStep   string            `json:"current_step,omitempty"`
-	LatestAction  string            `json:"latest_action,omitempty"`
-	Steps         []mcpJobStep      `json:"steps"`
-	PRNumber      int               `json:"pr_number,omitempty"`
-	PRState       string            `json:"pr_state,omitempty"`
-	PRURL         string            `json:"pr_url,omitempty"`
-	MergeGate     *mcpMergeGate     `json:"merge_gate,omitempty"`
-	LatestRunID   string            `json:"latest_run_id,omitempty"`
-	Summary       string            `json:"summary,omitempty"`
-	LatestMessage string            `json:"latest_message,omitempty"`
+	ID            string                      `json:"id"`
+	Title         string                      `json:"title"`
+	Repo          string                      `json:"repo"`
+	BaseBranch    string                      `json:"base_branch,omitempty"`
+	Pipeline      string                      `json:"pipeline"`
+	Preset        string                      `json:"preset"`
+	Harness       string                      `json:"harness,omitempty"`
+	Model         string                      `json:"model,omitempty"`
+	Vars          map[string]string           `json:"vars,omitempty"`
+	Source        string                      `json:"source"`
+	SourceURL     string                      `json:"source_url,omitempty"`
+	State         string                      `json:"state"`
+	Gate          *tickets.Gate               `json:"gate,omitempty"`
+	ParentID      string                      `json:"parent_id,omitempty"`
+	Children      []childJobView              `json:"children,omitempty"`
+	CurrentStep   string                      `json:"current_step,omitempty"`
+	LatestAction  string                      `json:"latest_action,omitempty"`
+	Steps         []mcpJobStep                `json:"steps"`
+	PRNumber      int                         `json:"pr_number,omitempty"`
+	PRState       string                      `json:"pr_state,omitempty"`
+	PRURL         string                      `json:"pr_url,omitempty"`
+	MergeGate     *mcpMergeGate               `json:"merge_gate,omitempty"`
+	LatestRunID   string                      `json:"latest_run_id,omitempty"`
+	Summary       string                      `json:"summary,omitempty"`
+	LatestMessage string                      `json:"latest_message,omitempty"`
 	Tokens        int64                       `json:"tokens"`
 	CostUSD       *float64                    `json:"cost_usd"`
 	Scores        []tickets.ScorerObservation `json:"scores,omitempty"`
 	CreatedBy     string                      `json:"created_by"`
-	CreatedAt     time.Time         `json:"created_at"`
-	UpdatedAt     time.Time         `json:"updated_at"`
+	CreatedAt     time.Time                   `json:"created_at"`
+	UpdatedAt     time.Time                   `json:"updated_at"`
 }
 
 type mcpRunJobResult struct {
