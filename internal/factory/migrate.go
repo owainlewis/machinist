@@ -189,7 +189,7 @@ func migrateWithHooks(directory string, opts MigrateOptions, hooks migrateHooks)
 	}
 
 	// Verify behavioral equivalence before touching any file on disk.
-	verified, err := verifyConsolidatedEquivalence(original, proposedYAML)
+	verified, err := verifyConsolidatedEquivalence(directory, original, proposedYAML)
 	if err != nil {
 		return MigrateResult{}, err
 	}
@@ -728,11 +728,15 @@ func applyRenamedAliases(node *yaml.Node, renamed map[*yaml.Node]string) {
 	}
 }
 
-func verifyConsolidatedEquivalence(original *Factory, proposedYAML []byte) (*Factory, error) {
+func verifyConsolidatedEquivalence(directory string, original *Factory, proposedYAML []byte) (*Factory, error) {
 	if len(proposedYAML) > maxFileBytes {
 		return nil, fmt.Errorf("generated %s is %d bytes, exceeding the %d-byte limit; keep the directory layout or shorten pipeline definitions before migrating", FactoryFileName, len(proposedYAML), maxFileBytes)
 	}
-	meta, rawPresets, err := parseFactoryFile(string(proposedYAML), original.Agents, nil, false)
+	scorers, err := loadScorers(directory)
+	if err != nil {
+		return nil, fmt.Errorf("verify generated %s: scorer: %w", FactoryFileName, err)
+	}
+	meta, rawPresets, err := parseFactoryFile(string(proposedYAML), original.Agents, scorers)
 	if err != nil {
 		return nil, fmt.Errorf("verify generated %s: %w", FactoryFileName, err)
 	}
@@ -753,6 +757,7 @@ func verifyConsolidatedEquivalence(original *Factory, proposedYAML []byte) (*Fac
 		Presets:         presets,
 		Automations:     original.Automations,
 		Agents:          original.Agents,
+		Scorers:         scorers,
 		Files:           original.Files,
 	}
 	if err := compareFactoriesEquivalent(original, migrated); err != nil {
