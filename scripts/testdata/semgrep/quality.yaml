@@ -1,0 +1,24 @@
+rules:
+  - id: ignored-json-decode
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A type error can leave $DEST partially populated. Check the decode
+      result before using it or document why partial data is acceptable.
+    pattern: _ = json.Unmarshal($DATA, $DEST)
+
+  - id: ignored-json-encode
+    languages: [go]
+    severity: WARNING
+    message: >-
+      If encoding fails, $BODY will be nil. Return the error or verify
+      that the input can always be encoded.
+    pattern: $BODY, _ := json.Marshal($VALUE)
+
+  - id: ignored-file-write
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A failed write to $PATH will go unnoticed. Report the error or
+      document why losing this file is acceptable.
+    pattern: _ = os.WriteFile($PATH, $DATA, $MODE)
