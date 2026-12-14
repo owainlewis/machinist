@@ -10,6 +10,7 @@ import { jobHref } from "./routes.js";
 import { AgentBadges } from "./agent-badge.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
 import { pipelineAgents } from "./agents.js";
+import { retryPrefill } from "./retry.js";
 
 function NewJobSkeleton() {
   return <div className="new-job page-skeleton new-job-skeleton" role="status" aria-busy="true">
@@ -78,7 +79,7 @@ function NewJobNoRepos({ isAdmin }) {
 }
 
 // NewJobPage starts a job through the run API, like curl or a tracker would.
-export function NewJobPage({ role = "admin", onSignedOut }) {
+export function NewJobPage({ role = "admin", retryID = "", onSignedOut }) {
   const [options, setOptions] = useState(null);
   const [pipeline, setPipeline] = useState("");
   const [repo, setRepo] = useState("");
@@ -87,6 +88,7 @@ export function NewJobPage({ role = "admin", onSignedOut }) {
   const [harness, setHarness] = useState("");
   const [model, setModel] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [retryNote, setRetryNote] = useState(null);
   const [loadError, setLoadError] = useState("");
   const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState("");
@@ -120,12 +122,36 @@ export function NewJobPage({ role = "admin", onSignedOut }) {
       setInputs(initialInputValues(firstPipelineObj));
       setRepo(repositories.repositories[0] || "");
       setLoadError("");
+      setRetryNote(null);
+      if (retryID) {
+        // Pre-fill only. The person edits what they like and presses Start.
+        let filled = null;
+        try {
+          filled = retryPrefill(await api(`/api/v1/tickets/${encodeURIComponent(retryID)}`), { repositories: repositories.repositories, pipelines: pipelineList });
+        } catch (failure) {
+          if (failure instanceof SignedOutError) throw failure;
+        }
+        if (!mounted.current || seq !== loadSeq.current) return;
+        if (!filled) {
+          setRetryNote({ id: retryID, failed: true });
+        } else {
+          const chosenPipeline = pipelineList.find(item => item.name === filled.pipeline) || firstPipelineObj;
+          if (filled.repo) setRepo(filled.repo);
+          if (filled.pipeline) setPipeline(filled.pipeline);
+          setInputs(initialInputValues(chosenPipeline, filled.vars));
+          setBaseBranch(filled.baseBranch);
+          setHarness(filled.harness);
+          setModel(filled.model);
+          setPrompt(filled.prompt);
+          setRetryNote({ id: filled.id, unfixable: filled.unfixable });
+        }
+      }
     } catch (failure) {
       if (!mounted.current || seq !== loadSeq.current) return;
       if (failure instanceof SignedOutError) onSignedOut();
       else setLoadError(failure.message);
     }
-  }, [onSignedOut]);
+  }, [onSignedOut, retryID]);
 
   useEffect(() => {
     loadOptions();
@@ -191,6 +217,11 @@ export function NewJobPage({ role = "admin", onSignedOut }) {
     {!options && !loadError && <NewJobSkeleton />}
     {!options && loadError && <ErrorBanner message={loadError} onRetry={retryLoad} retrying={retrying} />}
     {options && !options.repositories.length && <NewJobNoRepos isAdmin={role === "admin"} />}
+    {options && retryNote && <p className="page-warning" role="status">
+      {retryNote.failed
+        ? <>Could not load job {retryNote.id}, so the form is empty.</>
+        : <>Filled in from <a href={jobHref(retryNote.id)}>job {retryNote.id}</a>. Change anything, then start it.{retryNote.unfixable ? <> {retryNote.unfixable}</> : null}</>}
+    </p>}
     {options && options.repositories.length > 0 && options.runnersLoaded && !hasOnlineRunner(options.runners) && (
       <p className="page-warning" role="status">
         No runners are online. You can still start a job, and it will wait in the queue until a runner connects.{" "}

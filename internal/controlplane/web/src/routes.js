@@ -10,7 +10,13 @@ const legacySettingsPages = new Map([
 // #/dashboard shows the numbers and is where the app opens, #/jobs lists jobs, #/jobs/<id> opens one, #/automations
 // lists automations, #/new starts a job, #/runners lists runners and #/settings/<page> shows one page of settings.
 export function routeFromHash(hash, role = "admin") {
-  const value = hash.replace(/^#\//, "");
+  const withQuery = hash.replace(/^#\//, "");
+  // #/new?retry=<id> opens the New job form filled in from that job.
+  if (withQuery.startsWith("new?")) {
+    const retryID = new URLSearchParams(withQuery.slice(4)).get("retry") || "";
+    return retryID ? { view: "new", jobID: "", retryID } : { view: "new", jobID: "" };
+  }
+  const value = withQuery;
   if (value.startsWith("jobs/") && value.slice(5)) {
     try {
       return { view: "job", jobID: decodeURIComponent(value.slice(5)) };
@@ -36,7 +42,7 @@ export function redirectFor(hash, role = "admin") {
   const value = hash.replace(/^#\/?/, "");
   if (value === "setup" || value.startsWith("setup/")) return settingsHref(defaultSettingsPage(role));
   if (value === "settings/presets" || value === "settings/pipelines") return settingsHref("factory");
-  if (role === "viewer" && value === "new") return "#/jobs";
+  if (role === "viewer" && (value === "new" || value.startsWith("new?"))) return "#/jobs";
   const route = routeFromHash(hash, role);
   if (route.view === "settings" && hash !== settingsHref(route.page)) return settingsHref(route.page);
   return "";
