@@ -42,3 +42,9 @@ one bounded RSI tick per weekday via `rsi-observe.yaml` against `RSI.md` and `pr
 the pipeline under `pipelines:` in `factory/factory.yaml` (or copy it into `factory/pipelines/`)
 and copy the automation into `factory/automations/`, then run `machinist reload`. See
 [Automations](../docs/factory.md#automations).
+
+`scorers/` holds an opt-in post-completion scorer example (`quality.md` and `factory.yaml`).
+Scoring is off by default in `examples/factory/`. Copy `scorers/quality.md` into
+`factory/scorers/quality.md`, add `scorers: [quality]` to a pipeline in `factory/factory.yaml`,
+validate with `machinist factory validate`, and run `machinist reload`. Review the
+[scorer trust implications](../docs/factory.md#post-completion-scorers) before enabling.
