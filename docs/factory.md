@@ -27,6 +27,7 @@ them.
 factory/
   factory.yaml              all pipelines in one versioned file (default)
   agents/<name>.md          an agent: its harness, its model and its prompt
+  scorers/<name>.md         optional post-completion scorer rubrics (opt-in)
   prompts/<name>.md         text every agent shares, such as rules.md
   scripts/<name>            shell scripts that steps run
   automations/<name>.md     YAML front matter and a prompt
@@ -777,3 +778,85 @@ The prompt goes here.
 Quote `schedule`, because a cron line can start with `*`. Omit `schedule` (and `timezone`) for a manual automation that runs only when triggered by hand or via API.
 
 `repo` must be in `github.repositories` (or added in Settings → Projects for UI-managed automations), `pipeline` (or its legacy alias `preset`) must name a pipeline, and `vars` (when present) must satisfy that pipeline's declared `inputs:`. Missed scheduled runs collapse into one, and no job starts while the automation's last one is active (including while `waiting` at a gate). An automated job can pause at a `gate:` step only if that gate sets a `timeout:` so it cannot stall its schedule indefinitely; reaching a gate with no `timeout:` fails the automated job immediately. To run one now, open **Automations** in the web app, or call `POST /api/v1/automations/<name>/run` with a token and an optional JSON body (`prompt`, `repo`, `pipeline`, `harness`, `model`, `runs_on`, `vars`) to override fields for that run only. Every run appears as a normal job on the **Jobs** page.
+
+## Editor schema
+
+Consolidated `factory/factory.yaml` files have an offline JSON Schema at
+[`docs/schemas/factory.v1.schema.json`](schemas/factory.v1.schema.json). Point your editor's YAML
+language server at the local file for autocomplete and structural validation without network calls:
+
+```yaml
+# yaml-language-server: $schema=../docs/schemas/factory.v1.schema.json
+schema_version: "1"
+```
+
+Cross-file references (agents, scorers, pipeline inheritance, and automations) are checked offline
+by `machinist factory validate` and on live reload via `machinist reload`.
+
+## Post-completion scorers
+
+Post-completion scoring is **off by default**. Teams using the consolidated `factory/factory.yaml`
+layout can opt in per pipeline by adding a Markdown rubric under `factory/scorers/<id>.md` and
+referencing its file stem in `scorers: [<id>]` (at most one scorer per pipeline). Child pipelines
+inherit `scorers:` from their parent unless they override it or set `scorers: []` to disable
+scoring. Directory-based `factory/pipelines/*.yaml` layouts cannot opt in.
+
+See [`examples/scorers/`](../examples/scorers/) for a complete working example (`quality.md` and
+`factory.yaml`).
+
+```markdown
+---
+name: Request fit
+harness: codex
+model: gpt-5-codex        # optional; never inherits builder overrides
+sampling_rate: 25         # integer 0..100, default 100; 0 disables calls
+passing_score: 2          # score >= passing_score passes
+labels:
+  - {value: missed, score: 0}
+  - {value: partial, score: 1}
+  - {value: met, score: 2}
+---
+Compare the original request with the completed diff and explain the label in one sentence.
+```
+
+How sampled scoring works:
+
+- **Frozen per run.** Machinist freezes the opt-in choice and exact rubric bytes (with SHA-256
+  digest) when the parent run starts, before live reloads can edit or remove the rubric.
+- **Stable sampling.** Sampling is deterministic per `(run_id, scorer_id)`. `sampling_rate: 0` or
+  sampled-out runs incur zero GitHub commit fetches and zero harness calls.
+- **Pinned post-merge evidence.** Scoring runs only after a job durably merges (`state=done`,
+  `pr_state=merged`, latest agent run `succeeded`, not cancelled). The control plane fetches the
+  pinned single-parent commit diff (`<= 64 KiB`, non-empty, non-binary) and sends it with the
+  original request entry (`<= 64 KiB`) as untrusted evidence. Missing, stale, ambiguous
+  (multi-parent), binary, or oversized evidence skips scoring with zero harness calls.
+- **Structured reply & bounded execution.** The scorer runs with its own independent timeout and
+  writes one bounded JSON object `{"label":"<declared-label>","reason":"<one sentence>"}` to
+  `$MACHINIST_DIR/result.md`. Machinist derives `score` and `passed`.
+- **Isolated observations, no gating or retries.** Observations persist separately from parent job
+  and run status (with parent run ID, commit SHA, rubric revision, model, duration, reported
+  tokens, and cost — leaving unknown cost unknown). Invalid output, timeout, cancellation, or
+  scorer storage failures never change job or merge outcomes and never trigger automatic retries.
+- **Read API & retention.** Observations are readable by authenticated callers with `read` access
+  (`viewer`, `member`, `admin`, and read/run/operator tokens; runner tokens are denied) via
+  `GET /api/v1/tickets/{id}/scores`, `GET /machinist/jobs/{id}/scores`, and the `scores` field on
+  job detail responses (omitted when no observations exist). Deleting a job removes its scorer
+  snapshots and observations; blob retention (`PruneRunBlobs`) prunes aged rubric snapshots once no
+  active scorer evaluation references them while retaining compact observation records.
+
+### Trust implications
+
+Under the v1 trusted-runner model (see [SECURITY.md](../SECURITY.md#trust-model)), a scorer runs on
+your trusted runner like any other agent step:
+
+- A scorer step has writable ephemeral workspace, control, home, and temp directories (or the OS
+  user's real `$HOME` on local runners with `login: true`), outbound network access (subject to
+  Docker or Kubernetes egress proxy allowlists), and the runner's configured `env:` model
+  credentials.
+- A prompt cannot enforce read-only behavior. Use trusted factories only.
+- Because the control plane collects the bounded commit diff and dispatches scorer runs with an
+  empty `repository` and no `github_token`, GitHub App deployments pass no repository token to
+  scorer runs. However, if a runner host or Kubernetes Secret exposes `GH_TOKEN` or host CLI
+  credentials (`login: true`), a scorer step runs under the same trust boundary as other steps on
+  that runner.
+- Teams needing stronger scorer isolation should leave scoring disabled.

@@ -229,7 +229,52 @@ CREATE TABLE IF NOT EXISTS pending_triggers (
   created_at TEXT NOT NULL,
   delivered_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_pending_triggers_undelivered ON pending_triggers(id) WHERE delivered_at IS NULL;
-CREATE INDEX IF NOT EXISTS idx_pending_triggers_parent ON pending_triggers(parent_ticket_id);`
+CREATE INDEX IF NOT EXISTS idx_pending_triggers_parent ON pending_triggers(parent_ticket_id);
+CREATE TABLE IF NOT EXISTS run_scorer_snapshots (
+  run_id TEXT PRIMARY KEY,
+  ticket_id TEXT NOT NULL,
+  scorer_id TEXT NOT NULL,
+  scorer_name TEXT NOT NULL DEFAULT '',
+  harness TEXT NOT NULL,
+  model TEXT NOT NULL DEFAULT '',
+  sampling_rate INTEGER NOT NULL,
+  passing_score INTEGER NOT NULL,
+  rubric_raw TEXT NOT NULL,
+  rubric_digest TEXT NOT NULL,
+  created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_run_scorer_snapshots_ticket ON run_scorer_snapshots(ticket_id);
+CREATE TABLE IF NOT EXISTS scorer_observations (
+  id TEXT PRIMARY KEY,
+  ticket_id TEXT NOT NULL,
+  parent_run_id TEXT NOT NULL,
+  scorer_id TEXT NOT NULL,
+  scorer_name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  commit_sha TEXT NOT NULL DEFAULT '',
+  rubric_revision TEXT NOT NULL DEFAULT '',
+  harness TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  runner TEXT NOT NULL DEFAULT '',
+  label TEXT NOT NULL DEFAULT '',
+  score INTEGER,
+  passing_score INTEGER,
+  passed INTEGER,
+  reason TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  duration_millis INTEGER NOT NULL DEFAULT 0,
+  tokens INTEGER,
+  cost REAL,
+  cost_unknown INTEGER NOT NULL DEFAULT 0,
+  lease_expires_at TEXT,
+  cancel_requested_at TEXT,
+  queued_at TEXT NOT NULL,
+  started_at TEXT,
+  ended_at TEXT,
+  seq INTEGER NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_scorer_observations_run_scorer ON scorer_observations(parent_run_id, scorer_id);
+CREATE INDEX IF NOT EXISTS idx_scorer_observations_ticket ON scorer_observations(ticket_id, seq, id);
+CREATE INDEX IF NOT EXISTS idx_scorer_observations_status ON scorer_observations(status, seq, id);
+CREATE INDEX IF NOT EXISTS idx_scorer_observations_seq ON scorer_observations(seq DESC);`
 
 type Store struct {
 	db      *sql.DB
@@ -1822,6 +1867,8 @@ func (s *Store) DeleteTicket(ctx context.Context, ticketID string) error {
 			`DELETE FROM tracker_reports WHERE ticket_id=?`,
 			`DELETE FROM human_touches WHERE ticket_id=?`,
 			`DELETE FROM pending_triggers WHERE parent_ticket_id=?`,
+			`DELETE FROM run_scorer_snapshots WHERE ticket_id=?`,
+			`DELETE FROM scorer_observations WHERE ticket_id=?`,
 			`DELETE FROM tickets WHERE id=?`,
 		} {
 			if _, err = tx.ExecContext(ctx, stmt, ticketID); err != nil {

@@ -1185,12 +1185,20 @@ func TestTrustedScorerBoundary_CredentialAndWriteExposure(t *testing.T) {
 		assertScorerDirsCleanedUp(t, dataDir)
 	})
 
-	t.Run("empty Repository without host GH_TOKEN or App token currently fails RunToken", func(t *testing.T) {
+	t.Run("empty Repository without host GH_TOKEN or App token succeeds without GitHub token", func(t *testing.T) {
 		t.Setenv("GH_TOKEN", "")
 		local, dataDir := newScorerLocalRunner(t, []string{"OPENAI_API_KEY"})
 		out, _ := runPostCompletionScorer(t, local, dataDir, ev, "quality", "", "", 10*time.Second)
-		if out.Status != "unavailable" || !strings.Contains(out.Error, runner.ErrNoGitHubToken.Error()) {
-			t.Fatalf("outcome = %+v, want ErrNoGitHubToken", out)
+		if out.Status != "scored" {
+			t.Fatalf("outcome = %+v, want scored", out)
+		}
+		envBytes, err := os.ReadFile(filepath.Join(codexOut, "codex-env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		envText := string(envBytes)
+		if strings.Contains(envText, "\nGH_TOKEN=") || strings.HasPrefix(envText, "GH_TOKEN=") || strings.Contains(envText, "GITHUB_TOKEN=") {
+			t.Fatalf("expected no GitHub token in scorer step env:\n%s", envText)
 		}
 		assertScorerDirsCleanedUp(t, dataDir)
 	})

@@ -1124,7 +1124,7 @@ func loadAsOlderBinary(directory string) (map[string]Preset, error) {
 	raw := map[string]rawPreset{}
 	for _, subdir := range []string{"pipelines", "presets"} {
 		if err := eachFile(filepath.Join(directory, subdir), "*.yaml", func(name, body string) error {
-			preset, err := parsePreset(name, body, loadedAgents.Agents, false)
+			preset, err := parsePreset(name, body, loadedAgents.Agents)
 			if err != nil {
 				return err
 			}
@@ -1138,6 +1138,60 @@ func loadAsOlderBinary(directory string) (map[string]Preset, error) {
 		return nil, errors.New("older binary found no pipelines in pipelines/ or presets/")
 	}
 	return resolvePresets(raw)
+}
+
+func TestMigrateValidatesExistingScorersBeforeApply(t *testing.T) {
+	t.Run("invalid scorer fails before modifying files", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{
+			"pipelines/default.yaml": "description: Run work.\nsteps:\n  - name: work\n    run: true\n",
+			"scorers/broken.md":      "not valid scorer front matter\n",
+		})
+		before := snapshotTree(t, dir)
+
+		for _, apply := range []bool{false, true} {
+			if _, err := Migrate(dir, MigrateOptions{Apply: apply}); err == nil || !strings.Contains(err.Error(), "must start with --- YAML front matter") {
+				t.Fatalf("Migrate(Apply=%v) = %v, want scorer front matter error", apply, err)
+			}
+			assertTreeUnchanged(t, dir, before)
+		}
+	})
+
+	t.Run("valid scorer is loaded and verified on preview and apply", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{
+			"pipelines/default.yaml": "description: Run work.\nsteps:\n  - name: work\n    run: true\n",
+			"scorers/quality.md": `---
+name: Change quality
+harness: claude
+sampling_rate: 25
+passing_score: 70
+labels:
+  - value: fail
+    score: 0
+  - value: pass
+    score: 100
+---
+Evaluate whether the merged change meets the request.
+`,
+		})
+		before := snapshotTree(t, dir)
+
+		preview, err := Migrate(dir, MigrateOptions{Apply: false})
+		if err != nil {
+			t.Fatalf("Migrate preview: %v", err)
+		}
+		assertTreeUnchanged(t, dir, before)
+		if _, ok := preview.Loaded.Scorers["quality"]; !ok {
+			t.Fatalf("preview.Loaded.Scorers = %v, want quality scorer", preview.Loaded.Scorers)
+		}
+
+		applied, err := Migrate(dir, MigrateOptions{Apply: true})
+		if err != nil {
+			t.Fatalf("Migrate apply: %v", err)
+		}
+		if _, ok := applied.Loaded.Scorers["quality"]; !ok {
+			t.Fatalf("applied.Loaded.Scorers = %v, want quality scorer", applied.Loaded.Scorers)
+		}
+	})
 }
 
 func runShellCommands(t *testing.T, cmds []string) {

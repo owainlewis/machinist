@@ -792,14 +792,14 @@ pipelines:
 			want: "cannot mix factory.yaml with directory pipeline definitions (pipelines/extra.yaml)",
 		},
 		{
-			name: "unfinished scorer setting unavailable to users",
+			name: "missing referenced scorer rejected",
 			setup: func() {
 				writeConfigFile(t, factoryDir, factory.FactoryFileName, "schema_version: \"1\"\npipelines:\n  default:\n    description: Test.\n    scorers: [quality]\n    steps:\n      - name: work\n        run: true\n")
 			},
 			clean: func() {
 				writeConfigFile(t, factoryDir, factory.FactoryFileName, validConsolidated)
 			},
-			want: "unknown key scorers",
+			want: `scorer "quality" is not in scorers/`,
 		},
 		{
 			name: "agent missing effective harness when agent_defaults omitted",

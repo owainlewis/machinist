@@ -259,10 +259,10 @@ func decodeFactoryFile(body string) (*parsedFactoryFile, error) {
 	return &parsedFactoryFile{meta: meta, decoded: decoded}, nil
 }
 
-func buildConsolidatedPresets(pipelines map[string]presetYAML, agents map[string]harness.Agent, scorers map[string]Scorer, allowScorers bool) (map[string]rawPreset, error) {
+func buildConsolidatedPresets(pipelines map[string]presetYAML, agents map[string]harness.Agent, scorers map[string]Scorer) (map[string]rawPreset, error) {
 	rawPresets := make(map[string]rawPreset, len(pipelines))
 	for _, name := range slices.Sorted(maps.Keys(pipelines)) {
-		preset, err := buildRawPreset(name, pipelines[name], agents, scorers, allowScorers, true)
+		preset, err := buildRawPreset(name, pipelines[name], agents, scorers, true)
 		if err != nil {
 			return nil, fmt.Errorf("%s: pipelines.%s: %w", FactoryFileName, name, err)
 		}

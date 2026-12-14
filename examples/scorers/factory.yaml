@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=../../docs/schemas/factory.v1.schema.json
+# Opt-in example: copy scorers/quality.md into factory/scorers/quality.md and
+# add scorers: [quality] to the pipelines you want to evaluate after merge.
+# Scoring runs on your trusted runner and never gates delivery or triggers retries.
+schema_version: "1"
+name: opt-in-scored-factory
+description: Example consolidated factory with sampled post-completion scoring.
+
+pipelines:
+  default:
+    description: Clone the repository, implement the request, open a pull request, run the merge gate, and sample post-merge quality scores.
+    timeout: 60m
+    scorers: [quality]
+    steps:
+      - name: checkout
+        timeout: 5m
+        run: checkout.sh
+      - name: implement
+        agent: implement
+      - name: publish
+        timeout: 10m
+        run: publish.sh
+      - name: merge-gate
+        timeout: 10m
+        run: merge-gate.sh
+      - name: merge
+        timeout: 5m
+        run: machinist merge --without-review --require-gate
+
+  unscored:
+    description: Inherit default steps with post-completion scoring explicitly disabled.
+    extends: default
+    scorers: []

@@ -121,7 +121,13 @@ type Options struct {
 	Identity IdentityFinder
 	// PRInterval is the time between checks of open pull requests.
 	PRInterval time.Duration
-	Log        io.Writer
+	// Commit, when set, reads a merged commit's parents and file patches from
+	// GitHub on the control plane for opted-in post-completion scorers.
+	Commit CommitReader
+	// ScorerTimeout bounds a single post-completion scorer evaluation. Zero
+	// uses DefaultScorerTimeout.
+	ScorerTimeout time.Duration
+	Log           io.Writer
 }
 
 // runConfig is an immutable snapshot of the reloadable engine settings a run
@@ -482,8 +488,11 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		return HasAll(harnesses, cfg.factory.Needs(preset.WithOverride(ticket.Harness, ticket.Model)))
 	}
 	claim, err := e.Store.ClaimRun(ctx, runnerName, harnesses, e.now().Add(LeaseDuration), accept)
-	if err != nil || claim == nil {
+	if err != nil {
 		return nil, err
+	}
+	if claim == nil {
+		return e.assignScorer(ctx, runnerName, harnesses, probed, current)
 	}
 	cfg := e.takeConfigForTicket(claim.Ticket.ID, claim.QueuedUpdatedAt)
 	preset, ok := cfg.factory.Preset(claim.Ticket.Agent)
@@ -555,6 +564,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 			inputs = nil
 		}
 	}
+	e.freezeScorerSnapshot(ctx, claim.Run.ID, claim.Ticket.ID, claim.Run.CheckpointRunID, cfg.factory, preset)
 	e.pinRunConfig(claim.Run.ID, cfg)
 	return &runner.RunRequest{
 		RunID:          claim.Run.ID,
@@ -605,7 +615,12 @@ func (e *Engine) RunToken(ctx context.Context, runID string) (string, error) {
 
 // Heartbeat renews a run's lease and reports whether the runner should stop it.
 func (e *Engine) Heartbeat(ctx context.Context, runID string) (bool, error) {
-	return e.Store.RenewLease(ctx, runID, e.now().Add(LeaseDuration))
+	leaseUntil := e.now().Add(LeaseDuration)
+	cancel, err := e.Store.RenewLease(ctx, runID, leaseUntil)
+	if errors.Is(err, tickets.ErrNotFound) {
+		return e.Store.RenewScorerLease(ctx, runID, leaseUntil)
+	}
+	return cancel, err
 }
 
 // Complete records the end of a run and applies its row of the state table.
@@ -614,6 +629,16 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	case tickets.RunSucceeded, tickets.RunFailed, tickets.RunCancelled, tickets.RunTimedOut, tickets.RunWaiting:
 	default:
 		return fmt.Errorf("%w: unknown state %q", ErrInvalidCompletion, completion.State)
+	}
+	if _, err := e.Store.Run(ctx, runID); err != nil {
+		if errors.Is(err, tickets.ErrNotFound) {
+			obs, obsErr := e.Store.ScorerObservation(ctx, runID)
+			if obsErr != nil {
+				return obsErr
+			}
+			return e.completeScorer(ctx, obs, completion)
+		}
+		return err
 	}
 	if len(completion.Patch) > protocol.MaxPatchBytes {
 		return fmt.Errorf("%w: the patch is larger than %d bytes", ErrInvalidCompletion, protocol.MaxPatchBytes)
@@ -806,6 +831,13 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	}
 	if transitioned && enqueuedTriggers > 0 {
 		e.deliverTriggersBestEffort(ctx, ticket.ID)
+	}
+	if transitioned && ticket.State == tickets.StateDone && ticket.PRState == tickets.PRMerged && ticket.MergedAt != nil {
+		mergeSHA := ""
+		if pr != nil && pr.Merged {
+			mergeSHA = pr.MergeSHA
+		}
+		e.enqueueScorerAfterMerge(ctx, ticket, mergeSHA)
 	}
 	return nil
 }

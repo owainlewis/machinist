@@ -40,6 +40,7 @@ const (
 var (
 	secretPattern     = regexp.MustCompile(`(?i)(github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9_]+)`)
 	httpStatusPattern = regexp.MustCompile(`(?i)\bhttp\s+([1-5][0-9]{2})\b`)
+	commitSHAPattern  = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 )
 
 type ErrorKind string
@@ -673,4 +674,52 @@ func (c *Client) RepositoryAccess(ctx context.Context, repository string) (Acces
 	}
 	access.Protected = branch.Protected
 	return access, nil
+}
+
+// CommitParent is one parent commit listed on a GitHub commit object.
+type CommitParent struct {
+	SHA string `json:"sha"`
+}
+
+// CommitFile is one changed file entry from GitHub's commit API.
+type CommitFile struct {
+	Filename         string `json:"filename"`
+	PreviousFilename string `json:"previous_filename,omitempty"`
+	Status           string `json:"status"`
+	Additions        int    `json:"additions"`
+	Deletions        int    `json:"deletions"`
+	Changes          int    `json:"changes"`
+	Patch            string `json:"patch,omitempty"`
+}
+
+// Commit is a commit's metadata and file patches from GitHub's REST API.
+type Commit struct {
+	SHA     string         `json:"sha"`
+	Parents []CommitParent `json:"parents"`
+	Files   []CommitFile   `json:"files"`
+}
+
+// Commit reads a commit's parents and file patches by full 40-character hex SHA.
+func (c *Client) Commit(ctx context.Context, repository, sha string) (Commit, error) {
+	var commit Commit
+	if err := validRepository(repository); err != nil {
+		return commit, err
+	}
+	sha = strings.TrimSpace(sha)
+	if !commitSHAPattern.MatchString(sha) {
+		return commit, fmt.Errorf("invalid commit SHA %q", sha)
+	}
+	sha = strings.ToLower(sha)
+	output, err := c.run(ctx, repository, "read commit", nil, "api", "--method", "GET", fmt.Sprintf("repos/%s/commits/%s", repository, sha))
+	if err != nil {
+		return commit, err
+	}
+	if err := decode("read commit", output, &commit); err != nil {
+		return commit, err
+	}
+	commit.SHA = strings.ToLower(strings.TrimSpace(commit.SHA))
+	for i := range commit.Parents {
+		commit.Parents[i].SHA = strings.ToLower(strings.TrimSpace(commit.Parents[i].SHA))
+	}
+	return commit, nil
 }

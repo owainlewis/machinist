@@ -516,9 +516,29 @@ func (s *Server) listAgents(w http.ResponseWriter, _ *http.Request, _ string) {
 type FactoryEditLocations struct {
 	Pipelines       string `json:"pipelines"`
 	Agents          string `json:"agents"`
+	Scorers         string `json:"scorers,omitempty"`
 	Scripts         string `json:"scripts"`
 	Automations     string `json:"automations"`
 	DefaultPipeline string `json:"default_pipeline"`
+}
+
+// ScorerLabelView is one declared judgment label on a FactoryScorerView.
+type ScorerLabelView struct {
+	Value string `json:"value"`
+	Score int    `json:"score"`
+}
+
+// FactoryScorerView is one validated scorer rubric loaded from factory/scorers/.
+type FactoryScorerView struct {
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Harness      string            `json:"harness"`
+	Model        string            `json:"model,omitempty"`
+	SamplingRate int               `json:"sampling_rate"`
+	PassingScore int               `json:"passing_score"`
+	Labels       []ScorerLabelView `json:"labels"`
+	Location     string            `json:"location"`
+	Pipelines    []string          `json:"pipelines"`
 }
 
 // FactoryAutomationView is one automation linked to a pipeline in the read-only
@@ -552,6 +572,7 @@ type FactoryView struct {
 	EditLocations   FactoryEditLocations    `json:"edit_locations"`
 	Pipelines       []presetView            `json:"pipelines"`
 	Agents          []AgentView             `json:"agents"`
+	Scorers         []FactoryScorerView     `json:"scorers,omitempty"`
 	Automations     []FactoryAutomationView `json:"automations"`
 	Updates         []factory.FileUpdate    `json:"updates,omitempty"`
 }
@@ -570,6 +591,9 @@ func factoryEditLocations(loaded *factory.Factory) FactoryEditLocations {
 	switch loaded.EffectiveLayout() {
 	case factory.LayoutConsolidated:
 		locations.Pipelines = "factory/" + factory.FactoryFileName
+		if len(loaded.Scorers) > 0 {
+			locations.Scorers = "factory/scorers/"
+		}
 	case factory.LayoutDirectory:
 		var hasPipelines, hasPresets bool
 		for name := range loaded.Presets {
@@ -679,9 +703,43 @@ func (s *Server) getFactory(w http.ResponseWriter, r *http.Request, _ string) {
 		view.SchemaVersion = st.factory.SchemaVersion
 		view.Name = st.factory.Name
 		view.Description = st.factory.Description
+		view.Scorers = factoryScorerViews(st.factory)
 		if len(st.factory.Updates) > 0 {
 			view.Updates = slices.Clone(st.factory.Updates)
 		}
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+func factoryScorerViews(loaded *factory.Factory) []FactoryScorerView {
+	if loaded == nil || len(loaded.Scorers) == 0 {
+		return nil
+	}
+	usedBy := map[string][]string{}
+	for _, pipelineName := range slices.Sorted(maps.Keys(loaded.Presets)) {
+		for _, scorerID := range loaded.Presets[pipelineName].Scorers {
+			usedBy[scorerID] = append(usedBy[scorerID], pipelineName)
+		}
+	}
+	views := make([]FactoryScorerView, 0, len(loaded.Scorers))
+	for _, id := range slices.Sorted(maps.Keys(loaded.Scorers)) {
+		scorer := loaded.Scorers[id]
+		labels := make([]ScorerLabelView, len(scorer.Labels))
+		for i, lbl := range scorer.Labels {
+			labels[i] = ScorerLabelView{Value: lbl.Value, Score: lbl.Score}
+		}
+		pipelines := append([]string{}, usedBy[id]...)
+		views = append(views, FactoryScorerView{
+			ID:           scorer.ID,
+			Name:         scorer.Name,
+			Harness:      scorer.Harness,
+			Model:        scorer.Model,
+			SamplingRate: scorer.SamplingRate,
+			PassingScore: scorer.PassingScore,
+			Labels:       labels,
+			Location:     "factory/scorers/" + scorer.ID + ".md",
+			Pipelines:    pipelines,
+		})
+	}
+	return views
 }

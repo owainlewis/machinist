@@ -23,15 +23,16 @@ type RetentionPolicy struct {
 
 // PruneResult reports how many rows PruneRunBlobs deleted from each table.
 type PruneResult struct {
-	ActivityEvents int64
-	Patches        int64
-	Progress       int64
-	Checkpoints    int64
+	ActivityEvents  int64
+	Patches         int64
+	Progress        int64
+	Checkpoints     int64
+	ScorerSnapshots int64
 }
 
 // Total returns the total number of pruned rows across all blob tables.
 func (r PruneResult) Total() int64 {
-	return r.ActivityEvents + r.Patches + r.Progress + r.Checkpoints
+	return r.ActivityEvents + r.Patches + r.Progress + r.Checkpoints + r.ScorerSnapshots
 }
 
 const expiredRunBlobSubquery = `SELECT r.id FROM runs r
@@ -59,11 +60,27 @@ const expiredCheckpointSubquery = `SELECT r.id FROM runs r
       SELECT 1 FROM runs ar WHERE ar.ticket_id = t.id AND ar.status IN (?,?)
     )`
 
+const expiredScorerSnapshotSubquery = `SELECT r.id FROM runs r
+  JOIN tickets t ON t.id = r.ticket_id
+  WHERE r.status NOT IN (?,?)
+    AND r.ended_at IS NOT NULL
+    AND r.ended_at < ?
+    AND t.state NOT IN (?,?,?)
+    AND t.gate_waiting_since IS NULL
+    AND t.gate_step = ''
+    AND NOT EXISTS (
+      SELECT 1 FROM runs ar WHERE ar.ticket_id = t.id AND ar.status IN (?,?)
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM scorer_observations so WHERE so.parent_run_id = r.id AND so.status IN (?,?)
+    )`
+
 // PruneRunBlobs deletes aged payload blobs (run_activity_events, run_patches,
-// run_progress, and run_checkpoints) belonging to finished runs of inactive
-// tickets while preserving tickets, runs, run_stages, and all rows belonging
-// to active (working, waiting, pr_ready) tickets or tickets with an active
-// gate checkpoint.
+// run_progress, run_checkpoints, and run_scorer_snapshots) belonging to
+// finished runs of inactive tickets while preserving tickets, runs, run_stages,
+// scorer_observations, and all rows belonging to active (working, waiting,
+// pr_ready) tickets, tickets with an active gate checkpoint, or runs with an
+// active scorer evaluation.
 func (s *Store) PruneRunBlobs(ctx context.Context, policy RetentionPolicy) (PruneResult, error) {
 	if policy.BlobTTL <= 0 {
 		policy.BlobTTL = DefaultBlobRetention
@@ -114,6 +131,11 @@ func (s *Store) PruneRunBlobs(ctx context.Context, policy RetentionPolicy) (Prun
 			query: `DELETE FROM run_checkpoints WHERE run IN (` + expiredCheckpointSubquery + `)`,
 			args:  checkpointArgs,
 			count: &result.Checkpoints,
+		},
+		{
+			query: `DELETE FROM run_scorer_snapshots WHERE run_id IN (` + expiredScorerSnapshotSubquery + `)`,
+			args:  append(append([]any(nil), blobArgs...), ScorerQueued, ScorerRunning),
+			count: &result.ScorerSnapshots,
 		},
 	} {
 		res, err := s.q().ExecContext(ctx, target.query, target.args...)

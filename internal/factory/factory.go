@@ -392,16 +392,8 @@ func (f *Factory) PipelineSource(name string) string {
 // Every run carries the factory's files, so they share one size limit.
 const maxFactoryFiles = 4 << 20
 
-type loadOptions struct {
-	enableScorers bool
-}
-
 // Load reads and validates a factory directory.
 func Load(directory string) (*Factory, error) {
-	return load(directory, loadOptions{})
-}
-
-func load(directory string, opts loadOptions) (*Factory, error) {
 	factory := &Factory{Presets: map[string]Preset{}, Agents: map[string]harness.Agent{}}
 	layout, _, err := detectPipelineLayout(directory)
 	if err != nil {
@@ -439,14 +431,12 @@ func load(directory string, opts loadOptions) (*Factory, error) {
 	pipelineSources := map[string]string{}
 	switch layout {
 	case LayoutConsolidated:
-		if opts.enableScorers {
-			scorers, err := loadScorers(directory)
-			if err != nil {
-				return nil, fmt.Errorf("scorer: %w", err)
-			}
-			factory.Scorers = scorers
+		scorers, err := loadScorers(directory)
+		if err != nil {
+			return nil, fmt.Errorf("scorer: %w", err)
 		}
-		parsed, err := buildConsolidatedPresets(parsedFactory.decoded.Pipelines, factory.Agents, factory.Scorers, opts.enableScorers)
+		factory.Scorers = scorers
+		parsed, err := buildConsolidatedPresets(parsedFactory.decoded.Pipelines, factory.Agents, factory.Scorers)
 		if err != nil {
 			return nil, fmt.Errorf("pipeline: %w", err)
 		}
@@ -467,7 +457,7 @@ func load(directory string, opts loadOptions) (*Factory, error) {
 				if prev, exists := pipelineSources[name]; exists {
 					return fmt.Errorf("duplicate pipeline %q defined in both %s and %s", name, prev, relPath)
 				}
-				preset, err := parsePreset(name, body, factory.Agents, opts.enableScorers)
+				preset, err := parsePreset(name, body, factory.Agents)
 				if err != nil {
 					return err
 				}
@@ -1004,15 +994,15 @@ type presetYAML struct {
 	Steps       []presetStepYAML           `yaml:"steps"`
 }
 
-func parsePreset(name, body string, agents map[string]harness.Agent, allowScorers bool) (rawPreset, error) {
+func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset, error) {
 	var settings presetYAML
 	if err := config.DecodeStrict(name, []byte(body), &settings); err != nil {
 		return rawPreset{}, err
 	}
-	return buildRawPreset(name, settings, agents, nil, allowScorers, false)
+	return buildRawPreset(name, settings, agents, nil, false)
 }
 
-func buildRawPreset(name string, settings presetYAML, agents map[string]harness.Agent, availableScorers map[string]Scorer, allowScorers, consolidated bool) (rawPreset, error) {
+func buildRawPreset(name string, settings presetYAML, agents map[string]harness.Agent, availableScorers map[string]Scorer, consolidated bool) (rawPreset, error) {
 	timeout, err := parseDuration("timeout", settings.Timeout)
 	if err != nil {
 		return rawPreset{}, err
@@ -1061,9 +1051,6 @@ func buildRawPreset(name string, settings presetYAML, agents map[string]harness.
 		hasScorers bool
 	)
 	if settings.Scorers.Kind != 0 {
-		if !allowScorers {
-			return rawPreset{}, fmt.Errorf("unknown key scorers on line %d; remove or rename the unknown key", settings.Scorers.Line)
-		}
 		if !consolidated {
 			return rawPreset{}, fmt.Errorf("line %d: scorers is only supported in %s", settings.Scorers.Line, FactoryFileName)
 		}
