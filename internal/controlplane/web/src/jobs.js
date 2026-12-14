@@ -204,17 +204,21 @@ export function sourcesOf(tickets = []) {
   return orderSources(tickets.map(ticket => ticket.source));
 }
 
+// compareRepos orders repo names by UTF-16 code units, not by locale, so the
+// picker lists the same order whichever backend or browser locale is in use.
+const compareRepos = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
 // reposOf lists the repositories the jobs belong to, sorted so the filter's
 // options do not move about as jobs arrive.
 export function reposOf(tickets = []) {
-  return [...new Set(tickets.map(ticket => ticket.repo).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  return [...new Set(tickets.map(ticket => ticket.repo).filter(Boolean))].sort(compareRepos);
 }
 
 // normalizeRepos keeps the distinct, non-empty repo names from a saved or
 // chosen list, sorted so the same choice always makes the same request.
 export function normalizeRepos(repos) {
   if (!Array.isArray(repos)) return [];
-  return [...new Set(repos.filter(repo => typeof repo === "string" && repo.trim()))].sort((a, b) => a.localeCompare(b));
+  return [...new Set(repos.filter(repo => typeof repo === "string" && repo.trim()))].sort(compareRepos);
 }
 
 // repoFilterLabel is what the repo filter's button says for the chosen repos.

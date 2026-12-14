@@ -231,6 +231,9 @@ test("ticketsPath sends one repo param per chosen repository and none when all",
 test("repo helpers list, normalize and label repositories", () => {
   assert.deepEqual(reposOf([{ repo: "b/b" }, { repo: "a/a" }, { repo: "b/b" }, {}]), ["a/a", "b/b"]);
   assert.deepEqual(reposOf(), []);
+  // Order is by code unit, never by locale: uppercase sorts before lowercase.
+  assert.deepEqual(reposOf([{ repo: "b/b" }, { repo: "a/a" }, { repo: "B/a" }, { repo: "Z/z" }]), ["B/a", "Z/z", "a/a", "b/b"]);
+  assert.deepEqual(normalizeRepos(["b/b", "a/a", "B/a", "Z/z"]), ["B/a", "Z/z", "a/a", "b/b"]);
   assert.deepEqual(normalizeRepos(["b/b", "", "a/a", "b/b", 5, "  "]), ["a/a", "b/b"]);
   assert.deepEqual(normalizeRepos("not a list"), []);
   assert.deepEqual(normalizeRepos(null), []);

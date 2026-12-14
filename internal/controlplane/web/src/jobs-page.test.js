@@ -541,7 +541,7 @@ test("Repo filter picks several repos, clears, resets paging, persists, survives
   assert.deepEqual(new URL(last, "http://localhost").searchParams.getAll("repo"), ["acme/a", "acme/c"]);
   assert.equal(dom.window.localStorage.getItem("machinist-jobs-repos"), JSON.stringify(["acme/a", "acme/c"]));
   // Chips count only the chosen repos.
-  assert.match(document.querySelector('[data-filter="failed"]').textContent, /2/);
+  assert.equal(document.querySelector('[data-filter="failed"] .filter-chip-count').textContent, "2");
 
   // One repo shows its name.
   await act(async () => box("acme/c").click());
@@ -557,6 +557,21 @@ test("Repo filter picks several repos, clears, resets paging, persists, survives
   // Escape closes the panel and returns focus to the trigger.
   await act(async () => {
     box("acme/a").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  assert.equal(document.querySelector(".job-repo-filter-panel"), null);
+  assert.equal(document.activeElement, trigger());
+
+  // Clicking a checkbox that takes no focus (relatedTarget null) keeps the panel open.
+  await act(async () => trigger().click());
+  await act(async () => {
+    box("acme/b").focus();
+    box("acme/b").dispatchEvent(new window.FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+  });
+  assert.ok(document.querySelector(".job-repo-filter-panel"));
+  assert.equal(trigger().getAttribute("aria-expanded"), "true");
+  // Tabbing out to an element outside the filter closes it.
+  await act(async () => {
+    box("acme/b").dispatchEvent(new window.FocusEvent("focusout", { bubbles: true, relatedTarget: document.body }));
   });
   assert.equal(document.querySelector(".job-repo-filter-panel"), null);
 

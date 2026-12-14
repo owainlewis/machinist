@@ -172,7 +172,12 @@ export function RepoFilter({ repos, selected, onChange }) {
         buttonRef.current?.focus();
       }
     }}
-    onBlur={event => { if (open && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
+    onBlur={event => {
+      // Tab out closes the panel. A null relatedTarget (a click on a checkbox
+      // that Safari and Firefox on macOS do not focus) must not close it.
+      const next = event.relatedTarget;
+      if (open && next && !event.currentTarget.contains(next)) setOpen(false);
+    }}
   >
     <button
       type="button"
@@ -483,7 +488,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     const activeList = activeFetched.tickets;
     counts = activeFetched.counts || quickCounts(activeList, source, running);
     sources = activeFetched.sources || sourcesOf(activeList);
-    knownRepos = activeFetched.repos || reposOf(activeList);
+    knownRepos = activeFetched.repos ? normalizeRepos(activeFetched.repos) : reposOf(activeList);
     boardTickets = activeList;
     boardDoneTotal = activeFetched.view === "board" ? activeFetched.doneTotal : undefined;
     const orderedList = newestFirst(activeList);
