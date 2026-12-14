@@ -166,9 +166,9 @@ inputs:
     description: Optional note
     default: ""
 steps:
-  - &shared
-    name: checkout
-    timeout: 5m
+  - name: checkout
+    timeout: &shared 5m
+    idle_timeout: *shared
     run: checkout.sh
   - name: implement
     idle_timeout: 20m
@@ -192,9 +192,9 @@ inputs:
 on_merge:
   pipeline: notify
 steps:
-  - &shared
-    name: checkout
-    timeout: 5m
+  - name: checkout
+    timeout: &shared 7m
+    idle_timeout: *shared
     run: checkout.sh
   - name: deploy-staging
     run: deploy.sh "$MACHINIST_INPUT_ENVIRONMENT"
@@ -506,6 +506,31 @@ func TestMigrateRejectsConflictsAndInvalidInputsWithoutChanges(t *testing.T) {
 			},
 			want: `default_pipeline "default" is not in the factory`,
 		},
+		{
+			name: "combined factory.yaml exceeding 1 MiB fails closed before writes",
+			setup: func(t *testing.T) (string, MigrateOptions) {
+				padding := strings.Repeat("a", 600*1024)
+				body := "description: Large pipeline.\nsteps:\n  - name: work\n    run: |\n      echo " + padding + "\n"
+				dir := writeFiles(t, map[string]string{
+					"pipelines/one.yaml": body,
+					"pipelines/two.yaml": body,
+				})
+				return dir, MigrateOptions{Apply: true}
+			},
+			want: "exceeding the",
+		},
+		{
+			name: "mixed layout with unrelated backup dir does not misreport interrupted migration",
+			setup: func(t *testing.T) (string, MigrateOptions) {
+				unrelatedBackup := t.TempDir()
+				dir := writeFiles(t, map[string]string{
+					"factory.yaml":           "schema_version: \"1\"\npipelines:\n  default:\n    description: D.\n    steps:\n      - name: work\n        run: true\n",
+					"pipelines/default.yaml": "description: D.\nsteps:\n  - name: work\n    run: true\n",
+				})
+				return dir, MigrateOptions{Apply: false, BackupDir: unrelatedBackup}
+			},
+			want: "cannot mix factory.yaml with directory pipeline definitions",
+		},
 	}
 
 	for _, tc := range cases {
@@ -517,9 +542,26 @@ func TestMigrateRejectsConflictsAndInvalidInputsWithoutChanges(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Migrate() err = %v, want substring %q", err, tc.want)
 			}
+			if tc.name == "mixed layout with unrelated backup dir does not misreport interrupted migration" && strings.Contains(err.Error(), "previous migration appears interrupted") {
+				t.Fatalf("unexpected false-positive interrupted migration error: %v", err)
+			}
 			assertTreeUnchanged(t, dir, before)
 		})
 	}
+
+	t.Run("already consolidated factory with unrelated backup dir reports BackupExists=false", func(t *testing.T) {
+		unrelatedBackup := t.TempDir()
+		dir := writeFiles(t, map[string]string{
+			"factory.yaml": "schema_version: \"1\"\npipelines:\n  default:\n    description: D.\n    steps:\n      - name: work\n        run: true\n",
+		})
+		res, err := Migrate(dir, MigrateOptions{Apply: false, BackupDir: unrelatedBackup})
+		if err != nil {
+			t.Fatalf("Migrate() err = %v", err)
+		}
+		if !res.AlreadyConsolidated || res.BackupExists || len(res.RestoreCommands) != 0 {
+			t.Fatalf("res = %+v, want AlreadyConsolidated=true BackupExists=false RestoreCommands=empty", res)
+		}
+	})
 }
 
 func TestMigrateInterruptedWritesLeaveOriginalsRecoverable(t *testing.T) {
@@ -617,13 +659,18 @@ func TestMigrateInterruptedWritesLeaveOriginalsRecoverable(t *testing.T) {
 		}
 	})
 
-	t.Run("interrupted before manifest update leaves originals recoverable", func(t *testing.T) {
+	t.Run("interrupted before manifest update is detected on retry and leaves originals recoverable", func(t *testing.T) {
 		dir, files := makeDir(t)
 		_, err := migrateWithHooks(dir, MigrateOptions{Apply: true}, migrateHooks{
 			beforeManifestWrite: func(string) error { return errors.New("simulated manifest error") },
 		})
 		if err == nil || !strings.Contains(err.Error(), "migration interrupted") || !strings.Contains(err.Error(), "manifest.yaml") {
 			t.Fatalf("err = %v, want manifest interruption guidance", err)
+		}
+		// Re-running Migrate must detect the interrupted manifest update rather than reporting AlreadyConsolidated.
+		_, retryErr := Migrate(dir, MigrateOptions{Apply: false})
+		if retryErr == nil || !strings.Contains(retryErr.Error(), "previous migration appears interrupted before manifest.yaml was updated") {
+			t.Fatalf("retry Migrate err = %v, want interrupted manifest detection", retryErr)
 		}
 		backupDir := filepath.Join(dir, MigrationBackupDir)
 		runShellCommands(t, formatRestoreCommands(dir, backupDir, true, true, true))
@@ -844,6 +891,34 @@ pipelines:
 		}
 	})
 
+	t.Run("stale factory.yaml manifest entry is cleared so edited default stays FileEdited", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{
+			"pipelines/default.yaml": "description: Team edited default.\nsteps:\n  - name: work\n    run: echo custom-edit\n",
+			"scripts/check.sh":       "#!/bin/sh\necho check\n",
+		})
+		if err := WriteManifest(dir, Manifest{Files: map[string]string{
+			FactoryFileName:          HashBytes([]byte(shippedV2Factory)),
+			"pipelines/default.yaml": HashBytes(derivedV1),
+			"scripts/check.sh":       HashBytes([]byte("#!/bin/sh\necho check\n")),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Migrate(dir, MigrateOptions{Apply: true, Shipped: shippedV2})
+		if err != nil {
+			t.Fatalf("Migrate = %v", err)
+		}
+		if !res.ManifestUpdated || res.ManifestFactoryTracked {
+			t.Fatalf("manifest flags = (Updated:%v, Tracked:%v), want (true, false)", res.ManifestUpdated, res.ManifestFactoryTracked)
+		}
+		if !slices.Contains(res.ManifestRemovedKeys, FactoryFileName) {
+			t.Fatalf("ManifestRemovedKeys = %v, want %s included", res.ManifestRemovedKeys, FactoryFileName)
+		}
+		updates, err := CheckAgainst(dir, shippedV2)
+		if err != nil || !slices.Equal(updates, []FileUpdate{{Path: FactoryFileName, Status: FileEdited}}) {
+			t.Fatalf("CheckAgainst(v2) = (%+v, %v), want FileEdited (not hidden as FileCustomized)", updates, err)
+		}
+	})
+
 	t.Run("custom-only factory without default stays FileCustomized with no warning", func(t *testing.T) {
 		dir := writeFiles(t, map[string]string{
 			"pipelines/custom.yaml": "description: Custom only.\nsteps:\n  - name: work\n    run: true\n",
@@ -1000,6 +1075,37 @@ func TestMigrateRestorationForOlderBinary(t *testing.T) {
 	if !reflect.DeepEqual(olderPresets, preLoaded.Presets) {
 		t.Fatalf("older binary resolved presets differ from pre-migration")
 	}
+
+	// Leading-dash relative factory path also restores cleanly via "--" operand separator.
+	t.Run("leading-dash relative factory path restores cleanly", func(t *testing.T) {
+		parent := t.TempDir()
+		relFactory := "-team-factory"
+		absFactory := filepath.Join(parent, relFactory)
+		if err := os.MkdirAll(filepath.Join(absFactory, "pipelines"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		wantBody := "description: Dash path.\nsteps:\n  - name: work\n    run: true\n"
+		if err := os.WriteFile(filepath.Join(absFactory, "pipelines", "default.yaml"), []byte(wantBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		oldWD, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(parent); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(oldWD) })
+
+		dashRes, err := Migrate(relFactory, MigrateOptions{Apply: true})
+		if err != nil {
+			t.Fatalf("Migrate(%q) = %v", relFactory, err)
+		}
+		runShellCommands(t, dashRes.RestoreCommands)
+		if got, err := os.ReadFile(filepath.Join(relFactory, "pipelines", "default.yaml")); err != nil || string(got) != wantBody {
+			t.Fatalf("restored %s/pipelines/default.yaml = (%q, %v)", relFactory, got, err)
+		}
+	})
 }
 
 // loadAsOlderBinary simulates a pre-factory.yaml Machinist binary that reads

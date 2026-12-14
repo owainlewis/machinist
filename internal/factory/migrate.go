@@ -183,7 +183,7 @@ func migrateWithHooks(directory string, opts MigrateOptions, hooks migrateHooks)
 		}
 	}
 
-	proposedYAML, orderedNames, err := buildConsolidatedYAML(directory, sources, manifest, shipped)
+	proposedYAML, orderedNames, err := buildConsolidatedYAML(sources, shipped)
 	if err != nil {
 		return MigrateResult{}, err
 	}
@@ -349,6 +349,19 @@ func handleAlreadyConsolidated(directory, backupDir string, validate func(*Facto
 			return MigrateResult{}, err
 		}
 	}
+	isBackup, hasPipelines, hasPresets, hasManifest := inspectMigrationBackup(backupDir)
+	if isBackup {
+		manifest, exists, err := LoadManifest(directory)
+		if err == nil && exists && manifestTracksDirectoryPipeline(manifest) {
+			restoreCmds := formatRestoreCommands(directory, backupDir, hasPipelines, hasPresets, hasManifest)
+			return MigrateResult{}, fmt.Errorf(
+				"previous migration appears interrupted before %s was updated (it still tracks directory pipelines); originals are preserved in %s. To restore the original directory layout, run:\n  %s",
+				ManifestName,
+				backupDir,
+				strings.Join(restoreCmds, "\n  "),
+			)
+		}
+	}
 	names := slices.Sorted(maps.Keys(loaded.Presets))
 	res := MigrateResult{
 		AlreadyConsolidated: true,
@@ -358,21 +371,16 @@ func handleAlreadyConsolidated(directory, backupDir string, validate func(*Facto
 		Pipelines:           names,
 		Loaded:              loaded,
 	}
-	if info, err := os.Lstat(backupDir); err == nil && info.IsDir() {
+	if isBackup {
 		res.BackupExists = true
-		hasPipelines := dirExists(filepath.Join(backupDir, "pipelines"))
-		hasPresets := dirExists(filepath.Join(backupDir, "presets"))
-		hasManifest := fileExists(filepath.Join(backupDir, ManifestName))
-		if hasPipelines || hasPresets || hasManifest {
-			res.RestoreCommands = formatRestoreCommands(directory, backupDir, hasPipelines, hasPresets, hasManifest)
-		}
+		res.RestoreCommands = formatRestoreCommands(directory, backupDir, hasPipelines, hasPresets, hasManifest)
 	}
 	return res, nil
 }
 
 func detectInterruptedMigrationError(directory, backupDir string, layoutErr error) error {
-	info, err := os.Lstat(backupDir)
-	if err != nil || !info.IsDir() {
+	isBackup, hasPipelines, hasPresets, hasManifest := inspectMigrationBackup(backupDir)
+	if !isBackup {
 		return nil
 	}
 	factoryPath := filepath.Join(directory, FactoryFileName)
@@ -380,9 +388,6 @@ func detectInterruptedMigrationError(directory, backupDir string, layoutErr erro
 	if err != nil || !factoryInfo.Mode().IsRegular() {
 		return nil
 	}
-	hasPipelines := dirExists(filepath.Join(backupDir, "pipelines"))
-	hasPresets := dirExists(filepath.Join(backupDir, "presets"))
-	hasManifest := fileExists(filepath.Join(backupDir, ManifestName))
 	restoreCmds := formatRestoreCommands(directory, backupDir, hasPipelines, hasPresets, hasManifest)
 	return fmt.Errorf(
 		"previous migration appears interrupted (%v); originals are preserved in %s. To restore the original directory layout, run:\n  %s",
@@ -390,6 +395,19 @@ func detectInterruptedMigrationError(directory, backupDir string, layoutErr erro
 		backupDir,
 		strings.Join(restoreCmds, "\n  "),
 	)
+}
+
+func inspectMigrationBackup(backupDir string) (isBackup, hasPipelines, hasPresets, hasManifest bool) {
+	info, err := os.Lstat(backupDir)
+	if err != nil || !info.IsDir() {
+		return false, false, false, false
+	}
+	hasPipelines = dirExists(filepath.Join(backupDir, "pipelines"))
+	hasPresets = dirExists(filepath.Join(backupDir, "presets"))
+	hasManifest = fileExists(filepath.Join(backupDir, ManifestName))
+	hasNote := fileExists(filepath.Join(backupDir, "RESTORE.txt"))
+	isBackup = hasNote && (hasPipelines || hasPresets)
+	return isBackup, hasPipelines, hasPresets, hasManifest
 }
 
 func formatInterruptedApplyError(cause, backupDir string, restoreCmds []string) error {
@@ -533,7 +551,7 @@ func readSourcePipelineFiles(directory string, dirFiles []string) ([]sourcePipel
 	return sources, nil
 }
 
-func buildConsolidatedYAML(directory string, sources []sourcePipelineFile, manifest Manifest, shipped fs.FS) ([]byte, []string, error) {
+func buildConsolidatedYAML(sources []sourcePipelineFile, shipped fs.FS) ([]byte, []string, error) {
 	ordered := append([]sourcePipelineFile(nil), sources...)
 	sort.Slice(ordered, func(i, j int) bool {
 		if ordered[i].name == "default" {
@@ -711,6 +729,9 @@ func applyRenamedAliases(node *yaml.Node, renamed map[*yaml.Node]string) {
 }
 
 func verifyConsolidatedEquivalence(original *Factory, proposedYAML []byte) (*Factory, error) {
+	if len(proposedYAML) > maxFileBytes {
+		return nil, fmt.Errorf("generated %s is %d bytes, exceeding the %d-byte limit; keep the directory layout or shorten pipeline definitions before migrating", FactoryFileName, len(proposedYAML), maxFileBytes)
+	}
 	meta, rawPresets, err := parseFactoryFile(string(proposedYAML), original.Agents, nil, false)
 	if err != nil {
 		return nil, fmt.Errorf("verify generated %s: %w", FactoryFileName, err)
@@ -807,9 +828,14 @@ func planMigratedManifest(
 
 	next := Manifest{Files: make(map[string]string, len(manifest.Files)+1)}
 	var removedKeys []string
+	hadStaleFactoryKey := false
 	for _, rel := range slices.Sorted(maps.Keys(manifest.Files)) {
 		if strings.HasPrefix(rel, "pipelines/") || strings.HasPrefix(rel, "presets/") {
 			removedKeys = append(removedKeys, rel)
+			continue
+		}
+		if rel == FactoryFileName {
+			hadStaleFactoryKey = true
 			continue
 		}
 		next.Files[rel] = manifest.Files[rel]
@@ -853,6 +879,10 @@ func planMigratedManifest(
 			// Preserve FileEdited status so upgrade shows a diff and never
 			// overwrites local edits.
 		}
+	}
+	if hadStaleFactoryKey && !tracked {
+		removedKeys = append(removedKeys, FactoryFileName)
+		sort.Strings(removedKeys)
 	}
 
 	changed := !maps.Equal(manifest.Files, next.Files)
@@ -974,24 +1004,24 @@ func writeMigrationBackup(
 
 func formatRestoreCommands(factoryDir, backupDir string, hasPipelines, hasPresets, hasManifest bool) []string {
 	cmds := []string{
-		fmt.Sprintf("rm -f %s", shellQuotePath(filepath.Join(factoryDir, FactoryFileName))),
+		fmt.Sprintf("rm -f -- %s", shellQuotePath(filepath.Join(factoryDir, FactoryFileName))),
 	}
 	if hasPipelines {
-		cmds = append(cmds, fmt.Sprintf("mkdir -p %s && cp -R %s %s",
+		cmds = append(cmds, fmt.Sprintf("mkdir -p -- %s && cp -R -- %s %s",
 			shellQuotePath(filepath.Join(factoryDir, "pipelines")),
 			shellQuotePath(filepath.Join(backupDir, "pipelines")+string(filepath.Separator)+"."),
 			shellQuotePath(filepath.Join(factoryDir, "pipelines")+string(filepath.Separator)),
 		))
 	}
 	if hasPresets {
-		cmds = append(cmds, fmt.Sprintf("mkdir -p %s && cp -R %s %s",
+		cmds = append(cmds, fmt.Sprintf("mkdir -p -- %s && cp -R -- %s %s",
 			shellQuotePath(filepath.Join(factoryDir, "presets")),
 			shellQuotePath(filepath.Join(backupDir, "presets")+string(filepath.Separator)+"."),
 			shellQuotePath(filepath.Join(factoryDir, "presets")+string(filepath.Separator)),
 		))
 	}
 	if hasManifest {
-		cmds = append(cmds, fmt.Sprintf("cp %s %s",
+		cmds = append(cmds, fmt.Sprintf("cp -- %s %s",
 			shellQuotePath(filepath.Join(backupDir, ManifestName)),
 			shellQuotePath(filepath.Join(factoryDir, ManifestName)),
 		))

@@ -137,10 +137,20 @@ func buildMigrateApplyCommand(standalone bool, dir string, configChanged bool, c
 }
 
 func quoteCLIArg(arg string) string {
-	if strings.ContainsAny(arg, " \t'\"\\") {
-		return fmt.Sprintf("%q", arg)
+	if arg == "" {
+		return "''"
 	}
-	return arg
+	safe := true
+	for _, r := range arg {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || strings.ContainsRune("/._-:@", r)) {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return arg
+	}
+	return "'" + strings.ReplaceAll(arg, "'", "'\"'\"'") + "'"
 }
 
 func formatMigrateManifestSummary(result factory.MigrateResult) string {
