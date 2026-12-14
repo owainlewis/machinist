@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -282,87 +284,24 @@ func installFactory(directory string, output io.Writer) error {
 	if err := ensureDirectory(factoryDir); err != nil {
 		return err
 	}
-	layout, err := factory.DetectLayout(factoryDir)
+	starterFiles, err := factory.StarterFiles(factoryDir)
 	if err != nil {
 		return err
 	}
-	shipped := factory.Shipped()
-	keptConsolidated := false
-	if err := fs.WalkDir(shipped, ".", func(rel string, entry fs.DirEntry, err error) error {
-		if err != nil {
+	for _, rel := range slices.Sorted(maps.Keys(starterFiles)) {
+		if err := ensureSubdirectory(factoryDir, path.Dir(rel)); err != nil {
 			return err
-		}
-		if entry.IsDir() {
-			if rel == "." || rel == "pipelines" || rel == "presets" {
-				// Avoid creating an empty factory/pipelines or factory/presets
-				// directory on legacy or consolidated installations; parent
-				// directories are created when a file is actually installed.
-				return nil
-			}
-			return ensureDirectory(filepath.Join(factoryDir, filepath.FromSlash(rel)))
-		}
-		// Never introduce competing directory pipeline files into a consolidated factory.
-		if layout == factory.LayoutConsolidated && (strings.HasPrefix(rel, "pipelines/") || strings.HasPrefix(rel, "presets/")) {
-			if !keptConsolidated {
-				fmt.Fprintf(output, "kept %s/%s\n", starterFactory, factory.FactoryFileName)
-				keptConsolidated = true
-			}
-			return nil
-		}
-		// Never introduce a competing factory.yaml into a directory-layout factory.
-		if layout == factory.LayoutDirectory && rel == factory.FactoryFileName {
-			for _, existingRel := range []string{"pipelines/default.yaml", "presets/default.yaml"} {
-				existingPath := filepath.Join(factoryDir, filepath.FromSlash(existingRel))
-				if info, statErr := os.Lstat(existingPath); statErr == nil {
-					if !info.Mode().IsRegular() {
-						return fmt.Errorf("%s/%s already exists and is not a regular file", starterFactory, existingRel)
-					}
-					fmt.Fprintf(output, "kept %s/%s\n", starterFactory, existingRel)
-				} else if !errors.Is(statErr, fs.ErrNotExist) {
-					return fmt.Errorf("inspect existing %s/%s: %w", starterFactory, existingRel, statErr)
-				}
-			}
-			return nil
-		}
-		// If this is a legacy factory/presets/ installation, keep the existing
-		// preset file instead of creating a conflicting factory/pipelines/ copy.
-		if rest, ok := strings.CutPrefix(rel, "pipelines/"); ok {
-			targetPath := filepath.Join(factoryDir, filepath.FromSlash(rel))
-			if _, statErr := os.Lstat(targetPath); errors.Is(statErr, fs.ErrNotExist) {
-				legacyRel := "presets/" + rest
-				legacyPath := filepath.Join(factoryDir, filepath.FromSlash(legacyRel))
-				if info, legacyErr := os.Lstat(legacyPath); legacyErr == nil {
-					if !info.Mode().IsRegular() {
-						return fmt.Errorf("%s/%s already exists and is not a regular file", starterFactory, legacyRel)
-					}
-					fmt.Fprintf(output, "kept %s/%s\n", starterFactory, legacyRel)
-					return nil
-				} else if !errors.Is(legacyErr, fs.ErrNotExist) {
-					return fmt.Errorf("inspect existing %s/%s: %w", starterFactory, legacyRel, legacyErr)
-				}
-			} else if statErr != nil {
-				return fmt.Errorf("inspect existing %s/%s: %w", starterFactory, rel, statErr)
-			}
-		}
-		parent := filepath.Dir(filepath.Join(factoryDir, filepath.FromSlash(rel)))
-		if err := ensureDirectory(parent); err != nil {
-			return err
-		}
-		body, err := fs.ReadFile(shipped, rel)
-		if err != nil {
-			return fmt.Errorf("read default %s/%s: %w", starterFactory, rel, err)
 		}
 		installRel := starterFactory + "/" + rel
-		if _, err := installFile(directory, installRel, body, output); err != nil {
+		if _, err := installFile(directory, installRel, starterFiles[rel], output); err != nil {
 			return err
 		}
 		// Scripts are executable, so they can be run by hand too.
 		if strings.HasPrefix(rel, "scripts/") {
-			return os.Chmod(filepath.Join(directory, filepath.FromSlash(installRel)), 0o700)
+			if err := os.Chmod(filepath.Join(directory, filepath.FromSlash(installRel)), 0o700); err != nil {
+				return err
+			}
 		}
-		return nil
-	}); err != nil {
-		return err
 	}
 	written, err := factory.InitManifest(factoryDir)
 	if err != nil {
@@ -436,6 +375,23 @@ func installFile(root, name string, body []byte, output io.Writer) (bool, error)
 	}
 	fmt.Fprintf(output, "created %s\n", name)
 	return true, nil
+}
+
+func ensureSubdirectory(root, relDir string) error {
+	if relDir == "" || relDir == "." {
+		return nil
+	}
+	current := root
+	for _, part := range strings.Split(relDir, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		if err := ensureDirectory(current); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ensureDirectory(path string) error {
