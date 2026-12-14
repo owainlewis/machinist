@@ -562,6 +562,19 @@ func diffFactory(prev, next *factory.Factory) []string {
 		}
 	}
 
+	for _, name := range sortedUnionKeys(prev.Scorers, next.Scorers) {
+		oldScorer, hadOld := prev.Scorers[name]
+		newScorer, hasNew := next.Scorers[name]
+		switch {
+		case !hadOld && hasNew:
+			changed = append(changed, "scorer added: "+name)
+		case hadOld && !hasNew:
+			changed = append(changed, "scorer removed: "+name)
+		case !oldScorer.Equal(newScorer):
+			changed = append(changed, "scorer updated: "+name)
+		}
+	}
+
 	prevAutomations := indexAutomations(prev.Automations)
 	nextAutomations := indexAutomations(next.Automations)
 	for _, name := range sortedUnionKeys(prevAutomations, nextAutomations) {
@@ -629,6 +642,7 @@ func presetsEqual(a, b factory.Preset) bool {
 		slices.Equal(a.RunsOn, b.RunsOn) &&
 		maps.EqualFunc(a.Inputs, b.Inputs, inputsEqual) &&
 		slices.EqualFunc(a.OnMerge, b.OnMerge, triggerSpecsEqual) &&
+		slices.Equal(a.Scorers, b.Scorers) &&
 		slices.EqualFunc(a.Steps, b.Steps, stepsEqual)
 }
 

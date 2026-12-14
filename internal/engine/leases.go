@@ -17,6 +17,11 @@ func (e *Engine) expireLeases(ctx context.Context) error {
 	if expired > 0 {
 		e.logf("machinist: %d runs lost their lease and were interrupted\n", expired)
 	}
+	if expiredScorers, err := e.Store.ExpireScorerLeases(ctx); err != nil {
+		e.logf("machinist: scorer: expire leases: %v\n", err)
+	} else if expiredScorers > 0 {
+		e.logf("machinist: %d scorer evaluations lost their lease and were marked unavailable\n", expiredScorers)
+	}
 	e.pruneRunConfigs(ctx)
 	return nil
 }

@@ -591,9 +591,10 @@ type mcpJobDetail struct {
 	LatestRunID   string            `json:"latest_run_id,omitempty"`
 	Summary       string            `json:"summary,omitempty"`
 	LatestMessage string            `json:"latest_message,omitempty"`
-	Tokens        int64             `json:"tokens"`
-	CostUSD       *float64          `json:"cost_usd"`
-	CreatedBy     string            `json:"created_by"`
+	Tokens        int64                       `json:"tokens"`
+	CostUSD       *float64                    `json:"cost_usd"`
+	Scores        []tickets.ScorerObservation `json:"scores,omitempty"`
+	CreatedBy     string                      `json:"created_by"`
 	CreatedAt     time.Time         `json:"created_at"`
 	UpdatedAt     time.Time         `json:"updated_at"`
 }
@@ -1141,6 +1142,9 @@ func (s *Server) mcpJobDetail(ctx context.Context, ticket tickets.Ticket) (mcpJo
 		}
 	}
 	detail.Steps = buildMCPSteps(s.presetStepsForTicket(ticket), latestRun, startedSteps)
+	if scores, err := s.store.ScorerObservationsForTicket(ctx, ticket.ID); err == nil && len(scores) > 0 {
+		detail.Scores = scores
+	}
 	return detail, nil
 }
 

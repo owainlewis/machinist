@@ -56,9 +56,10 @@ type job struct {
 	CurrentStep string `json:"current_step"`
 	// Tokens and CostUSD add up what the job's ended runs reported. CostUSD is
 	// null until a run reports a cost.
-	Tokens    int64     `json:"tokens"`
-	CostUSD   *float64  `json:"cost_usd"`
-	CreatedBy string    `json:"created_by"`
+	Tokens    int64                       `json:"tokens"`
+	CostUSD   *float64                    `json:"cost_usd"`
+	Scores    []tickets.ScorerObservation `json:"scores,omitempty"`
+	CreatedBy string                      `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -243,6 +244,9 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request, _ string) {
 	if view.Children, err = s.childJobViews(r.Context(), ticket.ID, jobState); err != nil {
 		writeTicketError(w, err)
 		return
+	}
+	if scores, err := s.store.ScorerObservationsForTicket(r.Context(), ticket.ID); err == nil && len(scores) > 0 {
+		view.Scores = scores
 	}
 	writeJSON(w, http.StatusOK, view)
 }
