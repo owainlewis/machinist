@@ -158,6 +158,34 @@ func TestListTicketsFiltersByRepeatedRepoParam(t *testing.T) {
 		})
 	}
 
+	// The number of distinct repos is capped before any SQL runs.
+	repoQuery := func(distinct, extra int) string {
+		parts := []string{}
+		for i := 0; i < distinct; i++ {
+			parts = append(parts, fmt.Sprintf("repo=owner/r%03d", i))
+		}
+		for i := 0; i < extra; i++ {
+			parts = append(parts, "repo=owner/r000")
+		}
+		return "?" + strings.Join(parts, "&")
+	}
+	for _, test := range []struct {
+		name  string
+		query string
+		want  int
+	}{
+		{"100 distinct repos work", repoQuery(100, 0), http.StatusOK},
+		{"101 distinct repos are rejected", repoQuery(101, 0), http.StatusBadRequest},
+		{"101 values but 50 distinct work", repoQuery(50, 51), http.StatusOK},
+	} {
+		response, body := f.call(t, http.MethodGet, "/api/v1/tickets"+test.query, f.token, nil)
+		if response.StatusCode != test.want {
+			t.Fatalf("%s: status %d, want %d: %s", test.name, response.StatusCode, test.want, body)
+		}
+		if test.want == http.StatusBadRequest && !strings.Contains(string(body), "at most 100 times") {
+			t.Fatalf("%s: body %s", test.name, body)
+		}
+	}
 	// The repos list adds no access: the list route keeps its read scope and role.
 	operator := f.newToken(t, "alice", tickets.RoleOperator)
 	runnerToken := f.newToken(t, "runner-2", tickets.RoleRunner)

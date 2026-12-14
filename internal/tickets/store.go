@@ -1312,6 +1312,13 @@ type TicketPage struct {
 	Repos []string `json:"repos"`
 }
 
+// MaxFilterRepos caps the distinct repos one filter may select, so the
+// number of bound SQL arguments stays far below the SQLite and PostgreSQL limits.
+const MaxFilterRepos = 100
+
+// FilterRepoCount returns how many distinct, non-blank repos a filter selects.
+func FilterRepoCount(filter TicketFilter) int { return len(filterRepos(filter)) }
+
 // filterRepos returns the distinct, non-blank repos a filter selects, in the
 // order given, merging the single Repo field with Repos.
 func filterRepos(filter TicketFilter) []string {
