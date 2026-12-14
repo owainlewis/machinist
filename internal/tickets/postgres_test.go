@@ -582,17 +582,42 @@ func TestPostgresMigrationV12AddsHotQueryIndexes(t *testing.T) {
 }
 
 func TestPostgresMigrationV13AddsEventTypeIndex(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 13 {
-		t.Fatalf("latest postgres migration = v%d, want v13", last.version)
+	var found *postgresMigration
+	for i := range postgresMigrations {
+		if postgresMigrations[i].version == 13 {
+			found = &postgresMigrations[i]
+			break
+		}
 	}
-	joined := strings.Join(last.statements, "\n")
+	if found == nil {
+		t.Fatal("missing postgres migration v13")
+	}
+	joined := strings.Join(found.statements, "\n")
 	for _, want := range []string{
 		`ALTER TABLE run_activity_events ADD COLUMN IF NOT EXISTS event_type TEXT NOT NULL DEFAULT ''`,
 		`idx_run_activity_events_step_started`,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v13 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV14AddsScorerTables(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 14 {
+		t.Fatalf("latest postgres migration = v%d, want v14", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`CREATE TABLE IF NOT EXISTS run_scorer_snapshots`,
+		`CREATE TABLE IF NOT EXISTS scorer_observations`,
+		`idx_scorer_observations_run_scorer`,
+		`idx_scorer_observations_ticket`,
+		`idx_scorer_observations_status`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v14 migration missing %q:\n%s", want, joined)
 		}
 	}
 }
