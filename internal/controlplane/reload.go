@@ -451,6 +451,7 @@ func githubIssuesPollerChanged(prevCfg config.Config, prevAppHash [32]byte, prev
 		prev.InProgressLabel != next.InProgressLabel ||
 		!slices.Equal(prev.AllowedUsers, next.AllowedUsers) ||
 		effectiveGitHubIssuesPreset(prevCfg) != effectiveGitHubIssuesPreset(nextCfg) ||
+		prev.Base != next.Base ||
 		!slices.Equal(effectiveGitHubIssuesRepositories(prevCfg), effectiveGitHubIssuesRepositories(nextCfg)) ||
 		prev.PollInterval() != next.PollInterval() ||
 		prev.EffectiveMaxJobsPerHour() != next.EffectiveMaxJobsPerHour() ||
@@ -483,6 +484,9 @@ func diffGitHubIssues(prevCfg, nextCfg config.Config) string {
 	}
 	if prev.EffectivePipeline() != next.EffectivePipeline() {
 		fields = append(fields, "pipeline")
+	}
+	if prev.Base != next.Base {
+		fields = append(fields, "base")
 	}
 	if prev.PollInterval() != next.PollInterval() {
 		fields = append(fields, "poll_seconds")

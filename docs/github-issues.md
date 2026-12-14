@@ -42,6 +42,7 @@ github_issues:
     - your-github-login
   # repositories: [owner/app]     # optional subset of github.repositories
   # pipeline: default             # optional; defaults to server.default_pipeline
+  # base: release/next            # optional; defaults to each repository's default branch
   # in_progress_label: in-progress
   # poll_seconds: 60
   # max_jobs_per_hour: 10
@@ -53,6 +54,7 @@ github_issues:
 | `allowed_users` | Required non-empty list of GitHub logins (matched case-insensitively) allowed to trigger jobs by applying `label` and to restart jobs with follow-up comments |
 | `repositories` | Optional subset of `github.repositories` to watch. Defaults to every repository in `github.repositories` |
 | `pipeline` | Default pipeline for GitHub Issues jobs (legacy alias: `preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`). Can be overridden per issue with a `pipeline:<name>` label |
+| `base` | Optional branch GitHub Issues jobs start from and open pull requests against, such as `release/next`. Defaults to each repository's default branch. Can be overridden per issue with a `base:<branch>` label. Startup rejects an invalid branch name |
 | `in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns without a pull request, fails, or finishes. Must differ from `label` |
 | `poll_seconds` | Seconds between polls. Minimum `10`, defaults to `60` |
 | `max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start in any rolling hour. Defaults to `10` |
@@ -114,6 +116,20 @@ case-insensitively on the prefix with whitespace trimmed), such as `pipeline:spe
   (once per trigger labeling, not on every poll or edit).
 - Once you update or remove the label so it resolves to a valid pipeline, Machinist picks the issue
   up on the next poll.
+
+## Choose a base branch per issue
+
+By default, jobs branch from and open pull requests against the repository's default branch, or
+`github_issues.base` if set. To target another branch for a specific issue, add a `base:<branch>`
+label alongside the trigger label, such as `base:release/next` (prefix matched case-insensitively,
+whitespace trimmed). The label wins over `github_issues.base`.
+
+- Repeating the same branch is fine. If an issue has `base:` labels naming different branches, or a
+  label that is empty or not a valid git branch name, Machinist does not start a job and does not
+  fall back to the configured base. Instead, it comments on the issue explaining why (once per
+  trigger labeling).
+- The label is read when the job starts. Adding or changing it on an issue that already has a job
+  does not change that job.
 
 ## What Machinist does in GitHub Issues
 

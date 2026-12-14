@@ -606,3 +606,22 @@ github_issues:
 		}
 	}
 }
+
+func TestGitHubIssuesBaseConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	t.Setenv(GitHubTokenEnv, "ghp_test_token")
+	header := "github:\n  handle: machinist-bot\n  repositories: [owner/one]\ngithub_issues:\n  allowed_users: [alice]\n"
+	writeTestFile(t, path, header+"  base: \" release/next \"\n")
+	loaded, err := LoadConfig(path)
+	if err != nil || loaded.GitHubIssues.Base != "release/next" {
+		t.Fatalf("valid base = %q, err = %v", loaded.GitHubIssues.Base, err)
+	}
+	writeTestFile(t, path, header)
+	if loaded, err = LoadConfig(path); err != nil || loaded.GitHubIssues.Base != "" {
+		t.Fatalf("omitted base = %q, err = %v", loaded.GitHubIssues.Base, err)
+	}
+	writeTestFile(t, path, header+"  base: a..b\n")
+	if _, err = LoadConfig(path); err == nil || !strings.Contains(err.Error(), "github_issues: base") {
+		t.Fatalf("invalid base err = %v, want github_issues: base error", err)
+	}
+}

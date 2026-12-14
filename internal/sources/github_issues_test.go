@@ -1206,3 +1206,94 @@ func TestCommunityRepository(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubIssuesBaseLabelMatrix(t *testing.T) {
+	tests := []struct {
+		name       string
+		labels     []string
+		configBase string
+		wantBase   string
+		wantJob    bool
+		wantError  string // substring expected in the single error comment
+	}{
+		{name: "BaseNoneConfigEmpty", wantJob: true, wantBase: ""},
+		{name: "BaseNoneConfigSet", configBase: "x", wantJob: true, wantBase: "x"},
+		{name: "BaseLabelOnly", labels: []string{"base:y"}, wantJob: true, wantBase: "y"},
+		{name: "BaseLabelBeatsConfig", labels: []string{" Base: y "}, configBase: "x", wantJob: true, wantBase: "y"},
+		{name: "BaseTwoDistinctRejected", labels: []string{"base:y", "base:z"}, configBase: "x", wantError: "multiple conflicting base labels"},
+		{name: "BaseSameValueTwice", labels: []string{"base:release/next", "BASE:release/next"}, configBase: "x", wantJob: true, wantBase: "release/next"},
+		{name: "BaseInvalidRejectedNoConfigFallback", labels: []string{"base:a..b"}, configBase: "x", wantError: "base_branch"},
+		{name: "BaseEmptyLabelRejected", labels: []string{"base:"}, configBase: "x", wantError: "does not name a base branch"},
+		{name: "BaseValidWithConflictingPipelineRejected", labels: []string{"base:y", "pipeline:fast", "preset:default"}, wantError: "multiple conflicting pipeline labels"},
+		{name: "BaseInvalidWithConflictingPipelineRejected", labels: []string{"base:-bad", "pipeline:fast", "preset:default"}, wantError: "conflicting"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newGHPolling(t, "owner/repo")
+			p.poller.Rules.Base = tc.configBase
+			p.poll(t)
+			p.now = p.now.Add(time.Minute)
+			issue := p.fake.addIssue("owner/repo", 301, "Base issue", "Body", "machinist", "alice", p.now)
+			issue.labels = append(issue.labels, tc.labels...)
+			p.poll(t)
+
+			listed := p.tickets(t)
+			comments := p.fake.issueComments("owner/repo", 301)
+			if tc.wantJob {
+				if len(listed) != 1 || listed[0].BaseBranch != tc.wantBase {
+					t.Fatalf("tickets = %+v, want one job with base %q", listed, tc.wantBase)
+				}
+				if strings.Contains(strings.Join(comments, "\n"), "cannot start") {
+					t.Fatalf("comments = %q, want no rejection", comments)
+				}
+				return
+			}
+			if len(listed) != 0 {
+				t.Fatalf("rejected issue started jobs: %+v", listed)
+			}
+			if len(comments) < 1 || !strings.Contains(strings.Join(comments, "\n"), tc.wantError) {
+				t.Fatalf("comments = %q, want one containing %q", comments, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestGitHubIssuesBaseLabelDoesNotBypassDedupe(t *testing.T) {
+	p := newGHPolling(t, "owner/repo")
+	p.poll(t)
+	p.now = p.now.Add(time.Minute)
+	issue := p.fake.addIssue("owner/repo", 302, "Dedupe", "Body", "machinist", "alice", p.now)
+	p.poll(t)
+	if listed := p.tickets(t); len(listed) != 1 || listed[0].BaseBranch != "" {
+		t.Fatalf("first poll tickets = %+v", listed)
+	}
+	p.now = p.now.Add(time.Minute)
+	p.fake.mu.Lock()
+	issue.labels = append(issue.labels, "base:release/next")
+	issue.updatedAt = p.now
+	p.fake.mu.Unlock()
+	p.poll(t)
+	if listed := p.tickets(t); len(listed) != 1 || listed[0].BaseBranch != "" {
+		t.Fatalf("tickets after base label on existing job = %+v, want the original job only", listed)
+	}
+}
+
+func TestBaseFromLabelsAndDecide(t *testing.T) {
+	rules := TrackerRules{AllowedUsers: []string{"alice"}, Preset: "default", Repositories: []string{"owner/repo"}, Base: "x"}
+	got, reason := rules.Decide(Assignment{Key: "k", Repo: "owner/repo", Actor: "alice", Labels: []string{"base:y"}})
+	if reason != "" || got.baseBranch != "y" {
+		t.Fatalf("Decide with label = %+v, %q", got, reason)
+	}
+	got, reason = rules.Decide(Assignment{Key: "k", Repo: "owner/repo", Actor: "alice"})
+	if reason != "" || got.baseBranch != "x" {
+		t.Fatalf("Decide with config default = %+v, %q", got, reason)
+	}
+	if _, reason = rules.Decide(Assignment{Key: "k", Repo: "owner/repo", Actor: "alice", Labels: []string{"base:y", "base:z"}}); reason == "" {
+		t.Fatal("Decide accepted conflicting base labels")
+	}
+	for _, bad := range []string{"", "a b", "a..b", "-a", "/a", "a/", "a~", "a^", "a:b", "a?", "a*", "a[", `a\b`, "a@{b", "a.", "a.lock", "a/b.lock"} {
+		if _, err := baseFromLabels([]string{"base:" + bad}); err == nil {
+			t.Errorf("baseFromLabels accepted %q", bad)
+		}
+	}
+}
