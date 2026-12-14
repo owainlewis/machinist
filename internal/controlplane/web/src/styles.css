@@ -224,6 +224,21 @@ a.source:hover span { text-decoration: underline; }
 .filter-chip[aria-pressed="true"] { background: color-mix(in srgb, var(--primary) 16%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 50%, var(--border)); color: var(--foreground); }
 .filter-chip-count { min-width: 17px; border-radius: 999px; background: var(--muted); padding: 0 5px; color: var(--faint); font-size: 11px; line-height: 17px; text-align: center; font-variant-numeric: tabular-nums; }
 .filter-chip[aria-pressed="true"] .filter-chip-count { background: color-mix(in srgb, var(--primary) 28%, var(--surface)); color: var(--foreground); }
+.job-select-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.job-repo-filter { position: relative; width: 210px; }
+.job-repo-filter-button { display: flex; align-items: center; min-height: 30px; padding-block: 4px; padding-right: 34px; font-size: 12.5px; text-align: left; cursor: pointer; }
+.job-repo-filter-button .select-field-chevron { pointer-events: none; }
+.job-repo-filter-button:focus-visible { border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
+.job-repo-filter-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-repo-filter-panel { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; width: max(100%, 280px); max-width: min(360px, calc(100vw - 32px)); max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); box-shadow: var(--shadow-xs), 0 8px 24px rgb(0 0 0 / .28); padding: 6px; }
+.job-repo-filter-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 6px; }
+.job-repo-filter-head .link-button { font-size: 12.5px; }
+.job-repo-filter-head .link-button:disabled { color: var(--faint); text-decoration: none; cursor: default; }
+.job-repo-filter-list { margin: 0; padding: 0; list-style: none; }
+.job-repo-filter-option { display: flex; align-items: center; gap: 8px; border-radius: 6px; padding: 6px; font-size: 12.5px; cursor: pointer; overflow-wrap: anywhere; }
+.job-repo-filter-option:hover { background: var(--muted); }
+.job-repo-filter-option:has(input:focus-visible) { outline: 2px solid var(--ring); outline-offset: -2px; }
+.job-repo-filter-empty { margin: 0; padding: 6px; color: var(--muted-foreground); font-size: 12.5px; }
 .source-filter { width: 172px; }
 .source-filter .field-control { min-height: 30px; padding-block: 4px; font-size: 12.5px; }
 .link-button { color: var(--info); text-decoration: underline; }
@@ -625,6 +640,9 @@ a.source:hover span { text-decoration: underline; }
   .runner-jobs a { flex-basis: 100%; }
   .jobs .job-detail, .jobs thead { display: none; }
   .source-filter { width: 100%; }
+  .job-select-filters { width: 100%; flex-wrap: nowrap; }
+  .job-select-filters > * { flex: 1 1 0; min-width: 0; width: auto; }
+  .job-repo-filter-panel { max-width: calc(100vw - 32px); }
 }
 @media (max-width: 767px) {
   .jobs .job-pr, .jobs .job-risk { display: none; }
@@ -993,6 +1011,7 @@ a.source:hover span { text-decoration: underline; }
 .skeleton-control { width: 100%; height: 36px; border-radius: 8px; }
 .skeleton-repo-filter { width: 210px; height: 34px; border-radius: 8px; }
 .skeleton-source-filter { width: 172px; height: 30px; border-radius: 8px; }
+.skeleton-job-repo-filter { width: 210px; height: 30px; border-radius: 8px; }
 .skeleton-chip { width: 78px; height: 25px; border-radius: 999px; }
 .skeleton-textarea { width: 100%; height: 160px; border-radius: 8px; }
 .skeleton-stat-tile { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: var(--specular); padding: 13px 15px; }
@@ -1022,7 +1041,7 @@ a.source:hover span { text-decoration: underline; }
   .skeleton-runner-row { display: flex; flex-wrap: wrap; gap: 8px 16px; }
   .skeleton-runner-row > :first-child { flex-basis: 100%; }
   .skeleton-runner-row > :last-child { margin-left: auto; }
-  .skeleton-source-filter { width: 100%; }
+  .skeleton-source-filter, .skeleton-job-repo-filter { width: 100%; flex: 1 1 0; }
   .skeleton-table-head { display: none; }
   .skeleton-hide-narrow { display: none; }
 }

@@ -70,7 +70,7 @@ func (s *Server) createTicket(w http.ResponseWriter, r *http.Request, tokenName 
 func (s *Server) listTickets(w http.ResponseWriter, r *http.Request, _ string) {
 	query := r.URL.Query()
 	filter := tickets.TicketFilter{
-		Repo:   query.Get("repo"),
+		Repos:  query["repo"],
 		Source: query.Get("source"),
 	}
 	if rawState := strings.TrimSpace(query.Get("state")); rawState != "" {
