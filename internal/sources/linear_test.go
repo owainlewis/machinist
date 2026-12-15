@@ -1463,6 +1463,28 @@ func TestLinearPipelineLabelRouting(t *testing.T) {
 	}
 }
 
+func TestLinearBaseLabelRoutingAndRejection(t *testing.T) {
+	p := newPolling(t)
+	p.poll(t)
+	p.now = p.now.Add(time.Minute)
+
+	p.linear.delegate("branch", "ENG", "owain", p.now)
+	p.linear.setLabels("branch", " Base: release/next ")
+
+	p.linear.delegate("badbase", "ENG", "owain", p.now.Add(time.Second))
+	p.linear.setLabels("badbase", "base:a..b")
+
+	p.poll(t)
+
+	listed := p.tickets(t)
+	if len(listed) != 1 || listed[0].Title != "Fix branch" || listed[0].BaseBranch != "release/next" {
+		t.Fatalf("tickets = %+v, want one job targeting release/next", listed)
+	}
+	if comments := p.linear.news("badbase"); len(comments) != 1 || !strings.Contains(comments[0], "base:<branch>") {
+		t.Fatalf("badbase comments = %q, want one invalid base comment", comments)
+	}
+}
+
 func TestLinearPipelineLabelValidationErrorsAndDedup(t *testing.T) {
 	p := newPolling(t)
 	presets := map[string]factory.Preset{
