@@ -189,6 +189,18 @@ the prefix with whitespace trimmed), such as `pipeline:spec-and-build` or
 - Once you update or remove the label so it resolves to a valid pipeline, Machinist picks the issue
   up on the next poll.
 
+## Choose a base branch per issue
+
+By default, Linear jobs branch from and open pull requests against the repository's default branch.
+To target another branch for a specific issue, add a `base:<branch>` label to the issue, such as
+`base:release/next` (prefix matched case-insensitively, whitespace trimmed).
+
+- Repeating the same branch is fine. If an issue has `base:` labels naming different branches, or a
+  label that is empty or not a valid git branch name, Machinist does not start a job. Instead, it
+  comments on the issue explaining why (once per assignment).
+- The label is read when the job starts. Adding or changing it on an issue that already has a job
+  does not change that job.
+
 ## What Machinist does in Linear
 
 Machinist writes to Linear itself. The agent gets no Linear access.

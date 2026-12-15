@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +97,109 @@ func TestListTicketsFiltersNewestFirst(t *testing.T) {
 	}
 	if none := list("?repo=other/repo"); len(none) != 0 {
 		t.Fatalf("none = %+v", none)
+	}
+}
+
+func TestListTicketsFiltersByRepeatedRepoParam(t *testing.T) {
+	f := newFixture(t)
+	f.server.intake.Repositories = []string{"owner/a", "owner/b", "owner/c"}
+	for _, repo := range []string{"owner/a", "owner/b", "owner/c"} {
+		response, body := f.call(t, http.MethodPost, "/api/v1/tickets", f.token, sources.AssignRequest{RequestID: "r-" + repo, Repo: repo, Title: "T", Body: "Do it"})
+		if response.StatusCode != http.StatusCreated {
+			t.Fatalf("status = %d: %s", response.StatusCode, body)
+		}
+	}
+	type page struct {
+		Tickets []tickets.Ticket `json:"tickets"`
+		Repos   []string         `json:"repos"`
+	}
+	list := func(token, query string) (int, page) {
+		t.Helper()
+		response, body := f.call(t, http.MethodGet, "/api/v1/tickets"+query, token, nil)
+		var got page
+		if response.StatusCode == http.StatusOK {
+			if err := json.Unmarshal(body, &got); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return response.StatusCode, got
+	}
+	reposOf := func(p page) []string {
+		out := []string{}
+		for _, ticket := range p.Tickets {
+			out = append(out, ticket.Repo)
+		}
+		sort.Strings(out)
+		return out
+	}
+	allRepos := []string{"owner/a", "owner/b", "owner/c"}
+	for _, test := range []struct {
+		name, query string
+		want        []string
+	}{
+		{"no repo means all", "", allRepos},
+		{"single repo as before", "?repo=owner/b", []string{"owner/b"}},
+		{"repeated repo", "?repo=owner/a&repo=owner/c", []string{"owner/a", "owner/c"}},
+		{"repeated repo on the board view", "?view=board&repo=owner/a&repo=owner/c", []string{"owner/a", "owner/c"}},
+		{"empty repo values are ignored", "?repo=&repo=owner/b&repo=", []string{"owner/b"}},
+		{"only empty repo values", "?repo=", allRepos},
+		{"unknown repo", "?repo=owner/none", []string{}},
+		{"odd characters are inert", "?repo=owner/a%27%29%3B--&repo=owner/b", []string{"owner/b"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			status, got := list(f.token, test.query)
+			if status != http.StatusOK || !reflect.DeepEqual(reposOf(got), test.want) {
+				t.Fatalf("status %d repos %v, want %v", status, reposOf(got), test.want)
+			}
+			// The picker list is never narrowed by the selection.
+			if !reflect.DeepEqual(got.Repos, allRepos) {
+				t.Fatalf("repos = %v, want %v", got.Repos, allRepos)
+			}
+		})
+	}
+
+	// The number of distinct repos is capped before any SQL runs.
+	repoQuery := func(distinct, extra int) string {
+		parts := []string{}
+		for i := 0; i < distinct; i++ {
+			parts = append(parts, fmt.Sprintf("repo=owner/r%03d", i))
+		}
+		for i := 0; i < extra; i++ {
+			parts = append(parts, "repo=owner/r000")
+		}
+		return "?" + strings.Join(parts, "&")
+	}
+	for _, test := range []struct {
+		name  string
+		query string
+		want  int
+	}{
+		{"100 distinct repos work", repoQuery(100, 0), http.StatusOK},
+		{"101 distinct repos are rejected", repoQuery(101, 0), http.StatusBadRequest},
+		{"101 values but 50 distinct work", repoQuery(50, 51), http.StatusOK},
+	} {
+		response, body := f.call(t, http.MethodGet, "/api/v1/tickets"+test.query, f.token, nil)
+		if response.StatusCode != test.want {
+			t.Fatalf("%s: status %d, want %d: %s", test.name, response.StatusCode, test.want, body)
+		}
+		if test.want == http.StatusBadRequest && !strings.Contains(string(body), "at most 100 times") {
+			t.Fatalf("%s: body %s", test.name, body)
+		}
+	}
+	// The repos list adds no access: the list route keeps its read scope and role.
+	operator := f.newToken(t, "alice", tickets.RoleOperator)
+	runnerToken := f.newToken(t, "runner-2", tickets.RoleRunner)
+	if status, got := list(operator, "?repo=owner/a&repo=owner/b"); status != http.StatusOK || len(got.Tickets) != 2 || !reflect.DeepEqual(got.Repos, allRepos) {
+		t.Fatalf("operator = %d %+v", status, got)
+	}
+	for name, token := range map[string]string{"runner role": runnerToken, "no token": "", "bad token": "nope"} {
+		response, body := f.call(t, http.MethodGet, "/api/v1/tickets?repo=owner/a", token, nil)
+		if response.StatusCode != http.StatusForbidden && response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s = %d: %s", name, response.StatusCode, body)
+		}
+		if strings.Contains(string(body), "owner/") {
+			t.Fatalf("%s leaked repos: %s", name, body)
+		}
 	}
 }
 
