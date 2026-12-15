@@ -57,6 +57,7 @@ In each RSI PR, include exact checks, independent review verdict, any `Not verif
 
 ## Safety and circuit breakers
 
+- **Fail-closed RSI merge policy:** Leave RSI PRs open for human review by default unless squash-merge is explicitly authorized for that session with branch protection, independent review, resolved threads, and all required CI checks passing. Never merge with failing or pending checks.
 - **Merge authority is separate from deploy authority:** Never trigger production deploys from an RSI prompt unless explicitly authorized with clean backups, an idle-job check, health verification, and automated rollback. Note that merging to `main` triggers `.github/workflows/deploy-gke.yml` once CI passes, which is why Mode 1 defaults to `rsi-observe` (`MACHINIST_AUTO_MERGE=false`).
 - **Operator pause on consecutive failures:** Machinist does not auto-pause failing schedules today. If 2 consecutive scheduled RSI runs fail or close without merge, disable or pause the automation until a human inspects the baseline.
 - **No fluff PRs:** Shipping zero PRs on a tick is always better than shipping a cosmetic diff.

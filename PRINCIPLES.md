@@ -11,6 +11,7 @@
 - Accept local duplication until the shared behavior is clear. A single-implementation interface should protect a real boundary or enable isolated testing.
 - Add configuration only when a second behavior is needed. Justify new dependencies against the standard library and existing packages.
 - Split files along domain boundaries. Avoid pass-through wrappers that only shorten a file.
+- Fail closed on auth, role checks, sandbox isolation, merge decisions, and missing or invalid review, gate, or checkpoint data.
 - Keep SQLite and PostgreSQL behavior equivalent. Keep queries indexed and transactions short. Target live updates within about a second without increasing polling load.
 
 ## Verification
