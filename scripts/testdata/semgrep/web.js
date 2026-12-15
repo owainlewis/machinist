@@ -2,7 +2,7 @@ function async_for_each() {
   // ruleid: async-for-each
   items.forEach(async x => { await save(x); });
   // ok: async-for-each
-  items.forEach(x => save(x)); return Promise.all(items.map(async x => save(x)));
+  return Promise.all(items.map(async x => save(x)));
 }
 
 function async_effect() {
@@ -16,7 +16,7 @@ function timestamp_or_now() {
   // ruleid: timestamp-or-now
   const t = Date.parse(value) || Date.now();
   // ok: timestamp-or-now
-  const t = Number.isFinite(parsed) ? parsed : Date.now();
+  const checked = Number.isFinite(parsed) ? parsed : Date.now();
 }
 
 function array_sort_in_render() {
@@ -26,26 +26,27 @@ function array_sort_in_render() {
   [...props.jobs].sort(compare);
 }
 
-function floating_fetch_json() {
+async function floating_fetch_json() {
   // ruleid: floating-fetch-json
   return response.json().items;
   // ok: floating-fetch-json
-  response.json().catch(report); return (await response.json()).items;
+  return (await other.json().catch(report)).items;
 }
 
 function overlapping_refresh() {
   // ruleid: overlapping-refresh
-  const timer = window.setInterval(refresh,1000);
-  window.addEventListener("focus",refresh);
+  const timer = window.setInterval(refresh, 1000);
+  window.addEventListener("focus", refresh);
   // ok: overlapping-refresh
-  window.setInterval(tick,1000); window.addEventListener("focus",other);
+  window.setInterval(tick, 1000);
+  window.addEventListener("focus", other);
 }
 
 function one_way_mounted_flag() {
   // ruleid: one-way-mounted-flag
   useEffect(() => () => { mounted.current = false; }, []);
   // ok: one-way-mounted-flag
-  useEffect(() => { mounted.current=true; return () => { mounted.current=false; }; }, []);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 }
 
 function interval_async() {
@@ -69,21 +70,25 @@ function utc_day_shift() {
   return new Date(day).toLocaleDateString("en",{timeZone:"UTC"});
 }
 
-function promise_array() {
-  async function saveAll(){
+async function promise_array() {
   // ruleid: promise-array
   return await items.map(save);
-  }
-  // ok: promise-array
-  async function done(){ return await Promise.all(items.map(save)); }
 }
 
-function fetch_before_status() {
-  async function load(){
+async function await_all() {
+  // ok: promise-array
+  return await Promise.all(items.map(save));
+}
+
+async function fetch_before_status() {
   // ruleid: fetch-before-status
   const r = await fetch(path);
   return r.json();
-  }
+}
+
+async function check_status() {
   // ok: fetch-before-status
-  async function get(){ const r = await fetch(path); if(!r.ok) throw Error(); return r.json(); }
+  const r = await fetch(path);
+  if (!r.ok) throw Error();
+  return r.json();
 }

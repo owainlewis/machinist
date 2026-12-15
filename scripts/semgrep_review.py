@@ -56,8 +56,11 @@ def current():
     paths = defaultdict(list)
     for path in git("ls-files", "-z", "--", *TARGETS).decode().split("\0"):
         name = group(path)
-        if name and Path(path).is_file() and not Path(path).is_symlink():
-            paths[name].append(path)
+        if not name:
+            continue
+        if Path(path).is_symlink() or not Path(path).is_file():
+            raise SystemExit(f"Expected regular tracked source: {path}")
+        paths[name].append(path)
     findings = []
     for name in PACKS:
         findings.extend(scan(name, paths[name]))
@@ -67,19 +70,21 @@ def current():
 def comparisons(ref):
     # Compare only modified files in non-merge commits. Added and deleted
     # files have no before/after pair and are outside this comparison.
-    raw = git("log", "--no-merges", "--no-abbrev", "--raw", "--format=@%H",
+    raw = git("log", "--no-merges", "--no-abbrev", "--raw", "-z", "--format=@%H",
               "--diff-filter=M", "--no-renames", ref, "--", *TARGETS)
     changes = []
     blobs = defaultdict(dict)
-    for line in raw.decode().splitlines():
+    records = iter(raw.decode().split("\0"))
+    for line in records:
+        line = line.lstrip("\n")
         if line.startswith("@"):
             commit = line[1:]
         elif line.startswith(":"):
-            meta, path = line.split("\t", 1)
+            path = next(records)
             name = group(path)
             if not name:
                 continue
-            _, _, before, after, _ = meta.split()
+            _, _, before, after, _ = line.split()
             for oid in (before, after):
                 blobs[name][oid] = oid + Path(path).suffix
             changes.append((commit, path, name, before, after))
