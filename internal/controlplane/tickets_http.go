@@ -180,6 +180,9 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 	if runsOn := effectiveRunsOnFrom(loaded, ticket); len(runsOn) > 0 {
 		detail["runs_on"] = runsOn
 	}
+	if scores, err := s.store.ScorerObservationsForTicket(r.Context(), id); err == nil && len(scores) > 0 {
+		detail["scores"] = scores
+	}
 	if len(runs) > 0 && runs[len(runs)-1].Status == tickets.RunQueued {
 		runners, _, err := s.store.Fleet(r.Context())
 		if err != nil {
@@ -198,6 +201,23 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 	}
 	writeJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) ticketScores(w http.ResponseWriter, r *http.Request, _ string) {
+	id := r.PathValue("id")
+	if _, err := s.store.Ticket(r.Context(), id); err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	scores, err := s.store.ScorerObservationsForTicket(r.Context(), id)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if scores == nil {
+		scores = []tickets.ScorerObservation{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"scores": scores})
 }
 
 // childStepView is one step in a triggered child job's current/latest pipeline.
@@ -1208,6 +1228,7 @@ type presetView struct {
 	TimeoutMillis int64                    `json:"timeout_millis,omitempty"`
 	Inputs        map[string]factory.Input `json:"inputs,omitempty"`
 	OnMerge       []triggerView            `json:"on_merge,omitempty"`
+	Scorers       []string                 `json:"scorers,omitempty"`
 	Steps         []presetStepView         `json:"steps"`
 }
 
@@ -1305,6 +1326,7 @@ func presetViews(loaded *factory.Factory) []presetView {
 			TimeoutMillis: preset.Timeout.Milliseconds(),
 			Inputs:        inputs,
 			OnMerge:       onMerge,
+			Scorers:       slices.Clone(preset.Scorers),
 			Steps:         presetStepViews(loaded, preset),
 		})
 	}

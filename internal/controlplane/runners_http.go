@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -184,10 +185,23 @@ func (s *Server) removeRunner(w http.ResponseWriter, r *http.Request, tokenName 
 	}
 }
 
-// ownsRun checks that the run was given to this runner, so one runner cannot
-// report on, or stop, another's work.
+// ownsRun checks that the run (or scorer evaluation) was given to this runner,
+// so one runner cannot report on, or stop, another's work.
 func (s *Server) ownsRun(w http.ResponseWriter, r *http.Request, tokenName string) bool {
-	run, err := s.store.Run(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	run, err := s.store.Run(r.Context(), id)
+	if errors.Is(err, tickets.ErrNotFound) {
+		obs, obsErr := s.store.ScorerObservation(r.Context(), id)
+		if obsErr != nil {
+			writeRunError(w, obsErr)
+			return false
+		}
+		if obs.Runner != tokenName {
+			writeError(w, http.StatusForbidden, fmt.Errorf("run %s belongs to another runner", obs.ID))
+			return false
+		}
+		return true
+	}
 	if err != nil {
 		writeRunError(w, err)
 		return false
@@ -240,7 +254,37 @@ func (s *Server) ingestEvents(w http.ResponseWriter, r *http.Request, tokenName 
 	if !decodeJSON(w, r, protocol.MaxRunEventBatchBytes, &batch) {
 		return
 	}
-	cursor, err := s.store.IngestRunEvents(r.Context(), r.PathValue("id"), batch.Events)
+	id := r.PathValue("id")
+	cursor, err := s.store.IngestRunEvents(r.Context(), id, batch.Events)
+	if errors.Is(err, tickets.ErrNotFound) {
+		obs, obsErr := s.store.ScorerObservation(r.Context(), id)
+		if obsErr != nil {
+			writeRunError(w, obsErr)
+			return
+		}
+		if obs.Status != tickets.ScorerRunning {
+			writeRunError(w, tickets.ErrRunNotActive)
+			return
+		}
+		if len(batch.Events) > protocol.MaxRunEventBatch {
+			writeError(w, http.StatusBadRequest, errors.New("event batch too large"))
+			return
+		}
+		// Scorer activity events are acknowledged without persisting them into
+		// parent run_activity_events or run_progress tables, keeping scorer
+		// output bounded.
+		var maxSeq int64
+		for _, raw := range batch.Events {
+			var header struct {
+				Sequence int64 `json:"sequence"`
+			}
+			if json.Unmarshal(raw, &header) == nil && header.Sequence > maxSeq {
+				maxSeq = header.Sequence
+			}
+		}
+		writeJSON(w, http.StatusOK, protocol.RunEventPage{Cursor: maxSeq})
+		return
+	}
 	if err != nil {
 		if errors.Is(err, tickets.ErrRunNotActive) || errors.Is(err, tickets.ErrNotFound) {
 			writeRunError(w, err)

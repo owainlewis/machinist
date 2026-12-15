@@ -18,6 +18,7 @@ import (
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/fakegh"
+	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/sources"
@@ -1345,5 +1346,286 @@ pipelines:
 	resp, body = rf.call(t, http.MethodGet, "/api/v1/factory", rf.token, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"name":"acme-v2"`) || !strings.Contains(string(body), `"name":"quick-fix"`) {
 		t.Fatalf("factory after valid reload = %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestReloadConsolidatedAgentDefaultsRoutingDisplayAndRunnerCompatibility(t *testing.T) {
+	rf := newReloadFixture(t)
+	claudeRunner := rf.newToken(t, "runner-claude", tickets.RoleRunner)
+	codexRunner := rf.newToken(t, "runner-codex", tickets.RoleRunner)
+	agyRunner := rf.newToken(t, "runner-agy", tickets.RoleRunner)
+
+	// Switch to consolidated factory with agent_defaults.
+	for _, rel := range []string{"presets/default.yaml", "presets/legacy.yaml"} {
+		if err := os.Remove(filepath.Join(rf.factoryDir, rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(rf.factoryDir, "agents", "implement.md"), "---\n---\nImplement the task.\n")
+	writeFile(t, filepath.Join(rf.factoryDir, "agents", "review.md"), "---\nharness: claude\n---\nReview the diff.\n")
+	writeFile(t, filepath.Join(rf.factoryDir, "scripts", "review-and-fix.sh"), "#!/bin/sh\nmachinist agent review\nmachinist agent implement\n")
+
+	factoryFile := filepath.Join(rf.factoryDir, factory.FactoryFileName)
+	v1YAML := `schema_version: "1"
+agent_defaults:
+  harness: codex
+  model: gpt-5-codex
+pipelines:
+  default:
+    description: Uses agent_defaults for implement and explicit claude for review.
+    steps:
+      - name: implement
+        agent: implement
+      - name: check
+        run: review-and-fix.sh
+`
+	writeFile(t, factoryFile, v1YAML)
+
+	status, res, errMsg := rf.postReload(t, rf.token)
+	if status != http.StatusOK {
+		t.Fatalf("initial consolidated agent_defaults reload failed: %d %q", status, errMsg)
+	}
+	for _, want := range []string{"factory agent_defaults updated", "agent updated: implement"} {
+		if !slices.Contains(res.Changed, want) {
+			t.Fatalf("changed = %q, missing %q", res.Changed, want)
+		}
+	}
+
+	// Verify /api/v1/agents displays effective harness and model (codex/gpt-5-codex for implement, claude/"" for review).
+	resp, body := rf.call(t, http.MethodGet, "/api/v1/agents", rf.token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/agents = %d %s", resp.StatusCode, body)
+	}
+	var agentsResp struct {
+		Agents []AgentView `json:"agents"`
+	}
+	if err := json.Unmarshal(body, &agentsResp); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]AgentView{}
+	for _, a := range agentsResp.Agents {
+		byName[a.Name] = a
+	}
+	if impl := byName["implement"]; impl.Harness != "codex" || impl.Model != "gpt-5-codex" {
+		t.Fatalf("agents[implement] = %+v, want codex/gpt-5-codex", impl)
+	}
+	if rev := byName["review"]; rev.Harness != "claude" || rev.Model != "" {
+		t.Fatalf("agents[review] = %+v, want claude with cleared model", rev)
+	}
+
+	// Verify /api/v1/pipelines agrees on effective step agents for both direct and script-invoked agents.
+	resp, body = rf.call(t, http.MethodGet, "/api/v1/pipelines", rf.token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/pipelines = %d %s", resp.StatusCode, body)
+	}
+	var pipelinesResp struct {
+		Pipelines []struct {
+			Name  string `json:"name"`
+			Steps []struct {
+				Name   string           `json:"name"`
+				Agents []protocol.Agent `json:"agents"`
+			} `json:"steps"`
+		} `json:"pipelines"`
+	}
+	if err := json.Unmarshal(body, &pipelinesResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(pipelinesResp.Pipelines) != 1 || len(pipelinesResp.Pipelines[0].Steps) != 2 {
+		t.Fatalf("pipelines = %+v", pipelinesResp.Pipelines)
+	}
+	if got := pipelinesResp.Pipelines[0].Steps[0].Agents; !slices.Equal(got, []protocol.Agent{{Name: "implement", Harness: "codex", Model: "gpt-5-codex"}}) {
+		t.Fatalf("pipeline implement step agents = %+v", got)
+	}
+	if got := pipelinesResp.Pipelines[0].Steps[1].Agents; !slices.Equal(got, []protocol.Agent{
+		{Name: "review", Harness: "claude", Model: ""},
+		{Name: "implement", Harness: "codex", Model: "gpt-5-codex"},
+	}) {
+		t.Fatalf("pipeline check step agents = %+v", got)
+	}
+
+	// Verify /api/v1/factory agrees with /api/v1/agents and /api/v1/pipelines.
+	resp, body = rf.call(t, http.MethodGet, "/api/v1/factory", rf.token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/factory = %d %s", resp.StatusCode, body)
+	}
+	var factoryViewV1 FactoryView
+	if err := json.Unmarshal(body, &factoryViewV1); err != nil {
+		t.Fatal(err)
+	}
+	factoryAgentsV1 := map[string]AgentView{}
+	for _, a := range factoryViewV1.Agents {
+		factoryAgentsV1[a.Name] = a
+	}
+	if impl := factoryAgentsV1["implement"]; impl.Harness != "codex" || impl.Model != "gpt-5-codex" {
+		t.Fatalf("factory.agents[implement] = %+v, want codex/gpt-5-codex", impl)
+	}
+	if rev := factoryAgentsV1["review"]; rev.Harness != "claude" || rev.Model != "" {
+		t.Fatalf("factory.agents[review] = %+v, want claude with cleared model", rev)
+	}
+	if len(factoryViewV1.Pipelines) != 1 || len(factoryViewV1.Pipelines[0].Steps) != 2 {
+		t.Fatalf("factory.pipelines = %+v", factoryViewV1.Pipelines)
+	}
+	if got := factoryViewV1.Pipelines[0].Steps[0].Agents; !slices.Equal(got, []protocol.Agent{{Name: "implement", Harness: "codex", Model: "gpt-5-codex"}}) {
+		t.Fatalf("factory pipeline implement step agents = %+v", got)
+	}
+	if got := factoryViewV1.Pipelines[0].Steps[1].Agents; !slices.Equal(got, []protocol.Agent{
+		{Name: "review", Harness: "claude", Model: ""},
+		{Name: "implement", Harness: "codex", Model: "gpt-5-codex"},
+	}) {
+		t.Fatalf("factory pipeline check step agents = %+v", got)
+	}
+
+	// Queue a job on v1; verify ticket display and routing require BOTH claude and codex.
+	jobV1, _, err := rf.server.intake.Run(t.Context(), sources.RunRequest{
+		Key: "defaults-v1", Preset: "default", Vars: map[string]string{"repo": "owner/alpha"}, Prompt: "Build on v1",
+	}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rf.server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// A claude-only runner must NOT claim a job needing both claude and codex.
+	resp, _ = rf.call(t, http.MethodPost, "/api/v1/runners/poll", claudeRunner, protocol.PollRequest{Harnesses: []string{protocol.StepsHarness, "claude"}, Probed: true})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("claude-only runner poll = %d, want 204", resp.StatusCode)
+	}
+	// A runner with claude+codex claims it and receives standalone-parseable agents/*.md without factory.yaml.
+	resp, body = rf.call(t, http.MethodPost, "/api/v1/runners/poll", codexRunner, protocol.PollRequest{Harnesses: []string{protocol.StepsHarness, "claude", "codex"}, Probed: true})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("claude+codex runner poll = %d %s", resp.StatusCode, body)
+	}
+	var reqV1 runner.RunRequest
+	if err := json.Unmarshal(body, &reqV1); err != nil {
+		t.Fatal(err)
+	}
+	if reqV1.TicketID != jobV1.ID {
+		t.Fatalf("claimed ticket = %s, want %s", reqV1.TicketID, jobV1.ID)
+	}
+	if _, hasFactoryYAML := reqV1.Files[factory.FactoryFileName]; hasFactoryYAML {
+		t.Fatal("RunRequest.Files should not ship factory.yaml to runners")
+	}
+	parsedImpl, err := harness.ParseAgent("implement", reqV1.Files["agents/implement.md"])
+	if err != nil || parsedImpl.Harness != "codex" || parsedImpl.Model != "gpt-5-codex" {
+		t.Fatalf("runner ParseAgent(implement) = %+v, err=%v", parsedImpl, err)
+	}
+	parsedRev, err := harness.ParseAgent("review", reqV1.Files["agents/review.md"])
+	if err != nil || parsedRev.Harness != "claude" || parsedRev.Model != "" {
+		t.Fatalf("runner ParseAgent(review) = %+v, err=%v", parsedRev, err)
+	}
+
+	// Queue a second job on v1 BEFORE reload to verify pinned runs survive agent_defaults reload.
+	pinnedJob, _, err := rf.server.intake.Run(t.Context(), sources.RunRequest{
+		Key: "defaults-pinned", Preset: "default", Vars: map[string]string{"repo": "owner/alpha"}, Prompt: "Pinned on v1",
+	}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rf.server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Invalid reload removing agent_defaults while implement.md has no harness must fail and keep active factory.
+	writeFile(t, factoryFile, `schema_version: "1"
+pipelines:
+  default:
+    description: Missing defaults.
+    steps:
+      - name: implement
+        agent: implement
+`)
+	status, _, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusBadRequest || !strings.Contains(errMsg, "harness must be one of") {
+		t.Fatalf("invalid reload = %d %q, want 400 missing harness", status, errMsg)
+	}
+
+	// Reload updating agent_defaults from codex/gpt-5-codex to agy/gemini-4-neon-high.
+	writeFile(t, factoryFile, `schema_version: "1"
+agent_defaults:
+  harness: agy
+  model: gemini-4-neon-high
+pipelines:
+  default:
+    description: Uses agent_defaults for implement and explicit claude for review.
+    steps:
+      - name: implement
+        agent: implement
+      - name: check
+        run: review-and-fix.sh
+`)
+	status, res, errMsg = rf.postReload(t, rf.token)
+	if status != http.StatusOK {
+		t.Fatalf("v2 agent_defaults reload failed: %d %q", status, errMsg)
+	}
+	if !slices.Contains(res.Changed, "factory agent_defaults updated") || !slices.Contains(res.Changed, "agent updated: implement") {
+		t.Fatalf("v2 changed = %q, want agent_defaults and implement updates", res.Changed)
+	}
+	if slices.Contains(res.Changed, "agent updated: review") {
+		t.Fatalf("explicit claude agent should not report updated on agent_defaults change: %q", res.Changed)
+	}
+
+	// Pinned job still routes to claude+codex and receives v1 codex/gpt-5-codex agent file.
+	resp, body = rf.call(t, http.MethodPost, "/api/v1/runners/poll", codexRunner, protocol.PollRequest{Harnesses: []string{protocol.StepsHarness, "claude", "codex"}, Probed: true})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("poll pinned v1 job = %d %s", resp.StatusCode, body)
+	}
+	var reqPinned runner.RunRequest
+	if err := json.Unmarshal(body, &reqPinned); err != nil {
+		t.Fatal(err)
+	}
+	if reqPinned.TicketID != pinnedJob.ID {
+		t.Fatalf("claimed = %s, want pinned %s", reqPinned.TicketID, pinnedJob.ID)
+	}
+	if parsed, err := harness.ParseAgent("implement", reqPinned.Files["agents/implement.md"]); err != nil || parsed.Harness != "codex" || parsed.Model != "gpt-5-codex" {
+		t.Fatalf("pinned implement = %+v, err=%v", parsed, err)
+	}
+
+	// New job after reload routes to claude+agy (NOT claude+codex) and receives materialized agy/gemini-4-neon-high.
+	jobV2, _, err := rf.server.intake.Run(t.Context(), sources.RunRequest{
+		Key: "defaults-v2", Preset: "default", Vars: map[string]string{"repo": "owner/alpha"}, Prompt: "Build on v2",
+	}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rf.server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ = rf.call(t, http.MethodPost, "/api/v1/runners/poll", codexRunner, protocol.PollRequest{Harnesses: []string{protocol.StepsHarness, "claude", "codex"}, Probed: true})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("claude+codex runner should not claim agy job, got %d", resp.StatusCode)
+	}
+	resp, body = rf.call(t, http.MethodPost, "/api/v1/runners/poll", agyRunner, protocol.PollRequest{Harnesses: []string{protocol.StepsHarness, "claude", "agy"}, Probed: true})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("claude+agy runner poll = %d %s", resp.StatusCode, body)
+	}
+	var reqV2 runner.RunRequest
+	if err := json.Unmarshal(body, &reqV2); err != nil {
+		t.Fatal(err)
+	}
+	if reqV2.TicketID != jobV2.ID {
+		t.Fatalf("claimed = %s, want %s", reqV2.TicketID, jobV2.ID)
+	}
+	if parsed, err := harness.ParseAgent("implement", reqV2.Files["agents/implement.md"]); err != nil || parsed.Harness != "agy" || parsed.Model != "gemini-4-neon-high" {
+		t.Fatalf("v2 implement = %+v, err=%v", parsed, err)
+	}
+
+	// Verify /api/v1/factory reflects the reloaded agent_defaults.
+	resp, body = rf.call(t, http.MethodGet, "/api/v1/factory", rf.token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/factory after v2 reload = %d %s", resp.StatusCode, body)
+	}
+	var factoryViewV2 FactoryView
+	if err := json.Unmarshal(body, &factoryViewV2); err != nil {
+		t.Fatal(err)
+	}
+	factoryAgentsV2 := map[string]AgentView{}
+	for _, a := range factoryViewV2.Agents {
+		factoryAgentsV2[a.Name] = a
+	}
+	if impl := factoryAgentsV2["implement"]; impl.Harness != "agy" || impl.Model != "gemini-4-neon-high" {
+		t.Fatalf("v2 factory.agents[implement] = %+v, want agy/gemini-4-neon-high", impl)
+	}
+	if rev := factoryAgentsV2["review"]; rev.Harness != "claude" || rev.Model != "" {
+		t.Fatalf("v2 factory.agents[review] = %+v, want claude with cleared model", rev)
 	}
 }

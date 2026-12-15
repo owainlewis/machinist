@@ -317,3 +317,114 @@ func TestAgentOverrideAndMergeOverride(t *testing.T) {
 		}
 	}
 }
+
+func TestParseAgentWithDefaultsAndRender(t *testing.T) {
+	defaults := AgentDefaults{Harness: "codex", Model: "gpt-5-codex"}
+
+	for _, tc := range []struct {
+		name     string
+		body     string
+		defaults AgentDefaults
+		want     Agent
+	}{
+		{
+			name:     "empty front matter inherits harness and model",
+			body:     "---\n---\nImplement the feature.\n",
+			defaults: defaults,
+			want:     Agent{Name: "implement", Harness: "codex", Model: "gpt-5-codex", Prompt: "Implement the feature."},
+		},
+		{
+			name:     "omitted front matter inherits harness and model",
+			body:     "Implement the feature.\n",
+			defaults: defaults,
+			want:     Agent{Name: "implement", Harness: "codex", Model: "gpt-5-codex", Prompt: "Implement the feature."},
+		},
+		{
+			name:     "comment-only front matter inherits harness and model",
+			body:     "---\n# inherits factory defaults\n---\nImplement the feature.\n",
+			defaults: defaults,
+			want:     Agent{Name: "implement", Harness: "codex", Model: "gpt-5-codex", Prompt: "Implement the feature."},
+		},
+		{
+			name:     "model-only front matter inherits default harness and overrides model",
+			body:     "---\nmodel: gpt-5-mini\n---\nFast task.\n",
+			defaults: defaults,
+			want:     Agent{Name: "fast", Harness: "codex", Model: "gpt-5-mini", Prompt: "Fast task."},
+		},
+		{
+			name:     "command-only front matter inherits default harness and model",
+			body:     "---\ncommand: /opt/codex\n---\nCustom binary.\n",
+			defaults: defaults,
+			want:     Agent{Name: "custom", Harness: "codex", Model: "gpt-5-codex", Program: "/opt/codex", Prompt: "Custom binary."},
+		},
+		{
+			name:     "same harness without model inherits default model",
+			body:     "---\nharness: codex\n---\nSame harness.\n",
+			defaults: defaults,
+			want:     Agent{Name: "same", Harness: "codex", Model: "gpt-5-codex", Prompt: "Same harness."},
+		},
+		{
+			name:     "different harness without model drops incompatible default model",
+			body:     "---\nharness: claude\n---\nReview the diff.\n",
+			defaults: defaults,
+			want:     Agent{Name: "review", Harness: "claude", Model: "", Prompt: "Review the diff."},
+		},
+		{
+			name:     "different harness with model and command uses agent settings",
+			body:     "---\nharness: claude\nmodel: opus\ncommand: /opt/claude\n---\nReview deeply.\n",
+			defaults: defaults,
+			want:     Agent{Name: "review", Harness: "claude", Model: "opus", Program: "/opt/claude", Prompt: "Review deeply."},
+		},
+		{
+			name:     "prompt containing horizontal rule round trips through render",
+			body:     "First section.\n---\nSecond section.\n",
+			defaults: AgentDefaults{Harness: "codex", Model: "provider/model:2026"},
+			want:     Agent{Name: "rules", Harness: "codex", Model: "provider/model:2026", Prompt: "First section.\n---\nSecond section."},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseAgentWithDefaults(tc.want.Name, tc.body, tc.defaults)
+			if err != nil {
+				t.Fatalf("ParseAgentWithDefaults() error = %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("ParseAgentWithDefaults() = %+v, want %+v", got, tc.want)
+			}
+			rendered, err := got.Render()
+			if err != nil {
+				t.Fatalf("Render() error = %v", err)
+			}
+			standalone, err := ParseAgent(tc.want.Name, rendered)
+			if err != nil {
+				t.Fatalf("ParseAgent(rendered) error = %v\nrendered:\n%s", err, rendered)
+			}
+			if standalone != tc.want {
+				t.Fatalf("ParseAgent(rendered) = %+v, want %+v", standalone, tc.want)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		body     string
+		defaults AgentDefaults
+		wantErr  string
+	}{
+		{"missing effective harness with empty front matter", "---\n---\nPrompt.\n", AgentDefaults{}, "harness must be one of"},
+		{"missing effective harness without front matter", "Prompt.\n", AgentDefaults{}, "must start with ---"},
+		{"unclosed front matter even with defaults", "---\nmodel: gpt-5-mini\nPrompt.\n", defaults, "not closed"},
+		{"lone fence without newline", "---", defaults, "not closed"},
+		{"toml front matter rejected even with defaults", "+++\nharness = \"codex\"\n+++\nPrompt.\n", defaults, "TOML"},
+		{"empty prompt without front matter", "   \n\t\n", defaults, "empty"},
+		{"empty prompt after empty front matter", "---\n---\n\n", defaults, "empty"},
+		{"empty prompt with closing fence at eof", "---\n---", defaults, "empty"},
+		{"invalid default harness", "Prompt.\n", AgentDefaults{Harness: "bogus"}, "default harness must be one of"},
+		{"invalid agent harness overrides default and fails", "---\nharness: bogus\n---\nPrompt.\n", defaults, `not "bogus"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseAgentWithDefaults("a", tc.body, tc.defaults); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}

@@ -116,8 +116,13 @@ func ValidRunID(value string) bool {
 var ErrNoGitHubToken = errors.New("no GitHub token: give the control plane a GitHub App (github.app), or set GH_TOKEN on the runner")
 
 // RunToken is the token a run's steps use: the run's own, or else fallback,
-// the runner's GH_TOKEN.
+// the runner's GH_TOKEN. Runs without a Repository (such as post-completion
+// scorers whose evidence was collected on the control plane) require no GitHub
+// token and never receive one.
 func RunToken(request RunRequest, fallback string) (string, error) {
+	if request.Repository == "" {
+		return "", nil
+	}
 	if request.GitHubToken != "" {
 		return request.GitHubToken, nil
 	}

@@ -121,42 +121,56 @@ type factoryMetadata struct {
 	schemaVersion string
 	name          string
 	description   string
+	agentDefaults harness.AgentDefaults
+}
+
+type agentDefaultsYAML struct {
+	Harness string `yaml:"harness"`
+	Model   string `yaml:"model"`
 }
 
 type factoryYAML struct {
 	SchemaVersion string                `yaml:"schema_version"`
 	Name          string                `yaml:"name"`
 	Description   string                `yaml:"description"`
+	AgentDefaults *agentDefaultsYAML    `yaml:"agent_defaults"`
 	Pipelines     map[string]presetYAML `yaml:"pipelines"`
 }
 
-func parseFactoryFile(body string, agents map[string]harness.Agent, scorers map[string]Scorer, allowScorers bool) (factoryMetadata, map[string]rawPreset, error) {
+type parsedFactoryFile struct {
+	meta    factoryMetadata
+	decoded factoryYAML
+}
+
+const allowedFactoryTopLevelKeys = "schema_version, name, description, agent_defaults, pipelines"
+
+func decodeFactoryFile(body string) (*parsedFactoryFile, error) {
 	var doc yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader([]byte(body)))
 	if err := decoder.Decode(&doc); err != nil {
 		if errors.Is(err, io.EOF) {
-			return factoryMetadata{}, nil, fmt.Errorf("%s: file is empty; set schema_version: %q and define at least one pipeline under \"pipelines\"", FactoryFileName, FactorySchemaVersion)
+			return nil, fmt.Errorf("%s: file is empty; set schema_version: %q and define at least one pipeline under \"pipelines\"", FactoryFileName, FactorySchemaVersion)
 		}
-		return factoryMetadata{}, nil, fmt.Errorf("parse %s: %w", FactoryFileName, err)
+		return nil, fmt.Errorf("parse %s: %w", FactoryFileName, err)
 	}
 	var extra any
 	if !errors.Is(decoder.Decode(&extra), io.EOF) {
-		return factoryMetadata{}, nil, fmt.Errorf("%s: only one YAML document is allowed; remove extra YAML documents", FactoryFileName)
+		return nil, fmt.Errorf("%s: only one YAML document is allowed; remove extra YAML documents", FactoryFileName)
 	}
 
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
-		return factoryMetadata{}, nil, fmt.Errorf("%s: file is empty; set schema_version: %q and define at least one pipeline under \"pipelines\"", FactoryFileName, FactorySchemaVersion)
+		return nil, fmt.Errorf("%s: file is empty; set schema_version: %q and define at least one pipeline under \"pipelines\"", FactoryFileName, FactorySchemaVersion)
 	}
 	root := resolveYAMLNode(doc.Content[0])
 	if root.Kind == yaml.ScalarNode && root.Tag == "!!null" {
-		return factoryMetadata{}, nil, fmt.Errorf("%s: file is empty; set schema_version: %q and define at least one pipeline under \"pipelines\"", FactoryFileName, FactorySchemaVersion)
+		return nil, fmt.Errorf("%s: file is empty; set schema_version: %q and define at least one pipeline under \"pipelines\"", FactoryFileName, FactorySchemaVersion)
 	}
 	if root.Kind != yaml.MappingNode {
-		return factoryMetadata{}, nil, fmt.Errorf("%s: line %d: document root must be a YAML mapping; set schema_version: %q and \"pipelines\"", FactoryFileName, root.Line, FactorySchemaVersion)
+		return nil, fmt.Errorf("%s: line %d: document root must be a YAML mapping; set schema_version: %q and \"pipelines\"", FactoryFileName, root.Line, FactorySchemaVersion)
 	}
 
 	if err := checkDuplicateYAMLKeys(FactoryFileName, root, ""); err != nil {
-		return factoryMetadata{}, nil, err
+		return nil, err
 	}
 
 	var (
@@ -168,84 +182,146 @@ func parseFactoryFile(body string, agents map[string]harness.Agent, scorers map[
 		keyNode := root.Content[i]
 		valNode := resolveYAMLNode(root.Content[i+1])
 		if keyNode.Kind != yaml.ScalarNode || keyNode.Tag != "!!str" {
-			return factoryMetadata{}, nil, fmt.Errorf("%s: line %d: top-level key must be a string (allowed top-level keys: schema_version, name, description, pipelines)", FactoryFileName, keyNode.Line)
+			return nil, fmt.Errorf("%s: line %d: top-level key must be a string (allowed top-level keys: %s)", FactoryFileName, keyNode.Line, allowedFactoryTopLevelKeys)
 		}
 		switch keyNode.Value {
 		case "schema_version":
 			if valNode.Kind != yaml.ScalarNode || valNode.Tag != "!!str" {
-				return factoryMetadata{}, nil, fmt.Errorf("%s: line %d: schema_version must be the string %q; set schema_version: %q", FactoryFileName, valNode.Line, FactorySchemaVersion, FactorySchemaVersion)
+				return nil, fmt.Errorf("%s: line %d: schema_version must be the string %q; set schema_version: %q", FactoryFileName, valNode.Line, FactorySchemaVersion, FactorySchemaVersion)
 			}
 			if valNode.Value != FactorySchemaVersion {
-				return factoryMetadata{}, nil, fmt.Errorf("%s: line %d: unsupported schema_version %q; set schema_version: %q", FactoryFileName, valNode.Line, valNode.Value, FactorySchemaVersion)
+				return nil, fmt.Errorf("%s: line %d: unsupported schema_version %q; set schema_version: %q", FactoryFileName, valNode.Line, valNode.Value, FactorySchemaVersion)
 			}
 			meta.schemaVersion = valNode.Value
 			hasSchemaVersion = true
 		case "name":
 			value, err := parseOptionalMetadataString("name", valNode)
 			if err != nil {
-				return factoryMetadata{}, nil, err
+				return nil, err
 			}
 			meta.name = value
 		case "description":
 			value, err := parseOptionalMetadataString("description", valNode)
 			if err != nil {
-				return factoryMetadata{}, nil, err
+				return nil, err
 			}
 			meta.description = value
+		case "agent_defaults":
+			defaults, err := parseAgentDefaults(valNode)
+			if err != nil {
+				return nil, err
+			}
+			meta.agentDefaults = defaults
 		case "pipelines":
 			pipelinesNode = valNode
 		default:
-			return factoryMetadata{}, nil, fmt.Errorf("%s: unknown key %s on line %d (allowed top-level keys: schema_version, name, description, pipelines); remove or rename it", FactoryFileName, keyNode.Value, keyNode.Line)
+			return nil, fmt.Errorf("%s: unknown key %s on line %d (allowed top-level keys: %s); remove or rename it", FactoryFileName, keyNode.Value, keyNode.Line, allowedFactoryTopLevelKeys)
 		}
 	}
 
 	if !hasSchemaVersion {
-		return factoryMetadata{}, nil, fmt.Errorf("%s: schema_version is required; set schema_version: %q", FactoryFileName, FactorySchemaVersion)
+		return nil, fmt.Errorf("%s: schema_version is required; set schema_version: %q", FactoryFileName, FactorySchemaVersion)
 	}
 	if pipelinesNode == nil {
-		return factoryMetadata{}, nil, fmt.Errorf("%s: pipelines is required; add at least one pipeline under \"pipelines\"", FactoryFileName)
+		return nil, fmt.Errorf("%s: pipelines is required; add at least one pipeline under \"pipelines\"", FactoryFileName)
 	}
 	if pipelinesNode.Kind == yaml.ScalarNode && pipelinesNode.Tag == "!!null" {
-		return factoryMetadata{}, nil, fmt.Errorf("%s: line %d: pipelines must define at least one pipeline; add a pipeline under \"pipelines\"", FactoryFileName, pipelinesNode.Line)
+		return nil, fmt.Errorf("%s: line %d: pipelines must define at least one pipeline; add a pipeline under \"pipelines\"", FactoryFileName, pipelinesNode.Line)
 	}
 	if pipelinesNode.Kind != yaml.MappingNode {
-		return factoryMetadata{}, nil, fmt.Errorf("%s: line %d: pipelines must be a mapping of pipeline names to definitions; define each pipeline as a key under \"pipelines\"", FactoryFileName, pipelinesNode.Line)
+		return nil, fmt.Errorf("%s: line %d: pipelines must be a mapping of pipeline names to definitions; define each pipeline as a key under \"pipelines\"", FactoryFileName, pipelinesNode.Line)
 	}
 	if len(pipelinesNode.Content) == 0 {
-		return factoryMetadata{}, nil, fmt.Errorf("%s: line %d: pipelines must define at least one pipeline; add a pipeline under \"pipelines\"", FactoryFileName, pipelinesNode.Line)
+		return nil, fmt.Errorf("%s: line %d: pipelines must define at least one pipeline; add a pipeline under \"pipelines\"", FactoryFileName, pipelinesNode.Line)
 	}
 
 	for i := 0; i < len(pipelinesNode.Content); i += 2 {
 		keyNode := pipelinesNode.Content[i]
 		valNode := resolveYAMLNode(pipelinesNode.Content[i+1])
 		if keyNode.Kind != yaml.ScalarNode || keyNode.Tag != "!!str" {
-			return factoryMetadata{}, nil, fmt.Errorf("%s: line %d: pipeline name %q must be a string; quote or rename it to match ^[A-Za-z0-9][A-Za-z0-9_-]*$", FactoryFileName, keyNode.Line, keyNode.Value)
+			return nil, fmt.Errorf("%s: line %d: pipeline name %q must be a string; quote or rename it to match ^[A-Za-z0-9][A-Za-z0-9_-]*$", FactoryFileName, keyNode.Line, keyNode.Value)
 		}
 		if !validName.MatchString(keyNode.Value) {
-			return factoryMetadata{}, nil, fmt.Errorf("%s: line %d: invalid pipeline name %q (must match ^[A-Za-z0-9][A-Za-z0-9_-]*$); rename it using letters, digits, hyphens, and underscores", FactoryFileName, keyNode.Line, keyNode.Value)
+			return nil, fmt.Errorf("%s: line %d: invalid pipeline name %q (must match ^[A-Za-z0-9][A-Za-z0-9_-]*$); rename it using letters, digits, hyphens, and underscores", FactoryFileName, keyNode.Line, keyNode.Value)
 		}
 		if valNode.Kind != yaml.MappingNode {
-			return factoryMetadata{}, nil, fmt.Errorf("%s: line %d: pipelines.%s must be a mapping; define steps (or extends) under pipelines.%s", FactoryFileName, valNode.Line, keyNode.Value, keyNode.Value)
+			return nil, fmt.Errorf("%s: line %d: pipelines.%s must be a mapping; define steps (or extends) under pipelines.%s", FactoryFileName, valNode.Line, keyNode.Value, keyNode.Value)
 		}
 	}
 
 	var decoded factoryYAML
 	if err := config.DecodeStrict(FactoryFileName, []byte(body), &decoded); err != nil {
 		if strings.Contains(err.Error(), "unknown key ") {
-			return factoryMetadata{}, nil, fmt.Errorf("%w; remove or rename the unknown key", err)
+			return nil, fmt.Errorf("%w; remove or rename the unknown key", err)
 		}
-		return factoryMetadata{}, nil, err
+		return nil, err
 	}
+	return &parsedFactoryFile{meta: meta, decoded: decoded}, nil
+}
 
-	rawPresets := make(map[string]rawPreset, len(decoded.Pipelines))
-	for _, name := range slices.Sorted(maps.Keys(decoded.Pipelines)) {
-		preset, err := buildRawPreset(name, decoded.Pipelines[name], agents, scorers, allowScorers, true)
+func buildConsolidatedPresets(pipelines map[string]presetYAML, agents map[string]harness.Agent, scorers map[string]Scorer) (map[string]rawPreset, error) {
+	rawPresets := make(map[string]rawPreset, len(pipelines))
+	for _, name := range slices.Sorted(maps.Keys(pipelines)) {
+		preset, err := buildRawPreset(name, pipelines[name], agents, scorers, true)
 		if err != nil {
-			return factoryMetadata{}, nil, fmt.Errorf("%s: pipelines.%s: %w", FactoryFileName, name, err)
+			return nil, fmt.Errorf("%s: pipelines.%s: %w", FactoryFileName, name, err)
 		}
 		rawPresets[name] = preset
 	}
-	return meta, rawPresets, nil
+	return rawPresets, nil
+}
+
+func parseAgentDefaults(node *yaml.Node) (harness.AgentDefaults, error) {
+	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
+		return harness.AgentDefaults{}, nil
+	}
+	if node.Kind != yaml.MappingNode {
+		return harness.AgentDefaults{}, fmt.Errorf("%s: line %d: agent_defaults must be a mapping with optional harness and model; set agent_defaults as a YAML mapping", FactoryFileName, node.Line)
+	}
+	var (
+		defaults  harness.AgentDefaults
+		modelLine int
+	)
+	for i := 0; i < len(node.Content); i += 2 {
+		keyNode := node.Content[i]
+		valNode := resolveYAMLNode(node.Content[i+1])
+		if keyNode.Kind != yaml.ScalarNode || keyNode.Tag != "!!str" {
+			return harness.AgentDefaults{}, fmt.Errorf("%s: line %d: agent_defaults key must be a string (allowed keys: harness, model)", FactoryFileName, keyNode.Line)
+		}
+		switch keyNode.Value {
+		case "harness":
+			if valNode.Kind == yaml.ScalarNode && valNode.Tag == "!!null" {
+				defaults.Harness = ""
+				continue
+			}
+			if valNode.Kind != yaml.ScalarNode || valNode.Tag != "!!str" {
+				return harness.AgentDefaults{}, fmt.Errorf("%s: line %d: agent_defaults.harness must be a string; set harness to one of %s", FactoryFileName, valNode.Line, strings.Join(harness.Names(), ", "))
+			}
+			if err := validateHarnessOverride(valNode.Value); err != nil {
+				return harness.AgentDefaults{}, fmt.Errorf("%s: line %d: agent_defaults.%w", FactoryFileName, valNode.Line, err)
+			}
+			defaults.Harness = valNode.Value
+		case "model":
+			if valNode.Kind == yaml.ScalarNode && valNode.Tag == "!!null" {
+				defaults.Model = ""
+				continue
+			}
+			if valNode.Kind != yaml.ScalarNode || valNode.Tag != "!!str" {
+				return harness.AgentDefaults{}, fmt.Errorf("%s: line %d: agent_defaults.model must be a string; set model to a plain string value", FactoryFileName, valNode.Line)
+			}
+			if strings.ContainsAny(valNode.Value, "\x00\r\n") {
+				return harness.AgentDefaults{}, fmt.Errorf("%s: line %d: agent_defaults.model must be a single-line string without NUL bytes", FactoryFileName, valNode.Line)
+			}
+			defaults.Model = strings.TrimSpace(valNode.Value)
+			modelLine = valNode.Line
+		default:
+			return harness.AgentDefaults{}, fmt.Errorf("%s: unknown key agent_defaults.%s on line %d (allowed keys: harness, model); remove or rename it", FactoryFileName, keyNode.Value, keyNode.Line)
+		}
+	}
+	if defaults.Model != "" && defaults.Harness == "" {
+		return harness.AgentDefaults{}, fmt.Errorf("%s: line %d: agent_defaults.model requires agent_defaults.harness; set agent_defaults.harness or remove agent_defaults.model", FactoryFileName, modelLine)
+	}
+	return defaults, nil
 }
 
 func parseOptionalMetadataString(field string, node *yaml.Node) (string, error) {

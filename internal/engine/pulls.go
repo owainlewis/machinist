@@ -181,6 +181,9 @@ func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
 		if state == tickets.PRMerged && ticket.State != tickets.StateCancelled && len(update.Triggers) > 0 {
 			e.deliverTriggersBestEffort(ctx, ticket.ID)
 		}
+		if state == tickets.PRMerged && ticket.State == tickets.StateDone && ticket.PRState == tickets.PRMerged && ticket.MergedAt != nil {
+			e.enqueueScorerAfterMerge(ctx, ticket, pr.MergeSHA)
+		}
 		return nil
 	}
 	// The job as it now stands, so a cancel or rerun is seen and a look
@@ -329,6 +332,9 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	}
 	if changed && shipped.Merged && updated.State != tickets.StateCancelled && len(shipped.Triggers) > 0 {
 		e.deliverTriggersBestEffort(ctx, updated.ID)
+	}
+	if changed && shipped.Merged && updated.State == tickets.StateDone && updated.PRState == tickets.PRMerged && updated.MergedAt != nil {
+		e.enqueueScorerAfterMerge(ctx, updated, mergeSHA)
 	}
 	return nil
 }

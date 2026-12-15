@@ -128,10 +128,54 @@ func TestExampleConfigsAndFactoryLoad(t *testing.T) {
 				t.Fatalf("agent %q missing from examples/factory/agents", agent)
 			}
 		}
+		if len(loaded.Scorers) != 0 || len(pipeline.Scorers) != 0 {
+			t.Fatalf("starter examples/factory must keep scoring off by default: factory.Scorers=%v default.Scorers=%v", loaded.Scorers, pipeline.Scorers)
+		}
 		for _, script := range []string{"checkout.sh", "review.sh", "revise.sh", "publish.sh", "merge-gate.sh"} {
 			if _, err := os.Stat(filepath.Join(root, "examples", "factory", "scripts", script)); err != nil {
 				t.Fatalf("script %q missing from examples/factory/scripts: %v", script, err)
 			}
+		}
+	})
+
+	// Opt-in post-completion scorer example.
+	t.Run("examples/scorers", func(t *testing.T) {
+		tmpFactory := t.TempDir()
+		if err := os.CopyFS(tmpFactory, os.DirFS(filepath.Join(root, "examples", "factory"))); err != nil {
+			t.Fatalf("copy examples/factory: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(tmpFactory, factory.ScorersDir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rubric, err := os.ReadFile(filepath.Join(root, "examples", "scorers", "quality.md"))
+		if err != nil {
+			t.Fatalf("read examples/scorers/quality.md: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmpFactory, factory.ScorersDir, "quality.md"), rubric, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		factoryYAML, err := os.ReadFile(filepath.Join(root, "examples", "scorers", "factory.yaml"))
+		if err != nil {
+			t.Fatalf("read examples/scorers/factory.yaml: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmpFactory, factory.FactoryFileName), factoryYAML, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := factory.Load(tmpFactory)
+		if err != nil {
+			t.Fatalf("factory.Load(examples/scorers): %v", err)
+		}
+		if err := loaded.Validate("default", nil); err != nil {
+			t.Fatalf("Validate(examples/scorers): %v", err)
+		}
+		if def, ok := loaded.Pipeline("default"); !ok || !slices.Equal(def.Scorers, []string{"quality"}) {
+			t.Fatalf("default scorers = %v (ok=%v), want [quality]", def.Scorers, ok)
+		}
+		if off, ok := loaded.Pipeline("unscored"); !ok || len(off.Scorers) != 0 {
+			t.Fatalf("unscored scorers = %v (ok=%v), want empty", off.Scorers, ok)
+		}
+		if q, ok := loaded.Scorers["quality"]; !ok || q.SamplingRate != 25 || q.PassingScore != 2 || q.Harness != "codex" {
+			t.Fatalf("loaded quality scorer = %+v (ok=%v)", q, ok)
 		}
 	})
 

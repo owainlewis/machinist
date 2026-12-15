@@ -64,6 +64,16 @@ run's GitHub token enters the Pod. The token goes only to the agent container, o
 and is removed from the shared volume as soon as the run reads it. The egress proxy blocks all but listed hosts. It does not stop data leaving through
 an allowed service, such as a push to another repository on `github.com`.
 
+**Post-completion scorers.** Scoring is off by default and runs on your trusted runner under this
+same trust model when opted in. A scorer receives untrusted original request and diff text and runs
+with writable ephemeral directories (or the OS user's real `$HOME` on local runners with
+`login: true`), outbound network access (subject to any sandbox egress proxy), and the runner's
+`env` model credentials. A prompt cannot enforce read-only behavior. Machinist collects the bounded
+diff on the control plane and passes no `github_token` to scorer runs so GitHub App deployments
+expose no repository token, but any host or Pod Secret credentials present on the runner remain in
+the runner's trust boundary. Use trusted factories only, and leave scoring disabled if you need
+stronger isolation.
+
 ## Local data
 
 Machinist state defaults to `.machinist/` beside its config. Protect this directory and keep

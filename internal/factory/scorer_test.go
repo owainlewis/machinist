@@ -3,12 +3,15 @@ package factory
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/owainlewis/machinist/internal/harness"
 )
 
 const designExampleScorer = `---
@@ -849,9 +852,9 @@ pipelines:
 `,
 	})
 
-	loaded, err := load(dir, loadOptions{enableScorers: true})
+	loaded, err := Load(dir)
 	if err != nil {
-		t.Fatalf("load(enableScorers=true) error = %v", err)
+		t.Fatalf("Load error = %v", err)
 	}
 
 	if len(loaded.Scorers) != 2 {
@@ -1001,8 +1004,8 @@ func TestConsolidatedPipelineScorerValidationErrors(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := load(writeFiles(t, tc.files), loadOptions{enableScorers: true}); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("load(enableScorers=true) error = %v, want substring %q", err, tc.want)
+			if _, err := Load(writeFiles(t, tc.files)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Load() error = %v, want substring %q", err, tc.want)
 			}
 		})
 	}
@@ -1012,9 +1015,9 @@ func TestConsolidatedPipelineScorerValidationErrors(t *testing.T) {
 			"factory.yaml":     "schema_version: \"1\"\npipelines:\n  default:\n" + validStep,
 			"scorers/.gitkeep": "",
 		})
-		loaded, err := load(dir, loadOptions{enableScorers: true})
+		loaded, err := Load(dir)
 		if err != nil {
-			t.Fatalf("load() error = %v", err)
+			t.Fatalf("Load() error = %v", err)
 		}
 		if loaded.Scorers != nil || loaded.Presets["default"].Scorers != nil {
 			t.Fatalf("Scorers = (%v, %v), want (nil, nil)", loaded.Scorers, loaded.Presets["default"].Scorers)
@@ -1026,8 +1029,8 @@ func TestConsolidatedPipelineScorerValidationErrors(t *testing.T) {
 			"factory.yaml": "schema_version: \"1\"\npipelines:\n  default:\n" + validStep,
 			"scorers":      "not a directory",
 		})
-		if _, err := load(dir, loadOptions{enableScorers: true}); err == nil || !strings.Contains(err.Error(), "scorers must be a directory") {
-			t.Fatalf("load() error = %v", err)
+		if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "scorers must be a directory") {
+			t.Fatalf("Load() error = %v", err)
 		}
 	})
 
@@ -1045,22 +1048,38 @@ func TestConsolidatedPipelineScorerValidationErrors(t *testing.T) {
 		if err := os.Symlink(target, filepath.Join(dir, ScorersDir, "quality.md")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := load(dir, loadOptions{enableScorers: true}); err == nil || !strings.Contains(err.Error(), "must be a regular file") {
-			t.Fatalf("load(symlink scorer) error = %v", err)
+		if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "must be a regular file") {
+			t.Fatalf("Load(symlink scorer) error = %v", err)
 		}
 	})
 }
 
-func TestPublicLoadRejectsUnfinishedScorerConfig(t *testing.T) {
-	t.Run("consolidated factory.yaml rejects scorers in public Load", func(t *testing.T) {
-		for _, field := range []string{"scorers: [quality]", "scorers: []", "scorers:"} {
-			dir := writeFiles(t, map[string]string{
-				"scorers/quality.md": designExampleScorer,
-				"factory.yaml":       "schema_version: \"1\"\npipelines:\n  default:\n    description: Test.\n    " + field + "\n    steps:\n      - name: work\n        run: echo ok\n",
-			})
-			if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "unknown key scorers") {
-				t.Fatalf("Load(%s) error = %v, want unknown key scorers", field, err)
-			}
+func TestPublicLoadScorerOptInContract(t *testing.T) {
+	t.Run("consolidated factory.yaml supports explicit scorer opt-in and empty disable", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{
+			"scorers/quality.md": designExampleScorer,
+			"factory.yaml": `schema_version: "1"
+pipelines:
+  default:
+    description: Opted in.
+    scorers: [quality]
+    steps:
+      - name: work
+        run: echo ok
+  off:
+    extends: default
+    scorers: []
+`,
+		})
+		loaded, err := Load(dir)
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if !slices.Equal(loaded.Presets["default"].Scorers, []string{"quality"}) {
+			t.Fatalf("default scorers = %v, want [quality]", loaded.Presets["default"].Scorers)
+		}
+		if len(loaded.Presets["off"].Scorers) != 0 {
+			t.Fatalf("off scorers = %v, want empty", loaded.Presets["off"].Scorers)
 		}
 	})
 
@@ -1068,12 +1087,12 @@ func TestPublicLoadRejectsUnfinishedScorerConfig(t *testing.T) {
 		dir := writeFiles(t, map[string]string{
 			"pipelines/default.yaml": "description: Test.\nscorers: [quality]\nsteps:\n  - name: work\n    run: echo ok\n",
 		})
-		if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "unknown key scorers") {
-			t.Fatalf("Load() error = %v, want unknown key scorers", err)
+		if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "scorers is only supported in factory.yaml") {
+			t.Fatalf("Load() error = %v, want scorers is only supported in factory.yaml", err)
 		}
 	})
 
-	t.Run("existing factories without scorers keep working in public Load", func(t *testing.T) {
+	t.Run("existing factories without scorers keep working with scoring off", func(t *testing.T) {
 		dir := writeFiles(t, map[string]string{
 			"factory.yaml": "schema_version: \"1\"\npipelines:\n  default:\n    description: Test.\n    steps:\n      - name: work\n        run: echo ok\n",
 		})
@@ -1085,4 +1104,73 @@ func TestPublicLoadRejectsUnfinishedScorerConfig(t *testing.T) {
 			t.Fatalf("unexpected scorer state: factory.Scorers=%v preset.Scorers=%v", loaded.Scorers, loaded.Presets["default"].Scorers)
 		}
 	})
+}
+
+func TestShouldSampleScorerStabilityAndRates(t *testing.T) {
+	// Rate 0 always false; rate 100 always true.
+	for i := range 200 {
+		runID := fmt.Sprintf("run_%024x", i)
+		if ShouldSampleScorer(runID, "quality", 0) {
+			t.Fatalf("rate=0 sampled %s", runID)
+		}
+		if !ShouldSampleScorer(runID, "quality", 100) {
+			t.Fatalf("rate=100 skipped %s", runID)
+		}
+	}
+	if ShouldSampleScorer("", "quality", 100) || ShouldSampleScorer("run_000000000000000000000001", "", 100) {
+		t.Fatal("empty runID or scorerID must not sample")
+	}
+
+	// Intermediate rate: deterministic across repeated calls, monotonic with rate,
+	// and produces both sampled-in and sampled-out outcomes across 500 runs.
+	var sampled25, sampled50 int
+	for i := range 500 {
+		runID := fmt.Sprintf("run_%024x", i)
+		first := ShouldSampleScorer(runID, "quality", 25)
+		second := ShouldSampleScorer(runID, "quality", 25)
+		if first != second {
+			t.Fatalf("sampling decision not stable for %s", runID)
+		}
+		s50 := ShouldSampleScorer(runID, "quality", 50)
+		if first && !s50 {
+			t.Fatalf("sampling not monotonic for %s: rate 25=true, rate 50=false", runID)
+		}
+		if first {
+			sampled25++
+		}
+		if s50 {
+			sampled50++
+		}
+	}
+	if sampled25 == 0 || sampled25 == 500 {
+		t.Fatalf("rate=25 sampled %d/500, expected intermediate split", sampled25)
+	}
+	if sampled50 <= sampled25 || sampled50 == 500 {
+		t.Fatalf("rate=50 sampled %d/500 (rate=25 was %d/500)", sampled50, sampled25)
+	}
+}
+
+func TestScorerAgentMarkdownRoundTripsTrickyModels(t *testing.T) {
+	for _, model := range []string{
+		"gpt-5-codex",
+		"provider: model",
+		"foo #fast",
+		"[beta]",
+		`quote"model`,
+	} {
+		t.Run(model, func(t *testing.T) {
+			raw := fmt.Sprintf("---\nharness: codex\nmodel: %q\npassing_score: 1\nlabels:\n  - {value: miss, score: 0}\n  - {value: hit, score: 1}\n---\nCheck fit.\n", model)
+			s, err := ParseScorer("quality", raw)
+			if err != nil {
+				t.Fatalf("ParseScorer(%q): %v", model, err)
+			}
+			agent, err := harness.ParseAgent(s.ID, s.AgentMarkdown())
+			if err != nil {
+				t.Fatalf("harness.ParseAgent(AgentMarkdown) for %q: %v", model, err)
+			}
+			if agent.Harness != "codex" || agent.Model != model {
+				t.Fatalf("round-trip agent = %+v, want harness=codex model=%q", agent, model)
+			}
+		})
+	}
 }
