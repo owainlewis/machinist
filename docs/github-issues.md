@@ -54,7 +54,7 @@ github_issues:
 | `allowed_users` | Required non-empty list of GitHub logins (matched case-insensitively) allowed to trigger jobs by applying `label` and to restart jobs with follow-up comments |
 | `repositories` | Optional subset of `github.repositories` to watch. Defaults to every repository in `github.repositories` |
 | `pipeline` | Default pipeline for GitHub Issues jobs (legacy alias: `preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`). Can be overridden per issue with a `pipeline:<name>` label |
-| `base` | Optional branch GitHub Issues jobs start from and open pull requests against, such as `release/next`. Defaults to each repository's default branch. Can be overridden per issue with a `base:<branch>` label. Startup rejects an invalid branch name |
+| `base` | Optional branch GitHub Issues jobs start from and open pull requests against, such as `release/next`. Defaults to each repository's default branch. Can be overridden per issue with a `base:<branch>` label. Startup and `machinist reload` reject an invalid branch name |
 | `in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns without a pull request, fails, or finishes. Must differ from `label` |
 | `poll_seconds` | Seconds between polls. Minimum `10`, defaults to `60` |
 | `max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start in any rolling hour. Defaults to `10` |
@@ -168,7 +168,7 @@ Each status update happens once per job. If a write to GitHub fails, the next po
 ## Live reload
 
 Enabling, disabling, or updating `github_issues` in `config.yaml` (`label`,
-`in_progress_label`, `allowed_users`, `repositories`, `pipeline`, `poll_seconds`,
+`in_progress_label`, `allowed_users`, `repositories`, `pipeline`, `base`, `poll_seconds`,
 `max_jobs_per_hour`) takes effect immediately with `machinist reload` without restarting the
 control plane or interrupting running jobs. If the reloaded configuration is invalid, Machinist
 rejects the reload and keeps the previous poller running. Changing environment variables such

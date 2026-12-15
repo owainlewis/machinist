@@ -1297,3 +1297,40 @@ func TestBaseFromLabelsAndDecide(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubIssuesBaseLabelErrorDedupAndRecovery(t *testing.T) {
+	p := newGHPolling(t, "owner/repo")
+	p.poll(t)
+	p.now = p.now.Add(time.Minute)
+	issue := p.fake.addIssue("owner/repo", 303, "Recover base", "Body", "machinist", "alice", p.now)
+	issue.labels = append(issue.labels, "base:a..b")
+	p.poll(t)
+
+	if listed := p.tickets(t); len(listed) != 0 {
+		t.Fatalf("invalid base started jobs: %+v", listed)
+	}
+	if comments := p.fake.issueComments("owner/repo", 303); len(comments) != 1 || !strings.Contains(comments[0], "base_branch") {
+		t.Fatalf("first poll comments = %q, want 1 error comment", comments)
+	}
+
+	// Updating the issue without re-applying the trigger label must not duplicate the comment.
+	p.now = p.now.Add(time.Minute)
+	p.fake.mu.Lock()
+	issue.updatedAt = p.now
+	p.fake.mu.Unlock()
+	p.poll(t)
+	if comments := p.fake.issueComments("owner/repo", 303); len(comments) != 1 {
+		t.Fatalf("repeat poll comments = %q, want still 1", comments)
+	}
+
+	// Fixing the base label lets the next poll start the job with the valid base branch.
+	p.now = p.now.Add(time.Minute)
+	p.fake.mu.Lock()
+	issue.labels = []string{"machinist", "base:release/next"}
+	issue.updatedAt = p.now
+	p.fake.mu.Unlock()
+	p.poll(t)
+	if listed := p.tickets(t); len(listed) != 1 || listed[0].BaseBranch != "release/next" {
+		t.Fatalf("tickets after fixing base label = %+v, want one job with base release/next", listed)
+	}
+}

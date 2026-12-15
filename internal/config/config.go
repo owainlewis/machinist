@@ -677,6 +677,7 @@ func applyGitHubIssuesDefaults(ghIssues GitHubIssues, github GitHub, getenv func
 		ghIssues.Repositories != nil ||
 		ghIssues.Pipeline != "" ||
 		ghIssues.Preset != "" ||
+		ghIssues.Base != "" ||
 		ghIssues.PollSeconds != 0 ||
 		ghIssues.MaxJobsPerHour != 0
 	if !configured {

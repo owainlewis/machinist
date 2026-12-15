@@ -624,4 +624,9 @@ func TestGitHubIssuesBaseConfig(t *testing.T) {
 	if _, err = LoadConfig(path); err == nil || !strings.Contains(err.Error(), "github_issues: base") {
 		t.Fatalf("invalid base err = %v, want github_issues: base error", err)
 	}
+	// Setting base alone still counts as configuring github_issues rather than silently disabling it.
+	writeTestFile(t, path, "github:\n  handle: machinist-bot\n  repositories: [owner/one]\ngithub_issues:\n  base: release/next\n")
+	if _, err = LoadConfig(path); err == nil || !strings.Contains(err.Error(), "allowed_users") {
+		t.Fatalf("base-only github_issues err = %v, want allowed_users error", err)
+	}
 }
