@@ -154,8 +154,19 @@ export function RepoFilter({ repos, selected, onChange }) {
   useEffect(() => {
     if (!open) return undefined;
     const outside = event => { if (rootRef.current && !rootRef.current.contains(event.target)) setOpen(false); };
+    const onKeyDown = event => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setOpen(false);
+        buttonRef.current?.focus();
+      }
+    };
     document.addEventListener("mousedown", outside);
-    return () => document.removeEventListener("mousedown", outside);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [open]);
 
   function toggle(repo) {
@@ -165,13 +176,6 @@ export function RepoFilter({ repos, selected, onChange }) {
   return <div
     className="job-repo-filter"
     ref={rootRef}
-    onKeyDown={event => {
-      if (event.key === "Escape" && open) {
-        event.stopPropagation();
-        setOpen(false);
-        buttonRef.current?.focus();
-      }
-    }}
     onBlur={event => {
       // Tab out closes the panel. A null relatedTarget (a click on a checkbox
       // that Safari and Firefox on macOS do not focus) must not close it.
@@ -183,7 +187,6 @@ export function RepoFilter({ repos, selected, onChange }) {
       type="button"
       ref={buttonRef}
       className="field-control job-repo-filter-button"
-      aria-haspopup="true"
       aria-expanded={open}
       aria-controls={open ? panelId : undefined}
       aria-label={`Repositories: ${repoFilterLabel(selected)}`}
@@ -195,7 +198,7 @@ export function RepoFilter({ repos, selected, onChange }) {
     {open && <div className="job-repo-filter-panel" id={panelId} role="group" aria-label="Repositories">
       <div className="job-repo-filter-head">
         <span className="label">Repositories</span>
-        <button type="button" className="link-button" disabled={selected.length === 0} onClick={() => onChange([])}>Clear</button>
+        <button type="button" className="link-button" disabled={selected.length === 0} onClick={() => { onChange([]); buttonRef.current?.focus(); }}>Clear</button>
       </div>
       {repos.length === 0
         ? <p className="job-repo-filter-empty">No repositories yet</p>
@@ -339,6 +342,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   const [quick, setQuick] = useState("");
   const [page, setPage] = useState(0);
   const [fetched, setFetched] = useState({ queryKey: "", view: null, tickets: [], total: 0, offset: 0, hasMore: false, doneTotal: null, counts: null, sources: null, repos: null });
+  const [latestRepos, setLatestRepos] = useState(null);
   const [fetchedLoaded, setFetchedLoaded] = useState(false);
   const [fetchedError, setFetchedError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
@@ -400,6 +404,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
           };
           viewCacheRef.current.set(queryKey, snapshot);
           fetchedLoadedRef.current = true;
+          if (snapshot.repos) setLatestRepos(normalizeRepos(snapshot.repos));
           setFetched(snapshot);
           setFetchedError("");
           setFetchedLoaded(true);
@@ -471,7 +476,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   if (controlled) {
     const all = tickets;
     counts = quickCounts(all, source, running, repos);
-    sources = sourcesOf(all);
+    sources = sourcesOf(filterJobs(all, { repos }, running));
     knownRepos = reposOf(all);
     const shown = filterJobs(all, { source, repos, quick }, running);
     boardTickets = shown;
@@ -488,7 +493,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     const activeList = activeFetched.tickets;
     counts = activeFetched.counts || quickCounts(activeList, source, running);
     sources = activeFetched.sources || sourcesOf(activeList);
-    knownRepos = activeFetched.repos ? normalizeRepos(activeFetched.repos) : reposOf(activeList);
+    knownRepos = latestRepos ?? (activeFetched.repos ? normalizeRepos(activeFetched.repos) : reposOf(activeList));
     boardTickets = activeList;
     boardDoneTotal = activeFetched.view === "board" ? activeFetched.doneTotal : undefined;
     const orderedList = newestFirst(activeList);
@@ -507,7 +512,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   }
 
   // A saved repo that no longer has jobs is dropped, so it cannot hide every job.
-  const serverRepos = controlled ? (loaded ? knownRepos : null) : activeFetched.repos;
+  const serverRepos = controlled ? (loaded ? knownRepos : null) : latestRepos;
   const staleRepos = serverRepos ? repos.filter(repo => !serverRepos.includes(repo)) : [];
   useEffect(() => {
     if (staleRepos.length > 0) changeRepos(repos.filter(repo => !staleRepos.includes(repo)));
@@ -534,7 +539,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     {pageError && <ErrorBanner message={pageError} onRetry={controlled ? onRetry : retryFetch} retrying={retrying} />}
     {coldLoading && <JobsSkeleton view={view} />}
     {isLoaded && !hasAnyJobs && !pageError && <JobsEmpty canRun={canRun} />}
-    {hasAnyJobs && <JobFilters counts={counts} sources={sources} source={source} repos={knownRepos} selectedRepos={repos} quick={quick} onSource={changeSource} onRepos={changeRepos} onQuick={changeQuick} />}
+    {isLoaded && hasAnyJobs && <JobFilters counts={counts} sources={sources} source={source} repos={knownRepos} selectedRepos={repos} quick={quick} onSource={changeSource} onRepos={changeRepos} onQuick={changeQuick} />}
     {isLoaded && <div className="page-updating" data-refreshing={showRefreshing || undefined}>
       {hasAnyJobs && shownCount === 0 && <p className="empty">No jobs match these filters. <button type="button" className="link-button" onClick={() => { changeSource(""); changeRepos([]); changeQuick(""); }}>Show all jobs</button></p>}
       {shownCount > 0 && (view === "board"

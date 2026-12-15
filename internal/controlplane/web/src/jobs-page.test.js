@@ -633,3 +633,117 @@ test("Jobs skeleton reserves room for the repo filter", { timeout: 30000 }, asyn
   assert.ok(document.querySelector(".jobs-skeleton .skeleton-job-repo-filter"));
   assert.ok(document.querySelector(".jobs-skeleton .skeleton-source-filter"));
 });
+
+test("Cold load with saved repos renders only the skeleton filter bar and Escape/Clear keep focus usable", { timeout: 30000 }, async context => {
+  const { dom, cleanup } = setupDOM("board");
+  dom.window.localStorage.setItem("machinist-jobs-repos", JSON.stringify(["acme/a"]));
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    cleanup();
+  });
+
+  let release;
+  globalThis.fetch = async () => {
+    if (!release) await new Promise(resolve => { release = resolve; });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        tickets: [repoTicket(1, "acme/a")], total: 1, limit: 20, offset: 0, has_more: false,
+        done_total: 1, done_limit: 20,
+        counts: { queued: 0, running: 0, waiting: 0, done: 0, failed: 1, needs_person: 0, cancelled: 0 },
+        sources: ["web"],
+        repos: ["acme/a"],
+      }),
+    };
+  };
+
+  const { JobsPage } = await server.ssrLoadModule("/src/jobs-page.jsx");
+  await act(async () => root.render(React.createElement(JobsPage, { runners: [], role: "admin" })));
+  assert.ok(document.querySelector(".jobs-skeleton"));
+  assert.equal(document.querySelector(".job-repo-filter-button"), null, "live filter bar must not render beside the skeleton");
+
+  release();
+  const trigger = () => document.querySelector(".job-repo-filter-button");
+  await eventually(() => assert.ok(trigger()));
+  assert.equal(trigger().getAttribute("aria-haspopup"), null);
+
+  await act(async () => trigger().click());
+  // Escape works even when document.body holds focus (Safari/Firefox checkbox click quirk).
+  document.body.focus();
+  await act(async () => {
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  assert.equal(document.querySelector(".job-repo-filter-panel"), null);
+  assert.equal(document.activeElement, trigger());
+
+  // Clear restores focus to the trigger instead of leaving focus on a disabled button.
+  await act(async () => trigger().click());
+  await act(async () => [...document.querySelectorAll(".job-repo-filter-panel button")].find(b => b.textContent === "Clear").click());
+  assert.equal(document.activeElement, trigger());
+});
+
+test("Cached filter view does not roll back newly active repos or drop a new selection", { timeout: 30000 }, async context => {
+  const { dom, cleanup } = setupDOM("board");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    cleanup();
+  });
+
+  let available = [repoTicket(1, "acme/a")];
+  let holdCachedRefresh = false;
+  let releaseRefresh = null;
+  globalThis.fetch = async url => {
+    const parsed = new URL(url, "http://localhost");
+    const wanted = parsed.searchParams.getAll("repo");
+    if (holdCachedRefresh && wanted.length === 1 && wanted[0] === "acme/a") {
+      await new Promise(resolve => { releaseRefresh = resolve; });
+    }
+    const matching = available.filter(ticket => wanted.length === 0 || wanted.includes(ticket.repo));
+    const repos = [...new Set(available.map(ticket => ticket.repo))].sort();
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        tickets: matching, total: matching.length, limit: 20, offset: 0, has_more: false,
+        done_total: 0, done_limit: 20,
+        counts: { queued: 0, running: 0, waiting: 0, done: 0, failed: matching.length, needs_person: 0, cancelled: 0 },
+        sources: ["web"],
+        repos,
+      }),
+    };
+  };
+
+  const { JobsPage } = await server.ssrLoadModule("/src/jobs-page.jsx");
+  await act(async () => root.render(React.createElement(JobsPage, { runners: [], role: "admin" })));
+  const trigger = () => document.querySelector(".job-repo-filter-button");
+  const box = name => [...document.querySelectorAll(".job-repo-filter-option")].find(label => label.textContent === name)?.querySelector("input");
+
+  await eventually(() => assert.ok(trigger()));
+  await act(async () => trigger().click());
+  // Cache the ["acme/a"] filter snapshot while only acme/a has jobs.
+  await act(async () => box("acme/a").click());
+  await eventually(() => assert.equal(trigger().textContent, "acme/a"));
+
+  // A job arrives in acme/b, and clearing brings acme/b into the live repo list.
+  available = [repoTicket(1, "acme/a"), repoTicket(2, "acme/b")];
+  await act(async () => box("acme/a").click());
+  await eventually(() => assert.ok(box("acme/b"), "acme/b appears after new job arrives"));
+
+  // Returning to cached ["acme/a"] while its refresh is in flight must keep acme/b visible and selectable.
+  holdCachedRefresh = true;
+  await act(async () => box("acme/a").click());
+  assert.ok(box("acme/b"), "stale cached snapshot must not hide acme/b");
+  await act(async () => box("acme/b").click());
+  await eventually(() => assert.equal(trigger().textContent, "2 repositories"));
+  assert.equal(dom.window.localStorage.getItem("machinist-jobs-repos"), JSON.stringify(["acme/a", "acme/b"]));
+  releaseRefresh?.();
+});
