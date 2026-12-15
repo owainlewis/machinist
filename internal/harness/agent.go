@@ -29,39 +29,125 @@ type Agent struct {
 	Prompt  string
 }
 
+// AgentDefaults provides optional fallback harness and model settings for
+// agents that omit them in their front matter (for example from factory.yaml's
+// agent_defaults block).
+type AgentDefaults struct {
+	Harness string
+	Model   string
+}
+
 const fence = "---\n"
 
-// ParseAgent reads an agent file.
+// ParseAgent reads a standalone agent file without factory defaults.
 func ParseAgent(name, body string) (Agent, error) {
+	return ParseAgentWithDefaults(name, body, AgentDefaults{})
+}
+
+// ParseAgentWithDefaults reads an agent file and fills missing harness/model
+// settings from defaults. Switching to a different harness in the agent file
+// drops any incompatible default model; keeping the same harness inherits the
+// default model when the agent omits model.
+func ParseAgentWithDefaults(name, body string, defaults AgentDefaults) (Agent, error) {
+	if defaults.Harness != "" {
+		if _, ok := Find(defaults.Harness); !ok {
+			return Agent{}, fmt.Errorf("default harness must be one of %s, not %q", strings.Join(Names(), ", "), defaults.Harness)
+		}
+	}
 	body = strings.ReplaceAll(body, "\r\n", "\n")
-	if !strings.HasPrefix(body, fence) {
+	var (
+		front          string
+		prompt         string
+		hasFrontMatter bool
+	)
+	switch {
+	case strings.HasPrefix(body, fence):
+		hasFrontMatter = true
+		rest := strings.TrimPrefix(body, fence)
+		var found bool
+		switch {
+		case strings.HasPrefix(rest, fence):
+			front = ""
+			prompt = strings.TrimPrefix(rest, fence)
+			found = true
+		case rest == "---":
+			front = ""
+			prompt = ""
+			found = true
+		default:
+			front, prompt, found = strings.Cut(rest, "\n"+fence)
+			if !found {
+				front, found = strings.CutSuffix(rest, "\n---")
+				if !found {
+					return Agent{}, errors.New("front matter is not closed with ---")
+				}
+				prompt = ""
+			}
+		}
+	case strings.HasPrefix(body, "+++\n"):
+		return Agent{}, errors.New("front matter is TOML between +++ lines, and Machinist reads YAML between --- lines")
+	case body == "---":
+		return Agent{}, errors.New("front matter is not closed with ---")
+	case defaults.Harness != "":
+		prompt = body
+	default:
 		return Agent{}, errors.New("must start with --- YAML front matter that names its harness")
 	}
-	front, prompt, found := strings.Cut(strings.TrimPrefix(body, fence), "\n"+fence)
-	if !found {
-		front, found = strings.CutSuffix(strings.TrimPrefix(body, fence), "\n---")
-		if !found {
-			return Agent{}, errors.New("front matter is not closed with ---")
-		}
-		prompt = ""
-	}
+
 	var settings struct {
 		Harness string `yaml:"harness"`
 		Model   string `yaml:"model"`
 		Command string `yaml:"command"`
 	}
-	decoder := yaml.NewDecoder(bytes.NewReader([]byte(front)))
-	decoder.KnownFields(true)
-	if err := decoder.Decode(&settings); err != nil && !errors.Is(err, io.EOF) {
-		return Agent{}, fmt.Errorf("front matter: %w", err)
+	if hasFrontMatter {
+		decoder := yaml.NewDecoder(bytes.NewReader([]byte(front)))
+		decoder.KnownFields(true)
+		if err := decoder.Decode(&settings); err != nil && !errors.Is(err, io.EOF) {
+			return Agent{}, fmt.Errorf("front matter: %w", err)
+		}
 	}
-	if _, ok := Find(settings.Harness); !ok {
-		return Agent{}, fmt.Errorf("harness must be one of %s, not %q", strings.Join(Names(), ", "), settings.Harness)
+	if settings.Harness != "" {
+		if _, ok := Find(settings.Harness); !ok {
+			return Agent{}, fmt.Errorf("harness must be one of %s, not %q", strings.Join(Names(), ", "), settings.Harness)
+		}
 	}
-	if strings.TrimSpace(prompt) == "" {
-		return Agent{}, errors.New("the prompt after the front matter is empty")
+	effHarness, effModel := MergeOverride(defaults.Harness, defaults.Model, settings.Harness, settings.Model)
+	if _, ok := Find(effHarness); !ok {
+		return Agent{}, fmt.Errorf("harness must be one of %s, not %q", strings.Join(Names(), ", "), effHarness)
 	}
-	return Agent{Name: name, Harness: settings.Harness, Model: settings.Model, Program: settings.Command, Prompt: strings.TrimSpace(prompt)}, nil
+	trimmedPrompt := strings.TrimSpace(prompt)
+	if trimmedPrompt == "" {
+		if hasFrontMatter {
+			return Agent{}, errors.New("the prompt after the front matter is empty")
+		}
+		return Agent{}, errors.New("the agent prompt is empty")
+	}
+	return Agent{Name: name, Harness: effHarness, Model: effModel, Program: settings.Command, Prompt: trimmedPrompt}, nil
+}
+
+// Render serializes a back into YAML front matter and prompt markdown that
+// ParseAgent can parse standalone without factory defaults.
+func (a Agent) Render() (string, error) {
+	if _, ok := Find(a.Harness); !ok {
+		return "", fmt.Errorf("harness must be one of %s, not %q", strings.Join(Names(), ", "), a.Harness)
+	}
+	trimmedPrompt := strings.TrimSpace(a.Prompt)
+	if trimmedPrompt == "" {
+		return "", errors.New("the prompt after the front matter is empty")
+	}
+	front, err := yaml.Marshal(struct {
+		Harness string `yaml:"harness"`
+		Model   string `yaml:"model,omitempty"`
+		Command string `yaml:"command,omitempty"`
+	}{
+		Harness: a.Harness,
+		Model:   a.Model,
+		Command: a.Program,
+	})
+	if err != nil {
+		return "", err
+	}
+	return fence + string(front) + fence + trimmedPrompt + "\n", nil
 }
 
 // MergeOverride applies an override harness and/or model on top of a base

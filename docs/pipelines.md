@@ -1,29 +1,62 @@
 # Pipeline recipes
 
-`machinist init` ships one starter pipeline, [`default.yaml`](../examples/factory/pipelines/default.yaml),
+`machinist init` ships one starter pipeline (`default`) in [`factory.yaml`](../examples/factory/factory.yaml),
 so every new install starts simple. When a workflow needs different models, human approval
-gates, parameterized inputs, linked deploys, or human-only pull requests, copy a recipe into
-`factory/pipelines/` (legacy `factory/presets/` also remains supported) and run `machinist reload`.
+gates, parameterized inputs, linked deploys, or human-only pull requests, add a recipe under
+`pipelines:` in `factory/factory.yaml` (directory-based `factory/pipelines/` and legacy
+`factory/presets/` also remain supported) and run `machinist reload`.
 
 Every recipe in [`examples/pipelines/`](../examples/pipelines/) is automatically validated against
 `factory.Load` in `go test ./examples/...`.
 
 ## Recipe gallery
 
-Pick the closest match and copy it into `factory/pipelines/`:
+Pick the closest match and add it under `pipelines:` in `factory/factory.yaml` (or copy it into `factory/pipelines/` if using the directory layout):
 
 | Recipe | Best for | Features used | Extra files needed |
 | --- | --- | --- | --- |
+| [`verify-before-publish.yaml`](../examples/pipelines/verify-before-publish.yaml) | Requiring Go tests before publish | `extends: default`, `before:`, `run:` | Go toolchain on the runner |
 | [`cross-model-review.yaml`](../examples/pipelines/cross-model-review.yaml) | Catching blind spots with a second model family | `extends: default`, `after:`, step `harness` / `model` and `run:` override | None (requires `codex` or `agy` on runners) |
 | [`spec-and-build.yaml`](../examples/pipelines/spec-and-build.yaml) | Larger features where a person signs off on the plan first | `extends: default`, `before:`, `gate:` with `details` and `timeout` | Copy [`agents/spec.md`](../examples/pipelines/agents/spec.md) to `factory/agents/spec.md` |
-| [`ship-and-deploy.yaml`](../examples/pipelines/ship-and-deploy.yaml) | Automatically deploying once a PR merges | `extends: default`, `on_merge:` with `vars` | Copy [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) too |
+| [`ship-and-deploy.yaml`](../examples/pipelines/ship-and-deploy.yaml) | Automatically deploying once a PR merges | `extends: default`, `on_merge:` with `vars` | Include [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) too |
 | [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) | Staged rollouts with isolated deploy credentials | `runs_on: [deploy]`, `inputs:`, `MACHINIST_MERGE_SHA`, `gate:` | Your `deploy.sh` and `smoke-test.sh` in `factory/scripts/` |
-| [`release-cut.yaml`](../examples/pipelines/release-cut.yaml) | Parameterized release cuts with downstream handoff | Required & optional `inputs:`, `gate:`, `trigger:` step | Copy [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) too |
+| [`release-cut.yaml`](../examples/pipelines/release-cut.yaml) | Parameterized release cuts with downstream handoff | Required & optional `inputs:`, `gate:`, `trigger:` step | Include [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) too |
 | [`pr-only-observe.yaml`](../examples/pipelines/pr-only-observe.yaml) | High-sensitivity repos or trial runs that never auto-merge | `extends: default`, step `run:` override (`MACHINIST_AUTO_MERGE=false`) | None |
 | [`rsi-observe.yaml`](../examples/pipelines/rsi-observe.yaml) | Scheduled 1-PR recursive self-improvement ticks that never auto-merge | `extends: default`, conditional `review` / `revise`, `label-rsi`, `MACHINIST_AUTO_MERGE=false` | Copy [`automations/rsi-nightly.md`](../examples/automations/rsi-nightly.md) to `factory/automations/` |
 
 See [Factory files](factory.md) for the full pipeline syntax and rules, and
 [Merge policies](merge-policies.md) for tuning `.machinist/merge-policy.md`.
+
+## Skills, subagents and required checks
+
+Keep reusable guidance with the repository being changed. For example, commit a
+review checklist as `.claude/skills/review/SKILL.md` for [Claude Code](https://code.claude.com/docs/en/skills)
+or `.agents/skills/review/SKILL.md` for [Codex](https://developers.openai.com/codex/skills/).
+Follow the harness conventions for front matter. The harness discovers skills after
+checkout. Machinist does not install them.
+
+Personal skills under `~/.claude/skills/` or `~/.agents/skills/` depend on the home
+directory visible to the harness. [Local runners](runners.md#local-runner) use a
+private home unless `login: true` shares the runner account's home, including its
+credentials. Prefer repository skills over broadening access. Docker and Kubernetes
+jobs have their own environments.
+
+For optional feedback, add instructions like these to `agents/implement.md` when
+your harness supports headless delegation:
+
+> Ask a subagent to review the diff for missed requirements. Wait for its findings
+> before finishing. Fix confirmed problems and rerun the affected tests. If review
+> is unavailable, record that in assumptions.md.
+
+A subagent runs inside the step and shares its time budget. Check the harness's
+headless behaviour and [idle timeout](factory.md#pipelines). For a separate review
+verdict that the merge step checks, use [cross-model review](#cross-model-review).
+
+For a required command, add [verify-before-publish.yaml](../examples/pipelines/verify-before-publish.yaml)
+under `pipelines:` in `factory/factory.yaml` (or copy it into `factory/pipelines/`). Replace `go test ./...` with the repository's check if needed.
+Run `machinist factory validate`, then `machinist reload` and select the new pipeline.
+A failing command stops the run before the publish step. The recipe inherits the
+default merge policy. Keep required CI checks in branch protection.
 
 ## Cross-model review
 
@@ -118,8 +151,10 @@ Extends `default` for bounded, scheduled Recursive Self-Improvement ticks (see [
 
 ## Installing and reloading recipes
 
+Add a recipe as a named entry under `pipelines:` in `factory/factory.yaml` (or, for a directory-layout factory, copy the file into `factory/pipelines/`), then validate and reload:
+
 ```sh
-cp examples/pipelines/cross-model-review.yaml factory/pipelines/
+machinist factory validate
 machinist reload
 ```
 

@@ -204,6 +204,30 @@ export function sourcesOf(tickets = []) {
   return orderSources(tickets.map(ticket => ticket.source));
 }
 
+// compareRepos orders repo names by UTF-16 code units, not by locale, so the
+// picker lists the same order whichever backend or browser locale is in use.
+const compareRepos = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+// reposOf lists the repositories the jobs belong to, sorted so the filter's
+// options do not move about as jobs arrive.
+export function reposOf(tickets = []) {
+  return [...new Set(tickets.map(ticket => ticket.repo).filter(Boolean))].sort(compareRepos);
+}
+
+// normalizeRepos keeps the distinct, non-empty repo names from a saved or
+// chosen list, sorted so the same choice always makes the same request.
+export function normalizeRepos(repos) {
+  if (!Array.isArray(repos)) return [];
+  return [...new Set(repos.filter(repo => typeof repo === "string" && repo.trim()))].sort(compareRepos);
+}
+
+// repoFilterLabel is what the repo filter's button says for the chosen repos.
+export function repoFilterLabel(repos = []) {
+  if (repos.length === 0) return "All repositories";
+  if (repos.length === 1) return repos[0];
+  return `${repos.length} repositories`;
+}
+
 // The quick filters above the jobs. "Needs a person" covers jobs waiting at a
 // human approval gate as well as jobs whose pull request waits for review.
 export const quickFilters = [
@@ -224,9 +248,10 @@ const quickFilterStates = {
 
 // ticketsPath builds the /api/v1/tickets query for either the capped Board
 // view or a paginated List page.
-export function ticketsPath({ view = "board", source = "", quick = "", page = 0, pageSize = listPageSize, doneLimit = boardDoneLimit } = {}) {
+export function ticketsPath({ view = "board", source = "", repos = [], quick = "", page = 0, pageSize = listPageSize, doneLimit = boardDoneLimit } = {}) {
   const params = new URLSearchParams();
   if (source) params.set("source", source);
+  for (const repo of repos) if (repo) params.append("repo", repo);
   if (quick && quickFilterStates[quick]) params.set("state", quickFilterStates[quick]);
   if (view === "board") {
     params.set("view", "board");
@@ -259,16 +284,17 @@ export function matchesQuick(ticket, running, quick) {
   return jobState(ticket, running) === quick;
 }
 
-// filterJobs keeps the jobs from one source, in one quick filter. Either may be
-// empty, which keeps every job.
-export function filterJobs(tickets = [], { source = "", quick = "" } = {}, running = new Set()) {
-  return tickets.filter(ticket => (!source || ticket.source === source) && matchesQuick(ticket, running.has(ticket.id), quick));
+// filterJobs keeps the jobs from one source, in any of the chosen repos, in one
+// quick filter. Each may be empty, which keeps every job.
+export function filterJobs(tickets = [], { source = "", repos = [], quick = "" } = {}, running = new Set()) {
+  return tickets.filter(ticket => (!source || ticket.source === source) && (repos.length === 0 || repos.includes(ticket.repo)) && matchesQuick(ticket, running.has(ticket.id), quick));
 }
 
-// quickCounts counts the jobs in each quick filter, within a source.
-export function quickCounts(tickets = [], source = "", running = new Set()) {
+// quickCounts counts the jobs in each quick filter, within a source and the
+// chosen repos.
+export function quickCounts(tickets = [], source = "", running = new Set(), repos = []) {
   const counts = Object.fromEntries(quickFilters.map(({ key }) => [key, 0]));
-  for (const ticket of filterJobs(tickets, { source }, running)) {
+  for (const ticket of filterJobs(tickets, { source, repos }, running)) {
     for (const { key } of quickFilters) if (matchesQuick(ticket, running.has(ticket.id), key)) counts[key]++;
   }
   return counts;

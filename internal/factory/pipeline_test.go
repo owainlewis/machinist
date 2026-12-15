@@ -199,13 +199,72 @@ steps:
 }
 
 func TestShippedCheckAndUpgradeSupportPipelinesAndLegacyPresets(t *testing.T) {
-	// Shipped() exposes starter pipeline under pipelines/default.yaml.
+	// Shipped() exposes the single authoritative starter pipeline in factory.yaml.
 	shipped := Shipped()
-	if _, err := fs.Stat(shipped, "pipelines/default.yaml"); err != nil {
-		t.Fatalf("Shipped() missing pipelines/default.yaml: %v", err)
+	if _, err := fs.Stat(shipped, FactoryFileName); err != nil {
+		t.Fatalf("Shipped() missing %s: %v", FactoryFileName, err)
+	}
+	if _, err := fs.Stat(shipped, "pipelines/default.yaml"); err == nil {
+		t.Fatal("Shipped() should not duplicate pipelines/default.yaml alongside factory.yaml")
 	}
 	if _, err := fs.Stat(shipped, "presets/default.yaml"); err == nil {
-		t.Fatal("Shipped() should not expose legacy presets/default.yaml alongside pipelines/default.yaml")
+		t.Fatal("Shipped() should not expose legacy presets/default.yaml alongside factory.yaml")
+	}
+
+	// Verify the single starter factory.yaml derives the exact previous
+	// pipelines/default.yaml bytes and resolves to the identical default pipeline.
+	shippedFactoryYAML, err := fs.ReadFile(shipped, FactoryFileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	derivedDefault, ok, err := extractDirectoryDefaultPipeline(shippedFactoryYAML)
+	if err != nil || !ok {
+		t.Fatalf("extractDirectoryDefaultPipeline = (ok=%v, err=%v)", ok, err)
+	}
+	const wantPreviousDefaultHash = "sha256:dd9a04320eaed39d416537c745a922fa83d09b69a76b03ecc662504741357c60"
+	if gotHash := HashBytes(derivedDefault); gotHash != wantPreviousDefaultHash {
+		t.Fatalf("derived pipelines/default.yaml hash = %s, want %s\nbody:\n%s", gotHash, wantPreviousDefaultHash, derivedDefault)
+	}
+	consolidatedDir := t.TempDir()
+	if err := os.CopyFS(consolidatedDir, shipped); err != nil {
+		t.Fatal(err)
+	}
+	directoryDir := t.TempDir()
+	if err := os.CopyFS(directoryDir, shipped); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(directoryDir, FactoryFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(directoryDir, "pipelines"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directoryDir, "pipelines", "default.yaml"), derivedDefault, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	consLoaded, err := Load(consolidatedDir)
+	if err != nil {
+		t.Fatalf("Load(consolidated starter): %v", err)
+	}
+	dirLoaded, err := Load(directoryDir)
+	if err != nil {
+		t.Fatalf("Load(directory starter): %v", err)
+	}
+	if consLoaded.SchemaVersion != FactorySchemaVersion {
+		t.Fatalf("SchemaVersion = %q, want %q", consLoaded.SchemaVersion, FactorySchemaVersion)
+	}
+	consDefault, ok1 := consLoaded.Pipeline("default")
+	dirDefault, ok2 := dirLoaded.Pipeline("default")
+	if !ok1 || !ok2 {
+		t.Fatalf("default pipeline ok = (%v, %v)", ok1, ok2)
+	}
+	if consDefault.Description != dirDefault.Description || consDefault.Timeout != dirDefault.Timeout || len(consDefault.Steps) != len(dirDefault.Steps) {
+		t.Fatalf("starter mismatch:\nconsolidated = %+v\ndirectory    = %+v", consDefault, dirDefault)
+	}
+	for i := range consDefault.Steps {
+		if consDefault.Steps[i] != dirDefault.Steps[i] {
+			t.Fatalf("step %d mismatch:\nconsolidated = %+v\ndirectory    = %+v", i, consDefault.Steps[i], dirDefault.Steps[i])
+		}
 	}
 
 	// Legacy factory/presets/ installation checked and upgraded against shipped pipelines/default.yaml.

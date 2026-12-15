@@ -128,6 +128,10 @@ case "$method $endpoint" in
   number=$(printf %%s "$endpoint" | sed -n 's/.*pulls\/\([0-9]*\)\/reviews.*/\1/p')
   show "$dir/reviews-$number" '[[]]';;
 "GET repos/"*"/branches/"*) show "$dir/branch" '{"protected":true}';;
+"GET repos/"*"/commits/"*)
+  sha=${endpoint##*/}
+  if [ "$(cat "$dir/commit-$sha" 2>/dev/null)" = missing ]; then echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi
+  if [ -f "$dir/commit-$sha" ]; then cat "$dir/commit-$sha"; else echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi;;
 "GET repos/"*"/issues/"*)
   number=${endpoint##*/}
   if [ "$(cat "$dir/issue-$number" 2>/dev/null)" = missing ]; then echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi
@@ -356,4 +360,16 @@ func lines(text string) []string {
 func (g *GitHub) SetScopes(scopes string) {
 	g.t.Helper()
 	g.writeText("scopes", scopes)
+}
+
+// SetCommit configures the JSON response for GET repos/{repo}/commits/{sha}.
+func (g *GitHub) SetCommit(sha string, body map[string]any) {
+	g.t.Helper()
+	g.write("commit-"+strings.ToLower(strings.TrimSpace(sha)), body)
+}
+
+// SetCommitNotFound makes GET repos/{repo}/commits/{sha} return HTTP 404.
+func (g *GitHub) SetCommitNotFound(sha string) {
+	g.t.Helper()
+	g.writeText("commit-"+strings.ToLower(strings.TrimSpace(sha)), "missing")
 }

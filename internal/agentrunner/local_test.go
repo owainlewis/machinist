@@ -119,6 +119,21 @@ func TestLocalWithoutAnyGitHubTokenFailsTheRun(t *testing.T) {
 	}
 }
 
+func TestLocalRepoLessRunSucceedsWithoutGitHubToken(t *testing.T) {
+	output := t.TempDir()
+	local, _ := newLocal(t, config.Runner{})
+	t.Setenv("GH_TOKEN", "")
+	req := localRequest(runner.Step{Name: "score", Run: "printf '%s|%s' \"$GH_TOKEN\" \"$GITHUB_TOKEN\" > " + output + "/tokens"})
+	req.Repository = ""
+	req.GitHubToken = ""
+	if result := local.Execute(t.Context(), req); result.State != runner.StateSucceeded {
+		t.Fatalf("result = %+v", result)
+	}
+	if got, _ := os.ReadFile(filepath.Join(output, "tokens")); string(got) != "|" {
+		t.Fatalf("tokens = %q, want empty", string(got))
+	}
+}
+
 func TestLocalLoginUsesTheUsersHome(t *testing.T) {
 	output := t.TempDir()
 	home := t.TempDir()

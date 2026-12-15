@@ -70,8 +70,12 @@ func (s *Server) createTicket(w http.ResponseWriter, r *http.Request, tokenName 
 func (s *Server) listTickets(w http.ResponseWriter, r *http.Request, _ string) {
 	query := r.URL.Query()
 	filter := tickets.TicketFilter{
-		Repo:   query.Get("repo"),
+		Repos:  query["repo"],
 		Source: query.Get("source"),
+	}
+	if tickets.FilterRepoCount(filter) > tickets.MaxFilterRepos {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("repo may be given at most %d times", tickets.MaxFilterRepos))
+		return
 	}
 	if rawState := strings.TrimSpace(query.Get("state")); rawState != "" {
 		for _, part := range strings.Split(rawState, ",") {
@@ -176,6 +180,9 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 	if runsOn := effectiveRunsOnFrom(loaded, ticket); len(runsOn) > 0 {
 		detail["runs_on"] = runsOn
 	}
+	if scores, err := s.store.ScorerObservationsForTicket(r.Context(), id); err == nil && len(scores) > 0 {
+		detail["scores"] = scores
+	}
 	if len(runs) > 0 && runs[len(runs)-1].Status == tickets.RunQueued {
 		runners, _, err := s.store.Fleet(r.Context())
 		if err != nil {
@@ -194,6 +201,23 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 	}
 	writeJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) ticketScores(w http.ResponseWriter, r *http.Request, _ string) {
+	id := r.PathValue("id")
+	if _, err := s.store.Ticket(r.Context(), id); err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	scores, err := s.store.ScorerObservationsForTicket(r.Context(), id)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if scores == nil {
+		scores = []tickets.ScorerObservation{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"scores": scores})
 }
 
 // childStepView is one step in a triggered child job's current/latest pipeline.
@@ -1191,10 +1215,12 @@ type triggerView struct {
 }
 
 // presetView is what the New job form and Settings show of a pipeline: its name,
-// what it does, any inheritance or model overrides, and its steps in order.
+// what it does, any inheritance or model overrides, where it is defined, and
+// its steps in order.
 type presetView struct {
 	Name          string                   `json:"name"`
 	Description   string                   `json:"description"`
+	Source        string                   `json:"source,omitempty"`
 	Extends       string                   `json:"extends,omitempty"`
 	Harness       string                   `json:"harness,omitempty"`
 	Model         string                   `json:"model,omitempty"`
@@ -1202,6 +1228,7 @@ type presetView struct {
 	TimeoutMillis int64                    `json:"timeout_millis,omitempty"`
 	Inputs        map[string]factory.Input `json:"inputs,omitempty"`
 	OnMerge       []triggerView            `json:"on_merge,omitempty"`
+	Scorers       []string                 `json:"scorers,omitempty"`
 	Steps         []presetStepView         `json:"steps"`
 }
 
@@ -1284,9 +1311,14 @@ func presetViews(loaded *factory.Factory) []presetView {
 				onMerge[i] = copied
 			}
 		}
+		var source string
+		if rel := loaded.PipelineSource(name); rel != "" {
+			source = "factory/" + rel
+		}
 		views = append(views, presetView{
 			Name:          name,
 			Description:   preset.Description,
+			Source:        source,
 			Extends:       preset.Extends,
 			Harness:       preset.Harness,
 			Model:         preset.Model,
@@ -1294,6 +1326,7 @@ func presetViews(loaded *factory.Factory) []presetView {
 			TimeoutMillis: preset.Timeout.Milliseconds(),
 			Inputs:        inputs,
 			OnMerge:       onMerge,
+			Scorers:       slices.Clone(preset.Scorers),
 			Steps:         presetStepViews(loaded, preset),
 		})
 	}

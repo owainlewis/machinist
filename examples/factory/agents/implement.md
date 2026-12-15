@@ -24,7 +24,10 @@ branch.
   configuration bumps that the existing tests cover.
 - Run the repository's own checks, as its README, CLAUDE.md, AGENTS.md,
   Makefile or CI workflow describe them: the tests, the linter and the type
-  checker. Fix what they find.
+  checker. Fix what they find. Start with checks that cover the change.
+  Run production builds when the task or repository requires them or the
+  change affects the build. For unrelated changes, skip optional builds.
+  After a timeout, diagnose the cause before repeating the same command.
 - Never say a check passed unless you ran it and saw it pass. If you could not
   run one, say so in assumptions.md.
 - Before finishing, review your own diff (`git diff "${MACHINIST_BASE_REF:-origin/HEAD}...HEAD"`) for

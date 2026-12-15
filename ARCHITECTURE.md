@@ -4,12 +4,7 @@ Machinist has one Go control plane with an embedded React UI, and any number of 
 
 ## Words we use
 
-- **Job:** one piece of work with one pipeline and one branch (`machinist/<job id>`). The Go code
-  and database still call a job a `ticket` (for example in `internal/tickets` and `tickets.db`).
-- **Run:** one attempt to execute a job on a runner, from the first step to the last. A job can
-  have more than one run when it is retried, rerun, or replied to.
-- **Step:** one shell command or agent inside a pipeline, run in order during a run.
-- **Runner:** a daemon that asks the control plane for runs and executes their steps.
+See [Machinist terminology](TERMINOLOGY.md) for the shared vocabulary and legacy names.
 
 ## Control plane and UI
 
@@ -226,7 +221,7 @@ permissions are what limit a step.
 ## Configuration
 
 Machinist runs from one directory, normally a git repository. `config.yaml`, `runner.yaml`, and
-`factory/` (pipelines, agents, prompts, scripts, automations; legacy `factory/presets/` is also supported) are committed there. `.machinist/`
+`factory/` (`factory.yaml`, agents, prompts, scripts, automations; directory-based `factory/pipelines/` and legacy `factory/presets/` are also supported) are committed there. `.machinist/`
 holds the SQLite database, tokens, and workspaces, and git ignores it. Commands read the config
 in the current directory unless `--config` names one, and relative paths resolve from the
 config file's directory. Secrets come from the environment or secret files, never from

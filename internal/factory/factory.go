@@ -137,6 +137,9 @@ type Preset struct {
 	// OnMerge lists downstream presets started automatically once a job's pull
 	// request merges.
 	OnMerge []TriggerSpec
+	// Scorers lists the post-completion scorer reference (at most one) resolved
+	// for a consolidated pipeline. Empty means scoring is off.
+	Scorers []string
 	Steps   []runner.Step
 
 	// inheritedNonEmpty records optional inputs on this preset that are
@@ -289,6 +292,7 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 	// preset model onto a step whose model was cleared by a harness switch.
 	overridden.Harness, overridden.Model = "", ""
 	overridden.OnMerge = cloneTriggerSpecs(p.OnMerge)
+	overridden.Scorers = slices.Clone(p.Scorers)
 	if len(p.inheritedNonEmpty) > 0 {
 		overridden.inheritedNonEmpty = maps.Clone(p.inheritedNonEmpty)
 	}
@@ -317,10 +321,29 @@ type Automation struct {
 }
 
 type Factory struct {
-	Presets     map[string]Preset
-	Automations []Automation
+	// Layout records whether pipelines were loaded from factory.yaml
+	// (LayoutConsolidated) or from pipelines/ and presets/ (LayoutDirectory).
+	Layout Layout
+	// SchemaVersion is the schema_version from factory.yaml, or empty for
+	// directory-based factories.
+	SchemaVersion string
+	// Name and Description are optional display metadata from factory.yaml.
+	Name        string
+	Description string
+	// AgentDefaults holds optional factory-wide fallback harness and model
+	// settings from factory.yaml.
+	AgentDefaults harness.AgentDefaults
+	// PipelineSources maps each pipeline name to its file path relative to the
+	// factory directory (such as "factory.yaml", "pipelines/default.yaml", or
+	// "presets/legacy.yaml").
+	PipelineSources map[string]string
+	Presets         map[string]Preset
+	Automations     []Automation
 	// Agents are agents/*.md by name. A step with agent: <name> runs one.
 	Agents map[string]harness.Agent
+	// Scorers are scorers/*.md by file stem when scorer loading is enabled for
+	// a consolidated factory.
+	Scorers map[string]Scorer
 	// Files are agents/*.md, prompts/*.md and scripts/*, by path. Every run
 	// carries them into its control directory, where steps read them.
 	Files map[string]string
@@ -329,55 +352,137 @@ type Factory struct {
 	Updates []FileUpdate
 }
 
+// EffectiveLayout returns the factory's layout, inferring it for Factory values
+// constructed directly in memory without Load.
+func (f *Factory) EffectiveLayout() Layout {
+	if f == nil {
+		return LayoutNone
+	}
+	if f.Layout != LayoutNone {
+		return f.Layout
+	}
+	if f.SchemaVersion != "" {
+		return LayoutConsolidated
+	}
+	if len(f.Presets) > 0 {
+		return LayoutDirectory
+	}
+	return LayoutNone
+}
+
+// PipelineSource returns the file path relative to the factory directory where
+// pipeline name is defined (for example "factory.yaml" or
+// "pipelines/default.yaml"), or empty if the pipeline is not in the factory.
+func (f *Factory) PipelineSource(name string) string {
+	if f == nil {
+		return ""
+	}
+	if src := f.PipelineSources[name]; src != "" {
+		return src
+	}
+	if _, ok := f.Presets[name]; !ok {
+		return ""
+	}
+	if f.EffectiveLayout() == LayoutConsolidated {
+		return FactoryFileName
+	}
+	return "pipelines/" + name + ".yaml"
+}
+
 // Every run carries the factory's files, so they share one size limit.
 const maxFactoryFiles = 4 << 20
 
 // Load reads and validates a factory directory.
 func Load(directory string) (*Factory, error) {
 	factory := &Factory{Presets: map[string]Preset{}, Agents: map[string]harness.Agent{}}
+	layout, _, err := detectPipelineLayout(directory)
+	if err != nil {
+		return nil, fmt.Errorf("pipeline: %w", err)
+	}
+	var parsedFactory *parsedFactoryFile
+	if layout == LayoutConsolidated {
+		body, err := readFile(filepath.Join(directory, FactoryFileName))
+		if err != nil {
+			return nil, fmt.Errorf("pipeline: %w", err)
+		}
+		parsedFactory, err = decodeFactoryFile(body)
+		if err != nil {
+			return nil, fmt.Errorf("pipeline: %w", err)
+		}
+		factory.Layout = LayoutConsolidated
+		factory.SchemaVersion = parsedFactory.meta.schemaVersion
+		factory.Name = parsedFactory.meta.name
+		factory.Description = parsedFactory.meta.description
+		factory.AgentDefaults = parsedFactory.meta.agentDefaults
+	}
+	rawAgents := map[string]string{}
 	if err := eachFile(filepath.Join(directory, "agents"), "*.md", func(name, body string) error {
-		agent, err := harness.ParseAgent(name, body)
+		agent, err := harness.ParseAgentWithDefaults(name, body, factory.AgentDefaults)
 		if err != nil {
 			return err
 		}
 		factory.Agents[name] = agent
+		rawAgents[name] = body
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("agent: %w", err)
 	}
-	for _, subdir := range []string{"pipelines", "presets"} {
-		if old, _ := filepath.Glob(filepath.Join(directory, subdir, "*.toml")); len(old) > 0 {
-			return nil, fmt.Errorf("pipeline: %s is TOML, and Machinist now reads YAML. Rewrite it as %s", old[0], strings.TrimSuffix(old[0], ".toml")+".yaml")
-		}
-	}
-	rawPresets := map[string]rawPreset{}
+	var rawPresets map[string]rawPreset
 	pipelineSources := map[string]string{}
-	for _, subdir := range []string{"pipelines", "presets"} {
-		if err := eachFile(filepath.Join(directory, subdir), "*.yaml", func(name, body string) error {
-			relPath := subdir + "/" + name + ".yaml"
-			if prev, exists := pipelineSources[name]; exists {
-				return fmt.Errorf("duplicate pipeline %q defined in both %s and %s", name, prev, relPath)
-			}
-			preset, err := parsePreset(name, body, factory.Agents)
-			if err != nil {
-				return err
-			}
-			rawPresets[name] = preset
-			pipelineSources[name] = relPath
-			return nil
-		}); err != nil {
+	switch layout {
+	case LayoutConsolidated:
+		scorers, err := loadScorers(directory)
+		if err != nil {
+			return nil, fmt.Errorf("scorer: %w", err)
+		}
+		factory.Scorers = scorers
+		parsed, err := buildConsolidatedPresets(parsedFactory.decoded.Pipelines, factory.Agents, factory.Scorers)
+		if err != nil {
 			return nil, fmt.Errorf("pipeline: %w", err)
 		}
+		rawPresets = parsed
+		for name := range parsed {
+			pipelineSources[name] = FactoryFileName
+		}
+	default:
+		for _, subdir := range []string{"pipelines", "presets"} {
+			if old, _ := filepath.Glob(filepath.Join(directory, subdir, "*.toml")); len(old) > 0 {
+				return nil, fmt.Errorf("pipeline: %s is TOML, and Machinist now reads YAML. Rewrite it as %s", old[0], strings.TrimSuffix(old[0], ".toml")+".yaml")
+			}
+		}
+		rawPresets = map[string]rawPreset{}
+		for _, subdir := range []string{"pipelines", "presets"} {
+			if err := eachFile(filepath.Join(directory, subdir), "*.yaml", func(name, body string) error {
+				relPath := subdir + "/" + name + ".yaml"
+				if prev, exists := pipelineSources[name]; exists {
+					return fmt.Errorf("duplicate pipeline %q defined in both %s and %s", name, prev, relPath)
+				}
+				preset, err := parsePreset(name, body, factory.Agents)
+				if err != nil {
+					return err
+				}
+				rawPresets[name] = preset
+				pipelineSources[name] = relPath
+				return nil
+			}); err != nil {
+				return nil, fmt.Errorf("pipeline: %w", err)
+			}
+		}
+		if len(rawPresets) == 0 {
+			return nil, fmt.Errorf("factory %s has no pipelines", directory)
+		}
+		factory.Layout = LayoutDirectory
 	}
-	if len(rawPresets) == 0 {
-		return nil, fmt.Errorf("factory %s has no pipelines", directory)
-	}
+	factory.PipelineSources = pipelineSources
 	presets, err := resolvePresets(rawPresets)
 	if err != nil {
+		if layout == LayoutConsolidated {
+			return nil, fmt.Errorf("pipeline: %s: %w", FactoryFileName, err)
+		}
 		return nil, fmt.Errorf("pipeline: %w", err)
 	}
 	factory.Presets = presets
-	files, err := loadFiles(directory)
+	files, err := loadFiles(directory, factory.Agents, rawAgents)
 	if err != nil {
 		return nil, err
 	}
@@ -400,8 +505,11 @@ func Load(directory string) (*Factory, error) {
 	return factory, nil
 }
 
-// loadFiles reads the agents, prompts and scripts that steps use.
-func loadFiles(directory string) (map[string]string, error) {
+// loadFiles reads the agents, prompts and scripts that steps use. When
+// factory.yaml agent_defaults supplied or altered an agent's harness or model,
+// the shipped agents/<name>.md copy is materialized with those resolved values
+// so separate runners can parse it without factory.yaml.
+func loadFiles(directory string, agents map[string]harness.Agent, rawAgents map[string]string) (map[string]string, error) {
 	files := map[string]string{}
 	total := 0
 	for _, kind := range []struct{ directory, pattern string }{{"agents", "*.md"}, {"prompts", "*.md"}, {"scripts", "*"}} {
@@ -414,9 +522,35 @@ func loadFiles(directory string) (map[string]string, error) {
 			if !runner.FilePath.MatchString(relative) {
 				return nil, fmt.Errorf("%s: invalid file name", relative)
 			}
-			body, err := readFile(path)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", relative, err)
+			var body string
+			if kind.directory == "agents" {
+				name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+				raw, hasRaw := rawAgents[name]
+				if hasRaw {
+					body = raw
+				} else {
+					var err error
+					body, err = readFile(path)
+					if err != nil {
+						return nil, fmt.Errorf("%s: %w", relative, err)
+					}
+				}
+				if agent, ok := agents[name]; ok {
+					standalone, err := harness.ParseAgent(name, body)
+					if err != nil || standalone != agent {
+						rendered, err := agent.Render()
+						if err != nil {
+							return nil, fmt.Errorf("%s: %w", relative, err)
+						}
+						body = rendered
+					}
+				}
+			} else {
+				var err error
+				body, err = readFile(path)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", relative, err)
+				}
 			}
 			total += len(body)
 			if total > maxFactoryFiles {
@@ -544,6 +678,8 @@ type rawPreset struct {
 	inputs      map[string]Input
 	onMerge     []TriggerSpec
 	hasOnMerge  bool
+	scorers     []string
+	hasScorers  bool
 	steps       []rawStep
 }
 
@@ -826,36 +962,47 @@ func ValidateHarnessOverride(value string) error {
 
 func validateHarnessOverride(value string) error { return ValidateHarnessOverride(value) }
 
+type presetInputYAML struct {
+	Description string  `yaml:"description"`
+	Default     *string `yaml:"default"`
+}
+
+type presetStepYAML struct {
+	Name        string         `yaml:"name"`
+	Before      string         `yaml:"before"`
+	After       string         `yaml:"after"`
+	Run         string         `yaml:"run"`
+	Agent       string         `yaml:"agent"`
+	Gate        rawGateYAML    `yaml:"gate"`
+	Trigger     rawTriggerYAML `yaml:"trigger"`
+	Timeout     string         `yaml:"timeout"`
+	IdleTimeout string         `yaml:"idle_timeout"`
+	Harness     string         `yaml:"harness"`
+	Model       string         `yaml:"model"`
+}
+
+type presetYAML struct {
+	Description string                     `yaml:"description"`
+	Extends     string                     `yaml:"extends"`
+	Timeout     string                     `yaml:"timeout"`
+	Harness     string                     `yaml:"harness"`
+	Model       string                     `yaml:"model"`
+	RunsOn      *[]string                  `yaml:"runs_on"`
+	Inputs      map[string]presetInputYAML `yaml:"inputs"`
+	OnMerge     yaml.Node                  `yaml:"on_merge"`
+	Scorers     yaml.Node                  `yaml:"scorers"`
+	Steps       []presetStepYAML           `yaml:"steps"`
+}
+
 func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset, error) {
-	var settings struct {
-		Description string    `yaml:"description"`
-		Extends     string    `yaml:"extends"`
-		Timeout     string    `yaml:"timeout"`
-		Harness     string    `yaml:"harness"`
-		Model       string    `yaml:"model"`
-		RunsOn      *[]string `yaml:"runs_on"`
-		Inputs      map[string]struct {
-			Description string  `yaml:"description"`
-			Default     *string `yaml:"default"`
-		} `yaml:"inputs"`
-		OnMerge yaml.Node `yaml:"on_merge"`
-		Steps   []struct {
-			Name        string         `yaml:"name"`
-			Before      string         `yaml:"before"`
-			After       string         `yaml:"after"`
-			Run         string         `yaml:"run"`
-			Agent       string         `yaml:"agent"`
-			Gate        rawGateYAML    `yaml:"gate"`
-			Trigger     rawTriggerYAML `yaml:"trigger"`
-			Timeout     string         `yaml:"timeout"`
-			IdleTimeout string         `yaml:"idle_timeout"`
-			Harness     string         `yaml:"harness"`
-			Model       string         `yaml:"model"`
-		} `yaml:"steps"`
-	}
+	var settings presetYAML
 	if err := config.DecodeStrict(name, []byte(body), &settings); err != nil {
 		return rawPreset{}, err
 	}
+	return buildRawPreset(name, settings, agents, nil, false)
+}
+
+func buildRawPreset(name string, settings presetYAML, agents map[string]harness.Agent, availableScorers map[string]Scorer, consolidated bool) (rawPreset, error) {
 	timeout, err := parseDuration("timeout", settings.Timeout)
 	if err != nil {
 		return rawPreset{}, err
@@ -899,6 +1046,19 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 	if err != nil {
 		return rawPreset{}, err
 	}
+	var (
+		scorers    []string
+		hasScorers bool
+	)
+	if settings.Scorers.Kind != 0 {
+		if !consolidated {
+			return rawPreset{}, fmt.Errorf("line %d: scorers is only supported in %s", settings.Scorers.Line, FactoryFileName)
+		}
+		scorers, hasScorers, err = parseScorers(&settings.Scorers, availableScorers)
+		if err != nil {
+			return rawPreset{}, err
+		}
+	}
 	preset := rawPreset{
 		name:        name,
 		extends:     settings.Extends,
@@ -911,6 +1071,8 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		inputs:      inputs,
 		onMerge:     onMerge,
 		hasOnMerge:  hasOnMerge,
+		scorers:     scorers,
+		hasScorers:  hasScorers,
 	}
 	if preset.extends == "" && len(settings.Steps) == 0 {
 		return rawPreset{}, errors.New("a pipeline needs at least one step")
@@ -1060,6 +1222,8 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			inputs:      cloneInputs(base.inputs),
 			onMerge:     cloneTriggerSpecs(base.onMerge),
 			hasOnMerge:  base.hasOnMerge,
+			scorers:     slices.Clone(base.scorers),
+			hasScorers:  base.hasScorers,
 			steps:       append([]rawStep(nil), base.steps...),
 		}
 		if current.description != "" {
@@ -1075,6 +1239,10 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		if current.hasOnMerge {
 			merged.onMerge = cloneTriggerSpecs(current.onMerge)
 			merged.hasOnMerge = true
+		}
+		if current.hasScorers {
+			merged.scorers = slices.Clone(current.scorers)
+			merged.hasScorers = true
 		}
 		if len(current.inputs) > 0 {
 			if merged.inputs == nil {
@@ -1349,6 +1517,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			RunsOn:      slices.Clone(done.runsOn),
 			Inputs:      cloneInputs(done.inputs),
 			OnMerge:     cloneTriggerSpecs(done.onMerge),
+			Scorers:     slices.Clone(done.scorers),
 			Steps:       steps,
 		}
 	}
@@ -1541,13 +1710,23 @@ func (f *Factory) Validate(defaultPipeline string, repositories []string) error 
 	if _, err := def.ResolveVars(nil); err != nil {
 		return fmt.Errorf("default_pipeline %q: %w", defaultPipeline, err)
 	}
+	if err := f.ValidateAutomations(); err != nil {
+		return err
+	}
+	for _, automation := range f.Automations {
+		if !slices.Contains(repositories, automation.Repo) {
+			return fmt.Errorf("automation %s: repository %q is not in github.repositories", automation.Name, automation.Repo)
+		}
+	}
+	return nil
+}
+
+// ValidateAutomations checks pipeline references and inputs without deployment settings.
+func (f *Factory) ValidateAutomations() error {
 	for _, automation := range f.Automations {
 		preset, ok := f.Preset(automation.Preset)
 		if !ok {
 			return fmt.Errorf("automation %s: pipeline %q is not in the factory", automation.Name, automation.Preset)
-		}
-		if !slices.Contains(repositories, automation.Repo) {
-			return fmt.Errorf("automation %s: repository %q is not in github.repositories", automation.Name, automation.Repo)
 		}
 		if _, err := preset.ResolveVars(automation.Vars); err != nil {
 			return fmt.Errorf("automation %s: %w", automation.Name, err)

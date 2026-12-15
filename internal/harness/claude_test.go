@@ -205,3 +205,20 @@ func TestAgyFormatTurnsFileLinksIntoPathsInACutOffAnswer(t *testing.T) {
 		t.Fatalf("got %q, want %q", out.String(), want)
 	}
 }
+
+func TestClaudeDistinguishesMissingCostFromZero(t *testing.T) {
+	for _, tc := range []struct {
+		price   string
+		unknown bool
+	}{
+		{"", true},
+		{`,"total_cost_usd":null`, true},
+		{`,"total_cost_usd":0`, false},
+	} {
+		line := `{"type":"result","usage":{"input_tokens":12}` + tc.price + "}"
+		usage, err := Format(strings.NewReader(line), io.Discard, "")
+		if err != nil || usage == nil || usage.Tokens != 12 || usage.Cost != 0 || usage.CostUnknown != tc.unknown {
+			t.Errorf("price %q: usage %+v, err %v", tc.price, usage, err)
+		}
+	}
+}

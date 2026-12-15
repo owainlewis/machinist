@@ -72,9 +72,17 @@ func (s *Store) RecordRunner(ctx context.Context, name, kind string, harnesses, 
 	if err != nil {
 		return err
 	}
+	// Every free slot polls. Coalesce unchanged reports well inside the
+	// 90-second online window, even across control plane replicas.
+	const contactInterval = 10 * time.Second
+	now := s.now()
 	_, err = s.q().ExecContext(ctx, `INSERT INTO runners(name,kind,harnesses,labels,slots,last_contact,probed) VALUES(?,?,?,?,?,?,?)
-  ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,harnesses=excluded.harnesses,labels=excluded.labels,slots=excluded.slots,last_contact=excluded.last_contact,probed=excluded.probed`,
-		name, kind, strings.Join(harnesses, ","), strings.Join(normalizedLabels, ","), slots, stamp(s.now()), boolToInt(probed))
+  ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,harnesses=excluded.harnesses,labels=excluded.labels,slots=excluded.slots,last_contact=excluded.last_contact,probed=excluded.probed
+  WHERE runners.last_contact <= ?
+     OR runners.kind <> excluded.kind OR runners.harnesses <> excluded.harnesses
+     OR COALESCE(runners.labels,'') <> excluded.labels OR runners.slots <> excluded.slots
+     OR runners.probed <> excluded.probed`,
+		name, kind, strings.Join(harnesses, ","), strings.Join(normalizedLabels, ","), slots, stamp(now), boolToInt(probed), stamp(now.Add(-contactInterval)))
 	return err
 }
 

@@ -22,7 +22,7 @@ export const settingsPages = [
   ["linear", "Linear"],
   ["tokens", "Tokens"],
   ["team", "Team"],
-  ["pipelines", "Pipelines and agents"],
+  ["factory", "Factory"],
   ["account", "My Account"],
 ];
 
@@ -46,8 +46,8 @@ const checkLinks = {
   "GitHub Issues": ["#/settings/github", "Open GitHub settings"],
   Projects: ["#/settings/projects", "Open Projects settings"],
   Linear: ["#/settings/linear", "Open Linear settings"],
-  Agents: ["#/settings/pipelines", "Open Agents settings"],
-  Factory: ["#/settings/pipelines", "Open Pipelines and agents"],
+  Agents: ["#/settings/factory", "Open Factory"],
+  Factory: ["#/settings/factory", "Open Factory"],
   Runner: ["#/runners", "Open Runners"],
 };
 export function checkLink(name) {
@@ -171,6 +171,54 @@ export function factoryUpdateLine(updates = []) {
   return updates.length === 1
     ? "1 factory file is out of date."
     : `${updates.length} factory files are out of date.`;
+}
+
+// factoryLayoutLabel names how the loaded factory stores pipelines on disk.
+export function factoryLayoutLabel(layout = "") {
+  if (layout === "consolidated") return "Single file";
+  if (layout === "directory") return "Directory";
+  return "";
+}
+
+// factoryEditLocations normalizes the edit paths reported by /api/v1/factory.
+export function factoryEditLocations(factory) {
+  const loc = factory?.edit_locations || {};
+  const fallbackPipelines = factory?.layout === "consolidated" ? "factory/factory.yaml" : "factory/pipelines/";
+  return {
+    pipelines: loc.pipelines || fallbackPipelines,
+    agents: loc.agents || "factory/agents/",
+    scripts: loc.scripts || "factory/scripts/",
+    automations: loc.automations || "factory/automations/",
+    default_pipeline: loc.default_pipeline || "config.yaml",
+  };
+}
+
+// factorySummaryLine summarizes the counts shown on the read-only Factory page.
+export function factorySummaryLine(pipelines = [], agents = [], automations = []) {
+  const p = `${pipelines.length} ${pipelines.length === 1 ? "pipeline" : "pipelines"}`;
+  const a = `${agents.length} ${agents.length === 1 ? "agent" : "agents"}`;
+  if (!automations.length) return `${p} and ${a}.`;
+  const m = `${automations.length} ${automations.length === 1 ? "automation" : "automations"}`;
+  return `${p}, ${a}, and ${m}.`;
+}
+
+// automationsByPipeline groups linked automations by their target pipeline name.
+export function automationsByPipeline(automations = []) {
+  const grouped = new Map();
+  for (const automation of automations) {
+    const pipeline = automation?.pipeline || automation?.preset || "";
+    if (!pipeline) continue;
+    let list = grouped.get(pipeline);
+    if (!list) {
+      list = [];
+      grouped.set(pipeline, list);
+    }
+    list.push(automation);
+  }
+  for (const list of grouped.values()) {
+    list.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  }
+  return grouped;
 }
 
 // stepKind classifies a pipeline step as a gate, a downstream trigger, a direct

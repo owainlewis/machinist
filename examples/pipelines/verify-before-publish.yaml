@@ -1,0 +1,9 @@
+# For a Go module at the repository root. Adapt the command to the project.
+description: Run the Go test suite before publishing a change.
+extends: default
+
+steps:
+  - name: verify
+    before: publish
+    timeout: 10m
+    run: go test ./...

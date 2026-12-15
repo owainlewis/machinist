@@ -74,7 +74,7 @@ control_plane: http://10.0.0.5:7331
 labels: [macos, arm64, xcode-16]
 ```
 
-A pipeline (via `runs_on:` in `factory/pipelines/*.yaml`, or legacy `factory/presets/*.yaml`) or a job/automation request (via `runs_on` in the API or automation front matter) can require one or more labels. A runner claims a job only when it advertises **every** label in the job's `runs_on` list. Jobs with no `runs_on` match any runner.
+A pipeline (via `runs_on:` in `factory/factory.yaml`, or directory-based `factory/pipelines/*.yaml` / legacy `factory/presets/*.yaml`) or a job/automation request (via `runs_on` in the API or automation front matter) can require one or more labels. A runner claims a job only when it advertises **every** label in the job's `runs_on` list. Jobs with no `runs_on` match any runner.
 
 The Runners page shows each runner's harnesses and label pills. When no online runner can run a pipeline,
 the Settings overview says which harness or label is missing. Queued jobs that wait for one are
@@ -223,8 +223,10 @@ the control plane image. Before first use, apply the overlay and create these Se
 
 The Runners page lists every runner that has asked for work, with where it runs, the
 agent harnesses it has, how many of its slots are busy and the runs it holds. It also says how many
-runs are waiting for a free slot and how long the oldest has waited. A runner that has
-made no contact for 90 seconds shows as not responding. Revoking a runner's token removes
+runs are waiting for a free slot and how long the oldest has waited. The control plane records
+unchanged poll reports at most once every 10 seconds. Changes to runner capabilities
+and active run heartbeats update the contact time immediately. A runner shows as
+not responding 90 seconds after its last recorded contact. Revoking a runner's token removes
 it from the list.
 
 A runner taken out of service, such as an old laptop, stays listed as not responding. Remove

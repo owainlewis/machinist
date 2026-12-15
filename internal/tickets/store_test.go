@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -875,6 +876,106 @@ func TestListTicketsPageFiltersStatesCountsAndSources(t *testing.T) {
 	wantLinearCounts := TicketCounts{Queued: 1, Running: 1, Done: 1, NeedsPerson: 1}
 	if linearPage.Total != 3 || linearPage.Counts != wantLinearCounts || len(linearPage.Sources) != 3 {
 		t.Fatalf("linearPage = total=%d counts=%+v sources=%v", linearPage.Total, linearPage.Counts, linearPage.Sources)
+	}
+}
+
+func TestListTicketsPageFiltersByManyReposAndScopesSummary(t *testing.T) {
+	store := openStore(t)
+	start := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	step := 0
+	store.now = func() time.Time {
+		step++
+		return start.Add(time.Duration(step) * time.Minute)
+	}
+	newIn := func(repo, origin, key string) Ticket {
+		t.Helper()
+		ticket, _, err := store.CreateTicket(t.Context(), NewTicket{Source: origin, Origin: origin, Repo: repo, Title: key, Body: "Do work", Agent: "default", CreatedBy: "alice", SourceKey: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ticket
+	}
+	a := newIn("acme/a", "web", "a:1")
+	b := newIn("acme/b", "github", "b:1")
+	c := newIn("acme/c", "linear", "c:1")
+	bFailed := newIn("acme/b", "web", "b:2")
+	if _, _, err := store.Apply(t.Context(), bFailed.ID, StateWorking, Transition{State: StateFailed}); err != nil {
+		t.Fatal(err)
+	}
+	cFailed := newIn("acme/c", "linear", "c:2")
+	if _, _, err := store.Apply(t.Context(), cFailed.ID, StateWorking, Transition{State: StateFailed}); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := func(page TicketPage) map[string]bool {
+		got := map[string]bool{}
+		for _, ticket := range page.Tickets {
+			got[ticket.ID] = true
+		}
+		return got
+	}
+	allRepos := []string{"acme/a", "acme/b", "acme/c"}
+
+	all, err := store.ListTicketsPage(t.Context(), TicketFilter{})
+	if err != nil || all.Total != 5 || !reflect.DeepEqual(all.Repos, allRepos) {
+		t.Fatalf("all = total %d repos %v err %v", all.Total, all.Repos, err)
+	}
+
+	// Two repos: only their jobs, counts and sources scoped, repos list unscoped.
+	two, err := store.ListTicketsPage(t.Context(), TicketFilter{Repos: []string{"acme/b", "acme/c"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(two); two.Total != 4 || got[a.ID] || !got[b.ID] || !got[c.ID] {
+		t.Fatalf("two repos = %+v", two.Tickets)
+	}
+	wantCounts := TicketCounts{Queued: 2, Failed: 2}
+	if two.Counts != wantCounts || !reflect.DeepEqual(two.Sources, []string{"github", "linear", "web"}) || !reflect.DeepEqual(two.Repos, allRepos) {
+		t.Fatalf("two repos summary = %+v sources %v repos %v", two.Counts, two.Sources, two.Repos)
+	}
+
+	// Repos AND state AND source.
+	failed, err := store.ListTicketsPage(t.Context(), TicketFilter{Repos: []string{"acme/b", "acme/c"}, States: []string{StateFailed}})
+	if err != nil || failed.Total != 2 || failed.Counts != wantCounts {
+		t.Fatalf("failed = total %d counts %+v err %v", failed.Total, failed.Counts, err)
+	}
+	web, err := store.ListTicketsPage(t.Context(), TicketFilter{Repos: []string{"acme/a", "acme/b"}, Source: "web"})
+	if err != nil || web.Total != 2 || !reflect.DeepEqual(web.Sources, []string{"github", "web"}) {
+		t.Fatalf("web = total %d sources %v err %v", web.Total, web.Sources, err)
+	}
+
+	// A single Repo behaves as before, and combines with Repos without duplicates.
+	single, err := store.ListTicketsPage(t.Context(), TicketFilter{Repo: "acme/a"})
+	if err != nil || single.Total != 1 || !ids(single)[a.ID] || !reflect.DeepEqual(single.Sources, []string{"web"}) {
+		t.Fatalf("single = %+v err %v", single, err)
+	}
+	merged, err := store.ListTicketsPage(t.Context(), TicketFilter{Repo: "acme/a", Repos: []string{"acme/a", "acme/b"}})
+	if err != nil || merged.Total != 3 {
+		t.Fatalf("merged = total %d err %v", merged.Total, err)
+	}
+
+	// Blank entries are ignored, so they do not filter everything out.
+	blank, err := store.ListTicketsPage(t.Context(), TicketFilter{Repos: []string{"", "  "}})
+	if err != nil || blank.Total != 5 {
+		t.Fatalf("blank = total %d err %v", blank.Total, err)
+	}
+
+	// Odd characters are bound as values, never interpreted as SQL.
+	odd, err := store.ListTicketsPage(t.Context(), TicketFilter{Repos: []string{"x' OR '1'='1", "100%/_repo", `a"b;--`}})
+	if err != nil || odd.Total != 0 || odd.Tickets == nil || len(odd.Repos) != 3 {
+		t.Fatalf("odd = total %d repos %v err %v", odd.Total, odd.Repos, err)
+	}
+
+	// The board view applies the same repo scoping and reports every repo.
+	board, err := store.ListBoardTickets(t.Context(), TicketFilter{Repos: []string{"acme/a", "acme/c"}}, 20)
+	if err != nil || board.Total != 3 || board.Counts != (TicketCounts{Queued: 2, Failed: 1}) || !reflect.DeepEqual(board.Repos, allRepos) {
+		t.Fatalf("board = total %d counts %+v repos %v err %v", board.Total, board.Counts, board.Repos, err)
+	}
+
+	// No jobs at all gives an empty, non-nil repos list.
+	empty, err := openStore(t).ListTicketsPage(t.Context(), TicketFilter{})
+	if err != nil || empty.Repos == nil || len(empty.Repos) != 0 {
+		t.Fatalf("empty repos = %#v err %v", empty.Repos, err)
 	}
 }
 

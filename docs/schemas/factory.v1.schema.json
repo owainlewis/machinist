@@ -1,0 +1,294 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/owainlewis/machinist/main/docs/schemas/factory.v1.schema.json",
+  "title": "Machinist Factory (v1)",
+  "description": "Schema for Machinist consolidated factory/factory.yaml files (schema_version: \"1\").",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "pipelines"],
+  "properties": {
+    "schema_version": {
+      "const": "1",
+      "description": "Schema version of factory.yaml. Must be the string \"1\"."
+    },
+    "name": {
+      "type": ["string", "null"],
+      "description": "Optional display name for the factory."
+    },
+    "description": {
+      "type": ["string", "null"],
+      "description": "Optional short description of the factory."
+    },
+    "agent_defaults": {
+      "$ref": "#/$defs/agentDefaults"
+    },
+    "pipelines": {
+      "type": "object",
+      "description": "Non-empty mapping of pipeline names to pipeline definitions.",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z0-9][A-Za-z0-9_-]*$": {
+          "$ref": "#/$defs/pipeline"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+    },
+    "runnerLabel": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "harness": {
+      "type": "string",
+      "enum": ["agy", "claude", "codex", "pi"]
+    },
+    "agentDefaults": {
+      "description": "Optional factory-wide fallback harness and model settings for agents/*.md. Setting a non-empty model requires setting harness.",
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "harness": {
+              "oneOf": [
+                { "type": "null" },
+                { "const": "" },
+                { "$ref": "#/$defs/harness" }
+              ]
+            },
+            "model": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "string",
+                  "pattern": "^[^\\x00\\r\\n]*$"
+                }
+              ]
+            }
+          },
+          "anyOf": [
+            {
+              "required": ["harness"],
+              "properties": {
+                "harness": {
+                  "$ref": "#/$defs/harness"
+                }
+              }
+            },
+            {
+              "not": {
+                "required": ["model"],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "input": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "default": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "triggerVars": {
+      "type": ["object", "null"],
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "triggerMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pipeline": {
+          "$ref": "#/$defs/name"
+        },
+        "preset": {
+          "$ref": "#/$defs/name"
+        },
+        "vars": {
+          "$ref": "#/$defs/triggerVars"
+        }
+      },
+      "oneOf": [
+        { "required": ["pipeline"] },
+        { "required": ["preset"] }
+      ]
+    },
+    "stepTriggerMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pipeline": {
+          "$ref": "#/$defs/name"
+        },
+        "preset": {
+          "$ref": "#/$defs/name"
+        },
+        "vars": {
+          "$ref": "#/$defs/triggerVars"
+        }
+      },
+      "not": {
+        "required": ["pipeline", "preset"]
+      }
+    },
+    "gate": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "timeout": {
+              "type": ["string", "null"]
+            },
+            "details": {
+              "type": ["string", "null"]
+            }
+          }
+        }
+      ]
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "before": {
+          "$ref": "#/$defs/name"
+        },
+        "after": {
+          "$ref": "#/$defs/name"
+        },
+        "run": {
+          "type": "string"
+        },
+        "agent": {
+          "$ref": "#/$defs/name"
+        },
+        "gate": {
+          "$ref": "#/$defs/gate"
+        },
+        "trigger": {
+          "oneOf": [
+            { "$ref": "#/$defs/name" },
+            { "$ref": "#/$defs/stepTriggerMapping" }
+          ]
+        },
+        "timeout": {
+          "type": "string"
+        },
+        "idle_timeout": {
+          "type": "string"
+        },
+        "harness": {
+          "$ref": "#/$defs/harness"
+        },
+        "model": {
+          "type": "string"
+        }
+      }
+    },
+    "pipeline": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "extends": {
+          "$ref": "#/$defs/name"
+        },
+        "timeout": {
+          "type": "string"
+        },
+        "harness": {
+          "$ref": "#/$defs/harness"
+        },
+        "model": {
+          "type": "string"
+        },
+        "runs_on": {
+          "type": ["array", "null"],
+          "items": {
+            "$ref": "#/$defs/runnerLabel"
+          }
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^(?!repo$)[a-z][a-z0-9_]*$": {
+              "$ref": "#/$defs/input"
+            }
+          }
+        },
+        "on_merge": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/triggerMapping" },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/triggerMapping"
+              }
+            }
+          ]
+        },
+        "scorers": {
+          "type": "array",
+          "description": "Optional post-completion scorer reference (file stem under factory/scorers/). At most one scorer per pipeline; use [] to disable an inherited scorer.",
+          "maxItems": 1,
+          "items": {
+            "$ref": "#/$defs/name"
+          }
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          }
+        }
+      },
+      "anyOf": [
+        { "required": ["extends"] },
+        {
+          "required": ["steps"],
+          "properties": {
+            "steps": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    }
+  }
+}

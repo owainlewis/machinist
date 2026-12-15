@@ -88,6 +88,210 @@ func Shipped() fs.FS {
 	return sub
 }
 
+// StarterFiles returns the starter factory files for directory, keyed by their
+// relative install path (for example factory.yaml, pipelines/default.yaml, or
+// presets/default.yaml), respecting the installed pipeline layout and manifest.
+func StarterFiles(directory string) (map[string][]byte, error) {
+	return StarterFilesAgainst(directory, Shipped())
+}
+
+// StarterFilesAgainst is StarterFiles with an explicit shipped filesystem.
+func StarterFilesAgainst(directory string, shipped fs.FS) (map[string][]byte, error) {
+	layout, _, err := detectPipelineLayout(directory)
+	if err != nil {
+		return nil, err
+	}
+	manifest, _, err := LoadManifest(directory)
+	if err != nil {
+		return nil, err
+	}
+	files, err := effectiveShippedFiles(directory, layout, manifest, shipped)
+	if err != nil {
+		return nil, err
+	}
+	resolved := make(map[string][]byte, len(files))
+	for _, rel := range slices.Sorted(maps.Keys(files)) {
+		installedRel, _, err := resolveInstalledShippedFile(directory, rel, manifest)
+		if err != nil {
+			return nil, err
+		}
+		resolved[installedRel] = files[rel]
+	}
+	return resolved, nil
+}
+
+func effectiveShippedFiles(directory string, layout Layout, manifest Manifest, shipped fs.FS) (map[string][]byte, error) {
+	files, err := readShippedFiles(shipped)
+	if err != nil {
+		return nil, err
+	}
+	if layout == LayoutNone && manifestTracksDirectoryPipeline(manifest) {
+		layout = LayoutDirectory
+	}
+	switch layout {
+	case LayoutConsolidated:
+		for rel := range files {
+			if strings.HasPrefix(rel, "pipelines/") || strings.HasPrefix(rel, "presets/") {
+				delete(files, rel)
+			}
+		}
+	case LayoutDirectory:
+		factoryBody, hasFactory := files[FactoryFileName]
+		delete(files, FactoryFileName)
+		_, hasShippedPipeline := files["pipelines/default.yaml"]
+		_, hasShippedPreset := files["presets/default.yaml"]
+		if hasFactory && !hasShippedPipeline && !hasShippedPreset {
+			usesDefault, err := directoryUsesDefaultPipeline(directory, manifest)
+			if err != nil {
+				return nil, err
+			}
+			if usesDefault {
+				derived, ok, err := extractDirectoryDefaultPipeline(factoryBody)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					files["pipelines/default.yaml"] = derived
+				}
+			}
+		}
+	}
+	return files, nil
+}
+
+func manifestTracksDirectoryPipeline(manifest Manifest) bool {
+	if manifest.Files[FactoryFileName] != "" {
+		return false
+	}
+	for rel, hash := range manifest.Files {
+		if hash == "" {
+			continue
+		}
+		if strings.HasPrefix(rel, "pipelines/") || strings.HasPrefix(rel, "presets/") {
+			return true
+		}
+	}
+	return false
+}
+
+func directoryUsesDefaultPipeline(directory string, manifest Manifest) (bool, error) {
+	for _, rel := range []string{"pipelines/default.yaml", "presets/default.yaml"} {
+		target := filepath.Join(directory, filepath.FromSlash(rel))
+		if _, err := os.Lstat(target); err == nil {
+			return true, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("inspect %s: %w", rel, err)
+		}
+		if manifest.Files[rel] != "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// extractDirectoryDefaultPipeline derives a standalone pipelines/default.yaml
+// body from the single authoritative factory.yaml so existing directory-layout
+// installations (pipelines/ and legacy presets/) check and upgrade against the
+// same starter definition without duplicating starter files.
+func extractDirectoryDefaultPipeline(body []byte) ([]byte, bool, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(body, &doc); err != nil {
+		return nil, false, fmt.Errorf("parse shipped %s: %w", FactoryFileName, err)
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
+		return nil, false, nil
+	}
+	root := resolveYAMLNode(doc.Content[0])
+	if root.Kind != yaml.MappingNode {
+		return nil, false, nil
+	}
+	var pipelinesNode *yaml.Node
+	for i := 0; i < len(root.Content); i += 2 {
+		if root.Content[i].Value == "pipelines" {
+			pipelinesNode = resolveYAMLNode(root.Content[i+1])
+			break
+		}
+	}
+	if pipelinesNode == nil || pipelinesNode.Kind != yaml.MappingNode {
+		return nil, false, nil
+	}
+	var keyNode, valNode *yaml.Node
+	for i := 0; i < len(pipelinesNode.Content); i += 2 {
+		if pipelinesNode.Content[i].Value == "default" {
+			keyNode = pipelinesNode.Content[i]
+			valNode = resolveYAMLNode(pipelinesNode.Content[i+1])
+			break
+		}
+	}
+	if keyNode == nil || valNode == nil || valNode.Kind != yaml.MappingNode {
+		return nil, false, nil
+	}
+	if valNode.Style == yaml.FlowStyle || valNode.Line <= keyNode.Line || len(valNode.Content) == 0 {
+		encoded, err := yaml.Marshal(valNode)
+		if err != nil {
+			return nil, false, fmt.Errorf("encode shipped default pipeline: %w", err)
+		}
+		return encoded, true, nil
+	}
+
+	normalized := strings.ReplaceAll(string(body), "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	keyCol := max(keyNode.Column-1, 0)
+	startIdx := keyNode.Line
+	endIdx := startIdx
+	for endIdx < len(lines) {
+		line := lines[endIdx]
+		if strings.TrimSpace(line) == "" {
+			endIdx++
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		if indent <= keyCol {
+			break
+		}
+		endIdx++
+	}
+	for startIdx < endIdx && strings.TrimSpace(lines[startIdx]) == "" {
+		startIdx++
+	}
+	for endIdx > startIdx && strings.TrimSpace(lines[endIdx-1]) == "" {
+		endIdx--
+	}
+	if startIdx == endIdx {
+		encoded, err := yaml.Marshal(valNode)
+		if err != nil {
+			return nil, false, fmt.Errorf("encode shipped default pipeline: %w", err)
+		}
+		return encoded, true, nil
+	}
+
+	block := lines[startIdx:endIdx]
+	minIndent := -1
+	for _, line := range block {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		if minIndent == -1 || indent < minIndent {
+			minIndent = indent
+		}
+	}
+	if minIndent < 0 {
+		minIndent = 0
+	}
+	out := make([]string, len(block))
+	for i, line := range block {
+		if strings.TrimSpace(line) == "" {
+			out[i] = ""
+		} else if len(line) >= minIndent {
+			out[i] = line[minIndent:]
+		} else {
+			out[i] = line
+		}
+	}
+	return []byte(strings.Join(out, "\n") + "\n"), true, nil
+}
+
 func pipelinePathAlias(rel string) (string, bool) {
 	if rest, ok := strings.CutPrefix(rel, "pipelines/"); ok {
 		return "presets/" + rest, true
@@ -127,13 +331,15 @@ func resolveInstalledShippedFile(directory, rel string, manifest Manifest) (stri
 			return "", "", fmt.Errorf("inspect %s: %w", alt, err)
 		}
 	}
-	recorded := manifest.Files[rel]
-	if recorded == "" {
-		if alt, ok := pipelinePathAlias(rel); ok {
-			recorded = manifest.Files[alt]
+	if recorded := manifest.Files[rel]; recorded != "" {
+		return rel, recorded, nil
+	}
+	if alt, ok := pipelinePathAlias(rel); ok {
+		if recorded := manifest.Files[alt]; recorded != "" {
+			return alt, recorded, nil
 		}
 	}
-	return rel, recorded, nil
+	return rel, "", nil
 }
 
 // HashBytes returns the manifest digest format for a file body.
@@ -203,11 +409,15 @@ func InitManifest(directory string) (bool, error) {
 
 // InitManifestAgainst is InitManifest with an explicit shipped filesystem.
 func InitManifestAgainst(directory string, shipped fs.FS) (bool, error) {
+	layout, _, err := detectPipelineLayout(directory)
+	if err != nil {
+		return false, err
+	}
 	manifest, exists, err := LoadManifest(directory)
 	if err != nil {
 		return false, err
 	}
-	files, err := readShippedFiles(shipped)
+	files, err := effectiveShippedFiles(directory, layout, manifest, shipped)
 	if err != nil {
 		return false, err
 	}
@@ -264,11 +474,15 @@ func Check(directory string) ([]FileUpdate, error) {
 
 // CheckAgainst compares directory against an explicit shipped filesystem.
 func CheckAgainst(directory string, shipped fs.FS) ([]FileUpdate, error) {
+	layout, _, err := detectPipelineLayout(directory)
+	if err != nil {
+		return nil, err
+	}
 	manifest, _, err := LoadManifest(directory)
 	if err != nil {
 		return nil, err
 	}
-	files, err := readShippedFiles(shipped)
+	files, err := effectiveShippedFiles(directory, layout, manifest, shipped)
 	if err != nil {
 		return nil, err
 	}
@@ -309,11 +523,15 @@ func UpgradeAgainst(directory string, shipped fs.FS, force bool) (UpgradeResult,
 	if !info.IsDir() {
 		return UpgradeResult{}, fmt.Errorf("factory %s is not a directory", directory)
 	}
+	layout, _, err := detectPipelineLayout(directory)
+	if err != nil {
+		return UpgradeResult{}, err
+	}
 	manifest, exists, err := LoadManifest(directory)
 	if err != nil {
 		return UpgradeResult{}, err
 	}
-	files, err := readShippedFiles(shipped)
+	files, err := effectiveShippedFiles(directory, layout, manifest, shipped)
 	if err != nil {
 		return UpgradeResult{}, err
 	}

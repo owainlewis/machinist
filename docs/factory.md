@@ -7,6 +7,16 @@ scripts, automations, or reloadable `config.yaml` settings. An invalid factory s
 or during `machinist reload` leaves the running control plane unchanged and reports the
 problem. Runs already queued or running keep the job they started with.
 
+Run `machinist factory validate` before starting or reloading. It reads the local
+configuration (use `--config path/to/config.yaml` to select another file), checks the
+factory files, and verifies the default pipeline and automation references against
+that configuration. It exits nonzero on an error without opening the database,
+calling integrations or running steps. It does not check live service access.
+
+For a standalone factory in CI, run `machinist factory validate ./factory`. This skips
+`config.yaml` and checks only the factory files. It needs no credentials and cannot
+verify deployment-specific settings such as the repository list.
+
 Only `server.listen`, `server.public_url`, `server.trusted_proxy_hops`, `server.database`,
 `server.tls_cert`, `server.tls_key`, `auth.*`, and `notify.webhook` in `config.yaml` (plus
 process environment variables such as `GH_TOKEN` and `LINEAR_*`) still need a control plane
@@ -15,8 +25,9 @@ them.
 
 ```text
 factory/
-  pipelines/<name>.yaml     a list of steps
+  factory.yaml              all pipelines in one versioned file (default)
   agents/<name>.md          an agent: its harness, its model and its prompt
+  scorers/<name>.md         optional post-completion scorer rubrics (opt-in)
   prompts/<name>.md         text every agent shares, such as rules.md
   scripts/<name>            shell scripts that steps run
   automations/<name>.md     YAML front matter and a prompt
@@ -26,9 +37,19 @@ factory/
 Keep what an agent is told in `agents/`, shell in `scripts/`, and pipelines to a short list
 of steps that call them.
 
+`machinist init` creates `factory/factory.yaml` with `schema_version: "1"`, optional `name` and
+`description` display metadata, and a non-empty `pipelines:` mapping starting with `default`.
+`factory/factory.yaml` also accepts optional `agent_defaults` (`harness` and optional `model`) to
+fill missing `harness` and `model` settings across `agents/*.md` (`agent_defaults.model` requires
+`agent_defaults.harness`). Each entry under `pipelines:` uses the same pipeline syntax as
+standalone files in `pipelines/`.
+Do not mix `factory/factory.yaml` with pipeline files in `pipelines/` or `presets/` (empty
+directories are harmless). Re-running `machinist init`, checking for updates, and running
+`machinist factory upgrade` respect the installed layout and never create competing pipeline files.
+
 > [!NOTE]
-> For backwards compatibility, Machinist still accepts legacy `factory/presets/<name>.yaml`
-> alongside `factory/pipelines/<name>.yaml` (duplicate names across both directories are rejected)
+> For backwards compatibility, Machinist still accepts directory-based `factory/pipelines/<name>.yaml`
+> and legacy `factory/presets/<name>.yaml` (duplicate names across both directories are rejected)
 > as well as `preset:` aliases in `trigger:`, `on_merge:`, and automation front matter.
 
 ## Upgrading shipped factory files
@@ -39,12 +60,51 @@ startup and on the Settings page which files are out of date.
 
 Run `machinist factory upgrade` from the configuration directory to apply them:
 
-- Unedited files that match an older shipped hash are updated in place.
-- Missing shipped files are created.
+- Unedited files that match an older shipped hash are updated in place (respecting whether the
+  factory uses `factory/factory.yaml`, `factory/pipelines/`, or legacy `factory/presets/`).
+- Missing shipped files are created without introducing a second pipeline layout.
 - Files your team has edited are never overwritten; Machinist prints a diff against the
   shipped version instead. Pass `--force` to overwrite edited files with the shipped copies.
+- `factory/factory.yaml` is tracked as one unit: editing any pipeline or adding another pipeline
+  in `factory/factory.yaml` opts the whole file out of automatic replacement rather than attempting
+  to merge YAML edits.
 
 Commit the updated files and `factory/manifest.yaml`, then run `machinist reload` (no restart needed).
+
+## Migrating to `factory.yaml`
+
+Migration is strictly opt-in: startup, `machinist init`, and `machinist factory upgrade` never
+migrate a directory-based factory automatically.
+
+To preview consolidating `factory/pipelines/*.yaml` and/or `factory/presets/*.yaml` into a single
+`factory/factory.yaml` without changing any files:
+
+```sh
+machinist factory migrate            # uses config.yaml (or --config)
+machinist factory migrate ./factory  # standalone factory directory
+```
+
+Preview verifies equivalent resolved behavior (steps, inheritance, inputs, gates, triggers,
+routing, and automations) and refuses conflicts or invalid inputs without touching the factory.
+Pass `--apply` to perform the switch:
+
+```sh
+machinist factory migrate --apply
+```
+
+Applying the migration:
+
+- Copies all original `pipelines/*.yaml`, `presets/*.yaml`, and `manifest.yaml` (if present) into
+  `factory/.migration-backup/` outside factory discovery (override with `--backup-dir`).
+- Writes `factory/factory.yaml`, removes the migrated directory pipeline files from discovery,
+  updates `factory/manifest.yaml` upgrade tracking, and re-validates the migrated factory.
+- Is safe to repeat once consolidated (already-consolidated factories exit cleanly with no changes).
+
+To recover or downgrade to an older Machinist binary that does not read `factory/factory.yaml`,
+restore the original directory layout from the backup using the commands printed by
+`machinist factory migrate` (also saved in `factory/.migration-backup/RESTORE.txt`), then run
+`machinist factory validate` and `machinist reload`. Once you have verified the migration and
+committed `factory/factory.yaml`, remove the backup directory and keep it out of git.
 
 ## Pipelines
 
@@ -53,22 +113,26 @@ the same steps in the same order. `default_pipeline` in `config.yaml` (or its le
 `default_preset`) picks the pipeline for jobs that do not name one.
 
 ```yaml
-# pipelines/default.yaml
-description: Clone the repository, run Claude Code on the prompt and open one pull request.
-timeout: 60m          # all steps together; optional
-runs_on: [macos]      # optional; require runner labels (omit to match any runner)
+# factory/factory.yaml
+schema_version: "1"
 
-steps:
-  - name: checkout
-    timeout: 5m       # this step; optional
-    run: checkout.sh
+pipelines:
+  default:
+    description: Clone the repository, run Claude Code on the prompt and open one pull request.
+    timeout: 60m          # all steps together; optional
+    runs_on: [macos]      # optional; require runner labels (omit to match any runner)
 
-  - name: implement
-    agent: implement   # runs factory/agents/implement.md
+    steps:
+      - name: checkout
+        timeout: 5m       # this step; optional
+        run: checkout.sh
 
-  - name: test
-    idle_timeout: 30m # stop it after this long with no output; optional
-    run: go test ./...
+      - name: implement
+        agent: implement   # runs factory/agents/implement.md
+
+      - name: test
+        idle_timeout: 30m # stop it after this long with no output; optional
+        run: go test ./...
 ```
 
 `description` is required: one sentence on what a job on this pipeline does. The New job form
@@ -95,13 +159,21 @@ A step that hits either timeout gets SIGTERM and five seconds to exit cleanly be
 killed. Usage a harness reported before then is kept; one that reports cost only when it
 finishes, such as Claude Code, shows none.
 
+Claude Code can stop background subagents after ten minutes of waiting and still exit
+successfully. For Claude agents, `machinist agent` sets
+[`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`](https://code.claude.com/docs/en/env-vars) to
+`0` unless the step environment already supplies a value. Claude Code 2.1.182 and later
+then wait for background work, subject to Machinist's idle and execution timeouts.
+This setting does not apply to direct shell calls to `claude`. A successful exit alone
+cannot prove a change was made. Check required outputs in a shell step before publishing.
+
 ### Extending pipelines and overriding harness or model
 
 To run the same steps on another harness or model without copying agent prompts or
 scripts, set `extends`, `harness` and `model` in a pipeline:
 
 ```yaml
-# pipelines/neon.yaml
+# pipelines.neon in factory/factory.yaml (or factory/pipelines/neon.yaml)
 description: Default steps on Antigravity (Gemini 4 Neon).
 extends: default
 harness: agy
@@ -118,7 +190,7 @@ or `after:` — for example, to add a cross-model review and revise loop using t
 and `revise.sh`:
 
 ```yaml
-# pipelines/neon-opus-review.yaml
+# pipelines.neon-opus-review in factory/factory.yaml (or factory/pipelines/neon-opus-review.yaml)
 description: Default steps on Antigravity with Claude Opus review.
 extends: neon
 
@@ -140,7 +212,7 @@ To insert new steps at a specific point in an inherited pipeline, add `before: <
 `after: <step>` to each new step:
 
 ```yaml
-# pipelines/feature.yaml
+# pipelines.feature in factory/factory.yaml (or factory/pipelines/feature.yaml)
 description: Write a spec, wait for approval, then run the default steps.
 extends: default
 
@@ -165,17 +237,25 @@ Step placement rules in `extends`:
   `approve-spec` above land in order directly before `implement` (and consecutive `after: checkout`
   steps land in order directly after `checkout`).
 
-Override precedence is **step > pipeline > `agents/<name>.md` front matter**:
+Override precedence is **job > step > pipeline > `agents/<name>.md` front matter > `factory.yaml` `agent_defaults`**:
 
+- In consolidated factories (`factory/factory.yaml`), optional `agent_defaults` (`harness` and
+  optional `model`) fills missing agent settings last. Every agent must still resolve to an
+  effective harness or validation fails. The control plane materializes effective `agent_defaults`
+  into each run's shipped `agents/<name>.md` files so separate runners do not need `factory.yaml`.
 - Pipeline-level `harness` and `model` apply to every agent invoked inside the pipeline, whether
   the step uses `agent: <name>` or a shell script such as `review.sh`, `revise.sh` or
   `publish.sh`.
-- Step-level `harness` and `model` override the pipeline for that step alone. The runner passes
-  the effective values to the step as `MACHINIST_HARNESS` and `MACHINIST_MODEL`, which
-  `machinist agent` reads.
-- Switching `harness` without setting `model` drops any model inherited from the previous
-  harness (and any custom `command:` in the agent file), so a model name from one harness is
-  never passed to another.
+- Step-level `harness` and `model` override the pipeline for that step alone. Job-level `harness`
+  and `model` overrides (from the New job form, Run API, MCP or automations) apply on top of the
+  step. The runner passes the effective step override as `MACHINIST_HARNESS` and `MACHINIST_MODEL`,
+  which `machinist agent` reads.
+- **Harness switches:** Changing `harness` at any higher layer (job, step, pipeline, or an agent
+  file switching away from `agent_defaults.harness`) without setting `model` drops any `model`
+  inherited from the previous harness, and switching away from an agent's effective harness also
+  clears any custom `command:` in the agent file, so a model name or binary from one harness is
+  never passed to another. Setting the same `harness` without a `model` keeps the lower layer's
+  `model` (and agent `command:`) for that harness.
 - When extending a pipeline, a step in `steps:` whose `name` matches a base step updates that
   step in place: command steps keep their `run`/`agent` and timeouts unless replaced; gate
   overrides merge `message`, `timeout` and `details` onto an inherited gate; trigger overrides
@@ -191,7 +271,7 @@ The web app, runner routing and Dashboard model metrics all resolve and report t
 A pipeline can declare named string parameters beyond `repo` under `inputs:`:
 
 ```yaml
-# pipelines/deploy.yaml
+# pipelines.deploy in factory/factory.yaml (or factory/pipelines/deploy.yaml)
 description: Deploy the merged main branch to staging, then to production after approval.
 runs_on: [deploy]
 inputs:
@@ -375,12 +455,13 @@ How triggers work:
 
 ### Worked example: Issue to production
 
-`machinist init` continues to install only the `default` pipeline. To build an end-to-end
+`machinist init` continues to install only the `default` pipeline in `factory/factory.yaml`. To build an end-to-end
 issue-to-production workflow with spec approval, PR auto-merge, and staged deploys on dedicated
-deploy runners, add two pipelines to `factory/pipelines/` (plus `factory/agents/spec.md` and deploy
-scripts in `factory/scripts/`):
+deploy runners, add two pipelines under `pipelines:` in `factory/factory.yaml` (or as files in
+`factory/pipelines/` if using the directory layout), plus `factory/agents/spec.md` and deploy
+scripts in `factory/scripts/`:
 
-#### `factory/pipelines/feature.yaml`
+#### `feature` pipeline
 
 ```yaml
 description: Write a spec and wait for approval, then build it with the default steps and deploy once it merges.
@@ -400,7 +481,7 @@ steps:
       timeout: 72h
 ```
 
-#### `factory/pipelines/deploy.yaml`
+#### `deploy` pipeline
 
 ```yaml
 description: Deploy a merged commit to staging, test it, and promote it to production after approval.
@@ -452,12 +533,17 @@ An agent file says which harness runs it, which model to ask for, and what to te
 
 ```markdown
 ---
-harness: codex        # agy, claude, codex or pi
-model: gpt-5-codex    # optional; the harness's default otherwise
+harness: codex        # agy, claude, codex or pi (optional when factory.yaml sets agent_defaults.harness)
+model: gpt-5-codex    # optional; inherits agent_defaults.model for the same harness, or the harness's default
 command: /opt/codex   # optional; the program to run, if it is not on PATH
 ---
 Review the change on this branch...
 ```
+
+When `factory/factory.yaml` sets `agent_defaults.harness`, an agent file may omit `harness:` (or
+omit front matter altogether) to inherit `agent_defaults`, or set a different `harness:` to
+override it without inheriting an incompatible `agent_defaults.model`. Without an effective
+harness from either the agent file or `agent_defaults`, validation fails.
 
 `machinist agent <name>` gives the agent a system prompt in three parts: where it is
 working (the repository, the branch and the control directory), then `prompts/rules.md`
@@ -607,8 +693,14 @@ Finished after 12 turns in 3m10s, $0.42
 
 Lines that start with `▸` are actions. The job page shows the latest one as what a running
 job is doing. `machinist agent` also records the tokens and cost the agent reports, so the
-job page and the dashboard can count them. Codex and agy report tokens but no cost, so their
-steps show the cost as not reported, and a total that leaves them out ends in `+`. An agent
+job page and the dashboard can count them. The runner collects usage at the end of
+a step. The [Run API](run-api.md) adds it to the job totals when the run ends. A zero
+token count during a long build does not tell you whether the agent is idle. Check
+the latest action and step log for progress.
+
+If Claude reports tokens without a price, the step shows “cost not reported”, just
+as it does for Codex and agy. An explicit zero price counts as a known cost. A
+partial total ends in `+`. An agent
 with no `model:` shows the model its harness said it started with. To run some other command from
 a `run` step with the same live lines, wrap it: `machinist agent-log -- <command>`. Output
 that is not Claude Code's stream passes through unchanged.
@@ -629,8 +721,8 @@ Step names are letters, digits, hyphens and underscores, and are unique in a pip
 | `MACHINIST_INPUT_<NAME>` | Value of each declared pipeline input (`<NAME>` upper-cased), such as `MACHINIST_INPUT_ENVIRONMENT` |
 | `MACHINIST_PARENT_JOB_ID` | The parent job's ID, when the job was started by a `trigger` step or `on_merge` |
 | `MACHINIST_MERGE_SHA` | The merge commit SHA landed on the base branch, when the job was started by `on_merge` |
-| `MACHINIST_HARNESS` | Effective harness override for the step, when set by the pipeline or step; read by `machinist agent` |
-| `MACHINIST_MODEL` | Effective model override for the step, when set by the pipeline or step; read by `machinist agent` |
+| `MACHINIST_HARNESS` | Effective harness override for the step, when set by the pipeline, step or job; read by `machinist agent` |
+| `MACHINIST_MODEL` | Effective model override for the step, when set by the pipeline, step or job; read by `machinist agent` |
 | `MACHINIST_AUTO_MERGE` | `"true"` or `"false"`, from `github.auto_merge` in `config.yaml` |
 | `GH_TOKEN` | The runner's GitHub token, for `gh` and `git` |
 | `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | The bot's name and email |
@@ -686,3 +778,85 @@ The prompt goes here.
 Quote `schedule`, because a cron line can start with `*`. Omit `schedule` (and `timezone`) for a manual automation that runs only when triggered by hand or via API.
 
 `repo` must be in `github.repositories` (or added in Settings → Projects for UI-managed automations), `pipeline` (or its legacy alias `preset`) must name a pipeline, and `vars` (when present) must satisfy that pipeline's declared `inputs:`. Missed scheduled runs collapse into one, and no job starts while the automation's last one is active (including while `waiting` at a gate). An automated job can pause at a `gate:` step only if that gate sets a `timeout:` so it cannot stall its schedule indefinitely; reaching a gate with no `timeout:` fails the automated job immediately. To run one now, open **Automations** in the web app, or call `POST /api/v1/automations/<name>/run` with a token and an optional JSON body (`prompt`, `repo`, `pipeline`, `harness`, `model`, `runs_on`, `vars`) to override fields for that run only. Every run appears as a normal job on the **Jobs** page.
+
+## Editor schema
+
+Consolidated `factory/factory.yaml` files have an offline JSON Schema at
+[`docs/schemas/factory.v1.schema.json`](schemas/factory.v1.schema.json). Point your editor's YAML
+language server at the local file for autocomplete and structural validation without network calls:
+
+```yaml
+# yaml-language-server: $schema=../docs/schemas/factory.v1.schema.json
+schema_version: "1"
+```
+
+Cross-file references (agents, scorers, pipeline inheritance, and automations) are checked offline
+by `machinist factory validate` and on live reload via `machinist reload`.
+
+## Post-completion scorers
+
+Post-completion scoring is **off by default**. Teams using the consolidated `factory/factory.yaml`
+layout can opt in per pipeline by adding a Markdown rubric under `factory/scorers/<id>.md` and
+referencing its file stem in `scorers: [<id>]` (at most one scorer per pipeline). Child pipelines
+inherit `scorers:` from their parent unless they override it or set `scorers: []` to disable
+scoring. Directory-based `factory/pipelines/*.yaml` layouts cannot opt in.
+
+See [`examples/scorers/`](../examples/scorers/) for a complete working example (`quality.md` and
+`factory.yaml`).
+
+```markdown
+---
+name: Request fit
+harness: codex
+model: gpt-5-codex        # optional; never inherits builder overrides
+sampling_rate: 25         # integer 0..100, default 100; 0 disables calls
+passing_score: 2          # score >= passing_score passes
+labels:
+  - {value: missed, score: 0}
+  - {value: partial, score: 1}
+  - {value: met, score: 2}
+---
+Compare the original request with the completed diff and explain the label in one sentence.
+```
+
+How sampled scoring works:
+
+- **Frozen per run.** Machinist freezes the opt-in choice and exact rubric bytes (with SHA-256
+  digest) when the parent run starts, before live reloads can edit or remove the rubric.
+- **Stable sampling.** Sampling is deterministic per `(run_id, scorer_id)`. `sampling_rate: 0` or
+  sampled-out runs incur zero GitHub commit fetches and zero harness calls.
+- **Pinned post-merge evidence.** Scoring runs only after a job durably merges (`state=done`,
+  `pr_state=merged`, latest agent run `succeeded`, not cancelled). The control plane fetches the
+  pinned single-parent commit diff (`<= 64 KiB`, non-empty, non-binary) and sends it with the
+  original request entry (`<= 64 KiB`) as untrusted evidence. Missing, stale, ambiguous
+  (multi-parent), binary, or oversized evidence skips scoring with zero harness calls.
+- **Structured reply & bounded execution.** The scorer runs with its own independent timeout and
+  writes one bounded JSON object `{"label":"<declared-label>","reason":"<one sentence>"}` to
+  `$MACHINIST_DIR/result.md`. Machinist derives `score` and `passed`.
+- **Isolated observations, no gating or retries.** Observations persist separately from parent job
+  and run status (with parent run ID, commit SHA, rubric revision, model, duration, reported
+  tokens, and cost — leaving unknown cost unknown). Invalid output, timeout, cancellation, or
+  scorer storage failures never change job or merge outcomes and never trigger automatic retries.
+- **Read API & retention.** Observations are readable by authenticated callers with `read` access
+  (`viewer`, `member`, `admin`, and read/run/operator tokens; runner tokens are denied) via
+  `GET /api/v1/tickets/{id}/scores`, `GET /machinist/jobs/{id}/scores`, and the `scores` field on
+  job detail responses (omitted when no observations exist). Deleting a job removes its scorer
+  snapshots and observations; blob retention (`PruneRunBlobs`) prunes aged rubric snapshots once no
+  active scorer evaluation references them while retaining compact observation records.
+
+### Trust implications
+
+Under the v1 trusted-runner model (see [SECURITY.md](../SECURITY.md#trust-model)), a scorer runs on
+your trusted runner like any other agent step:
+
+- A scorer step has writable ephemeral workspace, control, home, and temp directories (or the OS
+  user's real `$HOME` on local runners with `login: true`), outbound network access (subject to
+  Docker or Kubernetes egress proxy allowlists), and the runner's configured `env:` model
+  credentials.
+- A prompt cannot enforce read-only behavior. Use trusted factories only.
+- Because the control plane collects the bounded commit diff and dispatches scorer runs with an
+  empty `repository` and no `github_token`, GitHub App deployments pass no repository token to
+  scorer runs. However, if a runner host or Kubernetes Secret exposes `GH_TOKEN` or host CLI
+  credentials (`login: true`), a scorer step runs under the same trust boundary as other steps on
+  that runner.
+- Teams needing stronger scorer isolation should leave scoring disabled.

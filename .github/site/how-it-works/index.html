@@ -25,9 +25,9 @@
 
     <main id="top">
       <section class="hero page-hero" aria-labelledby="page-title">
-        <span class="kicker">How it works // Lifecycle</span>
+        <span class="kicker">How it works</span>
         <h1 id="page-title">From task to merged pull request</h1>
-        <p class="lede">Every job runs a deterministic sequence of steps on a runner you control. Steps execute headless without mid-step Q&amp;A; when an agent has to make an assumption, it records it in the pull request.</p>
+        <p class="lede">A runner picks up a job and follows the pipeline you keep in Git. You can watch each step in the dashboard, inspect the pull request and decide which changes can merge automatically.</p>
       </section>
 
       <section class="section section-first" id="steps" aria-label="The steps of a job">
@@ -36,33 +36,36 @@
           <li data-pipeline-step="checkout" class="is-highlighted"><span class="step-index">02</span><h3>Checkout</h3><p>A matching runner claims the job and clones the repository onto an isolated branch.</p></li>
           <li data-pipeline-step="implement"><span class="step-index">03</span><h3>Implement</h3><p>The agent implements the change, adds tests, and runs the repository's own verification suite.</p></li>
           <li data-pipeline-step="publish"><span class="step-index">04</span><h3>Publish &amp; gate</h3><p>Machinist opens a pull request and runs a read-only merge gate against your merge policy.</p></li>
-          <li data-pipeline-step="merge"><span class="step-index">05</span><h3>Ship</h3><p>Low-risk pull requests merge after CI passes. Higher-risk changes hold for review, and linked issues update.</p></li>
+          <li data-pipeline-step="merge"><span class="step-index">05</span><h3>Ship</h3><p>With auto-merge enabled, approved low-risk changes merge after checks pass. Other changes wait for review.</p></li>
         </ol>
       </section>
 
       <section class="section split" id="pipelines" aria-labelledby="pipelines-title" data-reveal>
         <div class="split-copy">
           <span class="kicker">Pipelines and agents</span>
-          <h2 id="pipelines-title">Declarative workflows in git</h2>
-          <p>Pipelines are ordered YAML step lists combining shell scripts and agents. Each agent is a Markdown file with front matter specifying its harness and model, so different steps can use different models without touching code.</p>
+          <h2 id="pipelines-title">One workspace, one step at a time</h2>
+          <p>A pipeline is an ordered list of steps in YAML. Each step runs in the same workspace, so a test command sees the files the agent just changed.</p>
+          <p>The default pipeline checks out the repository, runs the implementation agent, publishes the pull request and evaluates the merge policy.</p>
           <ul class="spec-list">
-            <li>Edit pipeline and agent files directly in your repository</li>
-            <li>Review workflow and merge-policy changes via pull request</li>
-            <li>Fail closed: any failing shell check halts the run immediately</li>
-            <li>Resume failed or gated jobs from workspace checkpoints</li>
+            <li><code>agent:</code> selects a Markdown file with the prompt, agent CLI and optional model.</li>
+            <li><code>run:</code> executes a shell command. A nonzero exit stops the job and skips later steps.</li>
+            <li><code>gate:</code> pauses between steps for human approval.</li>
+            <li><code>trigger:</code> starts a linked job. Use <code>on_merge:</code> to start one after a pull request merges.</li>
           </ul>
           <a class="text-link" href="https://github.com/owainlewis/machinist/blob/main/docs/factory.md">Read the factory file guide <span aria-hidden="true">→</span></a>
         </div>
         <div class="code-stack">
           <div class="code-window">
-            <div class="code-bar"><span>factory/pipelines/default.yaml</span><span>YAML</span></div>
-<pre><code><span class="code-line" data-step-line="task"><span class="c-key">description</span>: Implement, open a PR, and run the merge gate.</span><span class="code-line"><span class="c-key">steps</span>:</span><span class="code-line is-active" data-step-line="checkout">  - <span class="c-key">name</span>: checkout
-    <span class="c-key">run</span>: checkout.sh</span><span class="code-line" data-step-line="implement">  - <span class="c-key">name</span>: implement
-    <span class="c-key">agent</span>: implement</span><span class="code-line" data-step-line="publish">  - <span class="c-key">name</span>: publish
-    <span class="c-key">run</span>: publish.sh
-  - <span class="c-key">name</span>: merge-gate
-    <span class="c-key">run</span>: merge-gate.sh</span><span class="code-line" data-step-line="merge">  - <span class="c-key">name</span>: merge
-    <span class="c-key">run</span>: machinist merge --without-review --require-gate</span></code></pre>
+            <div class="code-bar"><span>factory/factory.yaml</span><span>YAML</span></div>
+<pre><code><span class="code-line"><span class="c-key">schema_version</span>: "1"
+<span class="c-key">pipelines</span>:
+  <span class="c-key">default</span>:</span><span class="code-line" data-step-line="task">    <span class="c-key">description</span>: Implement, open a PR, and run the merge gate.</span><span class="code-line">    <span class="c-key">steps</span>:</span><span class="code-line is-active" data-step-line="checkout">      - <span class="c-key">name</span>: checkout
+        <span class="c-key">run</span>: checkout.sh</span><span class="code-line" data-step-line="implement">      - <span class="c-key">name</span>: implement
+        <span class="c-key">agent</span>: implement</span><span class="code-line" data-step-line="publish">      - <span class="c-key">name</span>: publish
+        <span class="c-key">run</span>: publish.sh
+      - <span class="c-key">name</span>: merge-gate
+        <span class="c-key">run</span>: merge-gate.sh</span><span class="code-line" data-step-line="merge">      - <span class="c-key">name</span>: merge
+        <span class="c-key">run</span>: machinist merge --without-review --require-gate</span></code></pre>
           </div>
           <div class="code-window">
             <div class="code-bar"><span>factory/agents/implement.md</span><span>Markdown</span></div>
@@ -75,42 +78,92 @@ Add tests and run the repository's checks before finishing.</code></pre>
         </div>
       </section>
 
-      <section class="section" aria-labelledby="features-title" data-reveal>
-        <div class="section-head">
-          <span class="kicker">Capabilities</span>
-          <h2 id="features-title">Built for real repositories</h2>
+      <section class="section split" id="execution" aria-labelledby="execution-title">
+        <div class="split-copy">
+          <span class="kicker">Required checks</span>
+          <h2 id="execution-title">Run tests before publishing</h2>
+          <p>Asking an agent to test its work leaves the decision to the agent. A separate shell step makes the test result part of the pipeline.</p>
+          <p>For a Go project, add this recipe under <code>pipelines:</code> in <code>factory/factory.yaml</code> (or save it in <code>factory/pipelines/</code>) and run <code>machinist reload</code>. Choose <code>verify-before-publish</code> for the next job.</p>
+          <p>The recipe inherits the default steps and inserts a test before publication. If the suite fails or exceeds ten minutes, the job stops before it opens a pull request.</p>
         </div>
-        <div class="feature-grid">
-          <article>
-            <span class="cell-meta">01 / Execution</span>
-            <h3>Runs on your machines</h3>
-            <p>Runners poll outbound from a Mac, Linux VM, hardened Docker container with optional gVisor, or Kubernetes. Host the control plane on a VM or Cloud Run.</p>
-          </article>
-          <article>
-            <span class="cell-meta">02 / Harnesses</span>
-            <h3>Any harness, any model</h3>
-            <p>Use Claude Code, Codex, Antigravity, or Pi. Assign models per step, or opt in to a cross-model review pipeline recipe.</p>
-          </article>
-          <article>
-            <span class="cell-meta">03 / Delivery</span>
-            <h3>Merge gate &amp; PR Steward</h3>
-            <p>A read-only merge gate evaluates blast radius against your policy. Set <code>github.auto_merge: false</code> for observe mode; PR Steward repairs failing CI and conflicts.</p>
-          </article>
-          <article>
-            <span class="cell-meta">04 / Control flow</span>
-            <h3>Gates &amp; chained pipelines</h3>
-            <p>Pause between steps for human approval with a <code>gate:</code> step, or chain downstream deploy pipelines with <code>trigger:</code> and <code>on_merge:</code>.</p>
-          </article>
-          <article>
-            <span class="cell-meta">05 / Intake</span>
-            <h3>GitHub Issues, Linear &amp; MCP</h3>
-            <p>Start jobs by labeling a GitHub issue, assigning a Linear issue, running a cron schedule, or calling the built-in MCP server with scoped tokens.</p>
-          </article>
-          <article>
-            <span class="cell-meta">06 / Observability</span>
-            <h3>Live runs &amp; spend tracking</h3>
-            <p>Stream step output as it happens, inspect merge-gate verdicts, and track time to merge, success rates, token counts, and cost by model.</p>
-          </article>
+        <div class="code-window">
+          <div class="code-bar">verify-before-publish.yaml</div>
+<pre><code data-example="verify">description: Run the Go test suite before publishing a change.
+extends: default
+
+steps:
+  - name: verify
+    before: publish
+    timeout: 10m
+    run: go test ./...</code></pre>
+        </div>
+      </section>
+
+      <section class="section split" id="runners" aria-labelledby="runners-title">
+        <div class="split-copy">
+          <span class="kicker">Concurrency</span>
+          <h2 id="runners-title">Run jobs in parallel</h2>
+          <p>Each runner polls for work and claims one run per free slot. With two slots and three matching jobs, two can start together. The third waits for a free slot on this runner or another matching runner.</p>
+          <p>Steps within each run still execute in order. Use runner labels and <code>runs_on</code> to direct jobs to machines with the right tools.</p>
+          <p>Check the Runners page for busy slots and the Jobs page for live step logs. The Spending tab breaks down reported usage by model.</p>
+          <a class="text-link" href="https://github.com/owainlewis/machinist/blob/main/docs/runners.md">Set up a runner <span aria-hidden="true">→</span></a>
+        </div>
+        <div class="code-window">
+          <div class="code-bar">runner.yaml</div>
+<pre><code data-example="runner">control_plane: http://127.0.0.1:7331
+token_file: .machinist/runner.token
+data_directory: .machinist/runner
+slots: 2
+env: [ANTHROPIC_API_KEY]</code></pre>
+        </div>
+      </section>
+
+      <section class="section split" id="review" aria-labelledby="review-title">
+        <div class="split-copy">
+          <span class="kicker">Independent review</span>
+          <h2 id="review-title">Give another model the diff</h2>
+          <p>The cross-model recipe adds review and revision after implementation. With Claude Code as the implementer, Codex reviews the diff and the original agent can address the findings before publication.</p>
+          <p>The merge step requires an accepted review as well as approval from the merge gate. The runner needs access to both agent CLIs.</p>
+          <a class="text-link" href="https://github.com/owainlewis/machinist/blob/main/examples/pipelines/cross-model-review.yaml">Open the review recipe <span aria-hidden="true">→</span></a>
+        </div>
+        <div class="code-window">
+          <div class="code-bar">cross-model-review.yaml</div>
+<pre><code data-example="review">description: Implement with the default agent, review with Codex, revise, publish, and run the merge gate.
+extends: default
+
+steps:
+  - name: review
+    after: implement
+    timeout: 15m
+    harness: codex
+    model: gpt-5-codex
+    run: review.sh
+
+  - name: revise
+    after: implement
+    run: revise.sh
+
+  - name: merge
+    run: machinist merge --require-gate</code></pre>
+        </div>
+      </section>
+
+      <section class="section split" id="merge-policy" aria-labelledby="policy-title">
+        <div class="split-copy">
+          <span class="kicker">Merge policy</span>
+          <h2 id="policy-title">Decide which changes need a person</h2>
+          <p>Commit <code>.machinist/merge-policy.md</code> to the repository’s default branch. The merge gate reads that version, so a pull request cannot relax its own rules.</p>
+          <p>With <code>github.auto_merge: false</code>, Machinist comments on the pull request with a decision, risk level and reason. Compare those decisions with your own before enabling auto-merge.</p>
+          <a class="text-link" href="https://github.com/owainlewis/machinist/blob/main/docs/merge-policies.md">Compare policy examples <span aria-hidden="true">→</span></a>
+        </div>
+        <div class="split-copy">
+          <h3>When auto-merge is on</h3>
+          <ul class="spec-list">
+            <li>The gate must approve the change as low risk. The default gate requires human review for changes under <code>migrations/</code> or <code>.github/workflows/</code>.</li>
+            <li>All CI checks must pass, along with any required agent review.</li>
+            <li>The pull request must still point to the commit that passed the gate. A new commit needs a new decision.</li>
+          </ul>
+          <p>The control plane waits for CI, freeing the runner slot for the next job. If CI fails or a merge conflict appears, PR Steward can queue a repair on the same pull request.</p>
         </div>
       </section>
 

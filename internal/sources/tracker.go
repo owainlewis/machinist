@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -115,6 +116,9 @@ type TrackerRules struct {
 	// GitHub logins).
 	CaseInsensitiveUsers bool
 	Preset               string
+	// Base is the branch jobs start from and open pull requests against when
+	// an issue has no base:<branch> label. Empty means the repository default.
+	Base string
 	// Repositories are allowed direct repositories for trackers whose issues
 	// already belong to a repository (Assignment.Repo), such as GitHub Issues.
 	Repositories []string
@@ -230,6 +234,59 @@ func pipelineFromLabels(labels []string) (string, error) {
 	return selected, nil
 }
 
+// BaseBranch returns the base branch an assignment should use: the one named
+// by a base:<branch> issue label, otherwise the configured default, or the
+// reason the labels could not be resolved. An empty branch means the
+// repository's default branch.
+func (rules TrackerRules) BaseBranch(assignment Assignment) (string, string) {
+	selected, err := baseFromLabels(assignment.Labels)
+	if err != nil {
+		return "", err.Error()
+	}
+	if selected != "" {
+		return selected, ""
+	}
+	return rules.Base, ""
+}
+
+// baseFromLabels extracts an explicit base branch from issue labels matching
+// base:<branch> (case-insensitive prefix, whitespace trimmed). It returns
+// ("", nil) when no base label is present, and an error when a label is empty,
+// is not a valid branch name, or multiple labels name different branches.
+func baseFromLabels(labels []string) (string, error) {
+	var selected string
+	var distinct []string
+	for _, raw := range labels {
+		trimmed := strings.TrimSpace(raw)
+		const prefix = "base:"
+		if len(trimmed) < len(prefix) || !strings.EqualFold(trimmed[:len(prefix)], prefix) {
+			continue
+		}
+		name := strings.TrimSpace(trimmed[len(prefix):])
+		if name == "" {
+			return "", fmt.Errorf("label %q does not name a base branch", trimmed)
+		}
+		if err := protocol.ValidateBaseBranch(name); err != nil {
+			return "", fmt.Errorf("label %q: %v", trimmed, err)
+		}
+		if !slices.Contains(distinct, name) {
+			distinct = append(distinct, name)
+		}
+		if selected == "" {
+			selected = name
+		}
+	}
+	if len(distinct) > 1 {
+		slices.Sort(distinct)
+		quoted := make([]string, len(distinct))
+		for i, name := range distinct {
+			quoted[i] = fmt.Sprintf("%q", name)
+		}
+		return "", fmt.Errorf("multiple conflicting base labels (%s)", strings.Join(quoted, ", "))
+	}
+	return selected, nil
+}
+
 func cutPipelineLabel(label string) (string, bool) {
 	for _, prefix := range []string{"pipeline:", "preset:"} {
 		if len(label) >= len(prefix) && strings.EqualFold(label[:len(prefix)], prefix) {
@@ -252,7 +309,11 @@ func (rules TrackerRules) Decide(assignment Assignment) (start, string) {
 	if reason != "" {
 		return start{}, reason
 	}
-	return start{key: assignment.Key, link: assignment.URL, preset: preset, repo: repository, prompt: trackerPrompt(assignment)}, ""
+	base, reason := rules.BaseBranch(assignment)
+	if reason != "" {
+		return start{}, reason
+	}
+	return start{key: assignment.Key, link: assignment.URL, preset: preset, repo: repository, baseBranch: base, prompt: trackerPrompt(assignment)}, ""
 }
 
 func trackerPrompt(assignment Assignment) string {
@@ -543,6 +604,11 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, validationReason)
 		return handledSkipped, p.invalidPipeline(ctx, assignment, validationReason, fromLabel)
 	}
+	baseBranch, baseReason := p.Rules.BaseBranch(assignment)
+	if baseReason != "" {
+		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, baseReason)
+		return handledSkipped, p.invalidBase(ctx, assignment, baseReason)
+	}
 	if !p.allow(p.clock()) {
 		fmt.Fprintf(p.log(), "machinist: %s issue %s waits: %d jobs started in the last hour\n", name, assignment.Identifier, p.MaxJobsPerHour)
 		return handledLater, nil
@@ -557,6 +623,7 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 		link:         assignment.URL,
 		preset:       resolvedPreset,
 		repo:         repository,
+		baseBranch:   baseBranch,
 		prompt:       trackerPrompt(assignment),
 		preResolved:  true,
 		resolvedVars: resolvedVars,
@@ -634,6 +701,30 @@ func (p *Poller) invalidPipeline(ctx context.Context, assignment Assignment, rea
 		return nil
 	}
 	return p.Store.SetCursor(ctx, name, invalidPipelineCursor+assignment.Issue, assignment.GivenAt)
+}
+
+// invalidBaseCursor prefixes the cursor that records when Machinist last told
+// an issue its base branch labels could not be used.
+const invalidBaseCursor = "#invalid-base:"
+
+// invalidBase comments on an issue whose base:<branch> labels are conflicting
+// or invalid, once each time it is handed to Machinist.
+func (p *Poller) invalidBase(ctx context.Context, assignment Assignment, reason string) error {
+	name := p.Tracker.Name()
+	told, found, err := p.Store.Cursor(ctx, name, invalidBaseCursor+assignment.Issue)
+	if err != nil {
+		return err
+	}
+	if found && !assignment.GivenAt.After(told) {
+		return nil
+	}
+	comment := "Machinist cannot start a job for this issue: " + reason + ".\n\n" +
+		"Update or remove the `base:<branch>` label so it names one valid branch, and Machinist will pick the issue up again."
+	if err := p.Tracker.Comment(ctx, assignment.Issue, comment); err != nil {
+		fmt.Fprintf(p.log(), "machinist: %s issue %s: comment failed: %v\n", name, assignment.Identifier, err)
+		return nil
+	}
+	return p.Store.SetCursor(ctx, name, invalidBaseCursor+assignment.Issue, assignment.GivenAt)
 }
 
 // unroutedCursor prefixes the cursor that records when Machinist last told an

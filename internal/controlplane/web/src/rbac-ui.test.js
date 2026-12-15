@@ -49,6 +49,17 @@ test("Viewer UI hides write/admin controls, skips /api/v1/setup, and opens My Ac
       if (url === "/api/v1/runners") return reply(200, { runners: [{ name: "old-runner", kind: "local", last_contact: "2026-01-01T00:00:00Z", jobs: [] }], queue: { waiting: 0 } });
       if (url.startsWith("/api/v1/tickets")) return reply(200, { tickets: [], total: 0, limit: 50, offset: 0, has_more: false, done_total: 0, done_limit: 20 });
       if (url === "/api/v1/me/sessions") return reply(200, { sessions: [{ id: "ses_1", auth_method: "github", user_agent: "Chrome", ip_address: "127.0.0.1", created_at: "2026-11-26T12:00:00Z", last_seen_at: "2026-11-26T12:00:00Z", current: true }] });
+      if (url === "/api/v1/factory") return reply(200, {
+        layout: "consolidated",
+        schema_version: "1",
+        name: "acme",
+        description: "Acme engineering factory",
+        default_pipeline: "default",
+        edit_locations: { pipelines: "factory/factory.yaml", agents: "factory/agents/", scripts: "factory/scripts/", automations: "factory/automations/", default_pipeline: "config.yaml" },
+        pipelines: [{ name: "default", description: "Default.", source: "factory/factory.yaml", steps: [{ name: "work", run: "echo ok", agents: [] }] }],
+        agents: [],
+        automations: [],
+      });
       return reply(404, { error: `unexpected ${url}` });
     },
   });
@@ -68,14 +79,26 @@ test("Viewer UI hides write/admin controls, skips /api/v1/setup, and opens My Ac
   await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Runners"));
   assert.equal(document.querySelector('button[aria-label="Remove old-runner"]'), null, "viewer must not see Remove runner");
 
-  // Viewer visiting #/settings lands on My Account and only sees Pipelines + My Account tabs.
+  // Viewer visiting #/settings lands on My Account and only sees Factory + My Account tabs.
   await act(async () => {
     window.location.hash = "#/settings";
     window.dispatchEvent(new window.HashChangeEvent("hashchange"));
   });
   await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "My Account"));
-  assert.deepEqual([...document.querySelectorAll(".settings-nav a")].map(a => a.getAttribute("href")), ["#/settings/pipelines", "#/settings/account"]);
+  assert.deepEqual([...document.querySelectorAll(".settings-nav a")].map(a => a.getAttribute("href")), ["#/settings/factory", "#/settings/account"]);
   await eventually(() => assert.match(document.querySelector(".session-list")?.textContent || "", /Chrome/));
+
+  // Viewer visiting legacy #/settings/pipelines redirects to read-only Factory without calling /api/v1/setup or showing create-automation CTA.
+  await act(async () => {
+    window.location.hash = "#/settings/pipelines";
+    window.dispatchEvent(new window.HashChangeEvent("hashchange"));
+  });
+  await eventually(() => assert.equal(window.location.hash, "#/settings/factory"));
+  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Factory"));
+  await eventually(() => assert.match(document.querySelector(".settings-facts")?.textContent || "", /acme/));
+  assert.equal(fetchedSetup, false, "viewer must not call /api/v1/setup on Factory");
+  assert.equal(document.querySelector(".settings-body form, .settings-body input, .settings-body textarea"), null);
+  assert.doesNotMatch(document.querySelector('[aria-labelledby="automations-title"]')?.textContent || "", /create one/);
 });
 
 test("Admin Settings -> Team lists members, guards sole admin, and creates one-time fragment invite", { timeout: 30000 }, async context => {
@@ -134,6 +157,14 @@ test("Member UI passes role through App to Day-1 empty states on Dashboard, Jobs
       if (url.startsWith("/api/v1/stats")) return reply(200, { days: 14, repositories: [], jobs: { total: 0 }, runs: { total: 0 }, prs: { opened: 0, merged: 0 }, daily: [], presets: [], repos: [], sources: [], models: [], model_steps: [] });
       if (url.startsWith("/api/v1/tickets")) return reply(200, { tickets: [], total: 0, limit: 50, offset: 0, has_more: false, done_total: 0, done_limit: 20 });
       if (url === "/api/v1/pipelines") return reply(200, { default: "coding", pipelines: [{ name: "coding", description: "Code.", steps: [] }] });
+      if (url === "/api/v1/factory") return reply(200, {
+        layout: "directory",
+        default_pipeline: "coding",
+        edit_locations: { pipelines: "factory/pipelines/", agents: "factory/agents/", scripts: "factory/scripts/", automations: "factory/automations/", default_pipeline: "config.yaml" },
+        pipelines: [{ name: "coding", description: "Code.", source: "factory/pipelines/coding.yaml", steps: [{ name: "work", run: "true", agents: [] }] }],
+        agents: [],
+        automations: [],
+      });
       if (url === "/api/v1/repositories") return reply(200, { repositories: [] });
       return reply(404, { error: `unexpected ${url}` });
     },
@@ -161,4 +192,14 @@ test("Member UI passes role through App to Day-1 empty states on Dashboard, Jobs
   assert.equal(document.querySelector("form.new-job"), null);
   assert.equal(document.querySelector('a[href="#/settings/projects"]'), null, "member must not see admin-only Projects link on New Job");
   assert.match(document.querySelector(".new-job-empty").textContent, /Ask an admin/);
+
+  // Member visiting #/settings/factory sees Factory + My Account only, no admin tabs, and can see Automations creation guidance.
+  await act(async () => {
+    window.location.hash = "#/settings/factory";
+    window.dispatchEvent(new window.HashChangeEvent("hashchange"));
+  });
+  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Factory"));
+  assert.deepEqual([...document.querySelectorAll(".settings-nav a")].map(a => a.getAttribute("href")), ["#/settings/factory", "#/settings/account"]);
+  await eventually(() => assert.match(document.querySelector(".settings-facts")?.textContent || "", /factory\/pipelines\//));
+  assert.match(document.querySelector('[aria-labelledby="automations-title"]')?.textContent || "", /create one/);
 });

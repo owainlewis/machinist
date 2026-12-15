@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -455,9 +457,11 @@ type AgentUse struct {
 }
 
 // AgentView is one agent file: its front matter (harness, model, optional
-// command), its prompt body, and the pipelines and steps that run it.
+// command), its prompt body, where it is defined, and the pipelines and steps
+// that run it.
 type AgentView struct {
 	Name      string     `json:"name"`
+	Source    string     `json:"source,omitempty"`
 	Harness   string     `json:"harness"`
 	Model     string     `json:"model,omitempty"`
 	Command   string     `json:"command,omitempty"`
@@ -467,38 +471,275 @@ type AgentView struct {
 	Uses      []AgentUse `json:"uses"`
 }
 
-func (s *Server) listAgents(w http.ResponseWriter, _ *http.Request, _ string) {
-	st := s.state()
+func (s *Server) agentViews(st serverState) []AgentView {
 	agents := []AgentView{}
-	if st.factory != nil {
-		usedBy := map[string][]string{}
-		usesBy := map[string][]AgentUse{}
-		for _, preset := range st.presets {
-			for _, step := range preset.Steps {
-				for _, agent := range step.Agents {
-					if !slices.Contains(usedBy[agent.Name], preset.Name) {
-						usedBy[agent.Name] = append(usedBy[agent.Name], preset.Name)
-					}
-					use := AgentUse{Pipeline: preset.Name, Preset: preset.Name, Step: step.Name, Harness: agent.Harness, Model: agent.Model}
-					if !slices.Contains(usesBy[agent.Name], use) {
-						usesBy[agent.Name] = append(usesBy[agent.Name], use)
-					}
+	if st.factory == nil {
+		return agents
+	}
+	usedBy := map[string][]string{}
+	usesBy := map[string][]AgentUse{}
+	for _, preset := range st.presets {
+		for _, step := range preset.Steps {
+			for _, agent := range step.Agents {
+				if !slices.Contains(usedBy[agent.Name], preset.Name) {
+					usedBy[agent.Name] = append(usedBy[agent.Name], preset.Name)
+				}
+				use := AgentUse{Pipeline: preset.Name, Preset: preset.Name, Step: step.Name, Harness: agent.Harness, Model: agent.Model}
+				if !slices.Contains(usesBy[agent.Name], use) {
+					usesBy[agent.Name] = append(usesBy[agent.Name], use)
 				}
 			}
 		}
-		for name, agent := range st.factory.Agents {
-			agents = append(agents, AgentView{
-				Name:      name,
-				Harness:   agent.Harness,
-				Model:     agent.Model,
-				Command:   agent.Program,
-				Prompt:    agent.Prompt,
-				Pipelines: append([]string{}, usedBy[name]...),
-				Presets:   append([]string{}, usedBy[name]...),
-				Uses:      append([]AgentUse{}, usesBy[name]...),
+	}
+	for name, agent := range st.factory.Agents {
+		agents = append(agents, AgentView{
+			Name:      name,
+			Source:    "factory/agents/" + name + ".md",
+			Harness:   agent.Harness,
+			Model:     agent.Model,
+			Command:   agent.Program,
+			Prompt:    agent.Prompt,
+			Pipelines: append([]string{}, usedBy[name]...),
+			Presets:   append([]string{}, usedBy[name]...),
+			Uses:      append([]AgentUse{}, usesBy[name]...),
+		})
+	}
+	sort.Slice(agents, func(a, b int) bool { return agents[a].Name < agents[b].Name })
+	return agents
+}
+
+func (s *Server) listAgents(w http.ResponseWriter, _ *http.Request, _ string) {
+	writeJSON(w, http.StatusOK, map[string]any{"agents": s.agentViews(s.state())})
+}
+
+// FactoryEditLocations reports where each part of the loaded factory is edited.
+type FactoryEditLocations struct {
+	Pipelines       string `json:"pipelines"`
+	Agents          string `json:"agents"`
+	Scorers         string `json:"scorers,omitempty"`
+	Scripts         string `json:"scripts"`
+	Automations     string `json:"automations"`
+	DefaultPipeline string `json:"default_pipeline"`
+}
+
+// ScorerLabelView is one declared judgment label on a FactoryScorerView.
+type ScorerLabelView struct {
+	Value string `json:"value"`
+	Score int    `json:"score"`
+}
+
+// FactoryScorerView is one validated scorer rubric loaded from factory/scorers/.
+type FactoryScorerView struct {
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Harness      string            `json:"harness"`
+	Model        string            `json:"model,omitempty"`
+	SamplingRate int               `json:"sampling_rate"`
+	PassingScore int               `json:"passing_score"`
+	Labels       []ScorerLabelView `json:"labels"`
+	Location     string            `json:"location"`
+	Pipelines    []string          `json:"pipelines"`
+}
+
+// FactoryAutomationView is one automation linked to a pipeline in the read-only
+// Factory view.
+type FactoryAutomationView struct {
+	Name       string            `json:"name"`
+	Pipeline   string            `json:"pipeline"`
+	Preset     string            `json:"preset"`
+	Repo       string            `json:"repo"`
+	BaseBranch string            `json:"base_branch,omitempty"`
+	Schedule   string            `json:"schedule,omitempty"`
+	Timezone   string            `json:"timezone,omitempty"`
+	Harness    string            `json:"harness,omitempty"`
+	Model      string            `json:"model,omitempty"`
+	RunsOn     []string          `json:"runs_on,omitempty"`
+	Vars       map[string]string `json:"vars,omitempty"`
+	Source     string            `json:"source"`
+	Location   string            `json:"location,omitempty"`
+	Editable   bool              `json:"editable"`
+}
+
+// FactoryView is the read-only snapshot of the currently loaded factory:
+// identity, layout, edit locations, effective pipelines and steps, agents,
+// linked automations, and any outdated shipped files.
+type FactoryView struct {
+	Layout          string                  `json:"layout"`
+	SchemaVersion   string                  `json:"schema_version,omitempty"`
+	Name            string                  `json:"name,omitempty"`
+	Description     string                  `json:"description,omitempty"`
+	DefaultPipeline string                  `json:"default_pipeline"`
+	EditLocations   FactoryEditLocations    `json:"edit_locations"`
+	Pipelines       []presetView            `json:"pipelines"`
+	Agents          []AgentView             `json:"agents"`
+	Scorers         []FactoryScorerView     `json:"scorers,omitempty"`
+	Automations     []FactoryAutomationView `json:"automations"`
+	Updates         []factory.FileUpdate    `json:"updates,omitempty"`
+}
+
+func factoryEditLocations(loaded *factory.Factory) FactoryEditLocations {
+	locations := FactoryEditLocations{
+		Pipelines:       "factory/pipelines/",
+		Agents:          "factory/agents/",
+		Scripts:         "factory/scripts/",
+		Automations:     "factory/automations/",
+		DefaultPipeline: "config.yaml",
+	}
+	if loaded == nil {
+		return locations
+	}
+	switch loaded.EffectiveLayout() {
+	case factory.LayoutConsolidated:
+		locations.Pipelines = "factory/" + factory.FactoryFileName
+		if len(loaded.Scorers) > 0 {
+			locations.Scorers = "factory/scorers/"
+		}
+	case factory.LayoutDirectory:
+		var hasPipelines, hasPresets bool
+		for name := range loaded.Presets {
+			src := loaded.PipelineSource(name)
+			if strings.HasPrefix(src, "pipelines/") {
+				hasPipelines = true
+			} else if strings.HasPrefix(src, "presets/") {
+				hasPresets = true
+			}
+		}
+		switch {
+		case hasPipelines && hasPresets:
+			locations.Pipelines = "factory/pipelines/ and factory/presets/"
+		case hasPresets:
+			locations.Pipelines = "factory/presets/"
+		default:
+			locations.Pipelines = "factory/pipelines/"
+		}
+	}
+	return locations
+}
+
+func (s *Server) factoryAutomations(ctx context.Context, st serverState) ([]FactoryAutomationView, error) {
+	seen := map[string]bool{}
+	views := []FactoryAutomationView{}
+	if st.factory != nil {
+		for _, a := range st.factory.Automations {
+			seen[a.Name] = true
+			var schedule, timezone string
+			if a.Cron != nil {
+				schedule = a.Cron.Expression()
+				timezone = a.Cron.Timezone()
+			}
+			views = append(views, FactoryAutomationView{
+				Name:       a.Name,
+				Pipeline:   a.Preset,
+				Preset:     a.Preset,
+				Repo:       a.Repo,
+				BaseBranch: a.BaseBranch,
+				Schedule:   schedule,
+				Timezone:   timezone,
+				Harness:    a.Harness,
+				Model:      a.Model,
+				RunsOn:     slices.Clone(a.RunsOn),
+				Vars:       maps.Clone(a.Vars),
+				Source:     "file",
+				Location:   "factory/automations/" + a.Name + ".md",
+				Editable:   false,
 			})
 		}
-		sort.Slice(agents, func(a, b int) bool { return agents[a].Name < agents[b].Name })
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
+	if s.store != nil {
+		stored, err := s.store.Automations(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range stored {
+			if seen[a.Name] {
+				continue
+			}
+			schedule := strings.TrimSpace(a.Schedule)
+			timezone := strings.TrimSpace(a.Timezone)
+			if schedule != "" && timezone == "" {
+				timezone = "UTC"
+			}
+			views = append(views, FactoryAutomationView{
+				Name:       a.Name,
+				Pipeline:   a.Preset,
+				Preset:     a.Preset,
+				Repo:       a.Repo,
+				BaseBranch: a.BaseBranch,
+				Schedule:   schedule,
+				Timezone:   timezone,
+				Harness:    a.Harness,
+				Model:      a.Model,
+				RunsOn:     slices.Clone(a.RunsOn),
+				Vars:       maps.Clone(a.Vars),
+				Source:     "app",
+				Editable:   true,
+			})
+		}
+	}
+	sort.Slice(views, func(a, b int) bool { return views[a].Name < views[b].Name })
+	return views, nil
+}
+
+func (s *Server) getFactory(w http.ResponseWriter, r *http.Request, _ string) {
+	st := s.state()
+	automations, err := s.factoryAutomations(r.Context(), st)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	pipelines := st.presets
+	if pipelines == nil {
+		pipelines = []presetView{}
+	}
+	view := FactoryView{
+		Layout:          st.factory.EffectiveLayout().String(),
+		DefaultPipeline: st.config.Server.EffectiveDefaultPipeline(),
+		EditLocations:   factoryEditLocations(st.factory),
+		Pipelines:       pipelines,
+		Agents:          s.agentViews(st),
+		Automations:     automations,
+	}
+	if st.factory != nil {
+		view.SchemaVersion = st.factory.SchemaVersion
+		view.Name = st.factory.Name
+		view.Description = st.factory.Description
+		view.Scorers = factoryScorerViews(st.factory)
+		if len(st.factory.Updates) > 0 {
+			view.Updates = slices.Clone(st.factory.Updates)
+		}
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func factoryScorerViews(loaded *factory.Factory) []FactoryScorerView {
+	if loaded == nil || len(loaded.Scorers) == 0 {
+		return nil
+	}
+	usedBy := map[string][]string{}
+	for _, pipelineName := range slices.Sorted(maps.Keys(loaded.Presets)) {
+		for _, scorerID := range loaded.Presets[pipelineName].Scorers {
+			usedBy[scorerID] = append(usedBy[scorerID], pipelineName)
+		}
+	}
+	views := make([]FactoryScorerView, 0, len(loaded.Scorers))
+	for _, id := range slices.Sorted(maps.Keys(loaded.Scorers)) {
+		scorer := loaded.Scorers[id]
+		labels := make([]ScorerLabelView, len(scorer.Labels))
+		for i, lbl := range scorer.Labels {
+			labels[i] = ScorerLabelView{Value: lbl.Value, Score: lbl.Score}
+		}
+		pipelines := append([]string{}, usedBy[id]...)
+		views = append(views, FactoryScorerView{
+			ID:           scorer.ID,
+			Name:         scorer.Name,
+			Harness:      scorer.Harness,
+			Model:        scorer.Model,
+			SamplingRate: scorer.SamplingRate,
+			PassingScore: scorer.PassingScore,
+			Labels:       labels,
+			Location:     "factory/scorers/" + scorer.ID + ".md",
+			Pipelines:    pipelines,
+		})
+	}
+	return views
 }

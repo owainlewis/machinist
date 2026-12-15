@@ -44,3 +44,10 @@ func TestInitOmitsCDWhenTargetIsWorkingDirectory(t *testing.T) {
 		t.Fatalf("init should not print redundant cd step for cwd, got:\n%s", out.String())
 	}
 }
+
+func TestInitCommunityRepository(t *testing.T) {
+	var out, stderr bytes.Buffer
+	if code := Execute(t.Context(), []string{"init", "--repo", "owner/.github", t.TempDir()}, strings.NewReader(""), &out, &stderr, "test"); code != 0 {
+		t.Fatalf("init exit %d: %s", code, stderr.String())
+	}
+}

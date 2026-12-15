@@ -244,11 +244,14 @@ type Formatter func(r io.Reader, w io.Writer, cwd string) (*Usage, error)
 // Run starts command with stdin, formats its stdout onto stdout, and passes
 // its stderr through. It adds the reported usage to usagePath, when the agent
 // reported any and usagePath is set, and returns the command's exit code.
-func Run(ctx context.Context, format Formatter, command []string, stdin io.Reader, stdout, stderr io.Writer, usagePath string) (int, error) {
+func Run(ctx context.Context, format Formatter, command []string, stdin io.Reader, stdout, stderr io.Writer, usagePath string, extraEnv ...string) (int, error) {
 	if len(command) == 0 {
 		return 2, errors.New("name the agent command after --")
 	}
 	process := exec.CommandContext(ctx, command[0], command[1:]...)
+	if len(extraEnv) > 0 {
+		process.Env = append(process.Environ(), extraEnv...)
+	}
 	process.Stdin = stdin
 	process.Stderr = stderr
 	output, err := process.StdoutPipe()

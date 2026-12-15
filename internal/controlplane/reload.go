@@ -451,6 +451,7 @@ func githubIssuesPollerChanged(prevCfg config.Config, prevAppHash [32]byte, prev
 		prev.InProgressLabel != next.InProgressLabel ||
 		!slices.Equal(prev.AllowedUsers, next.AllowedUsers) ||
 		effectiveGitHubIssuesPreset(prevCfg) != effectiveGitHubIssuesPreset(nextCfg) ||
+		prev.Base != next.Base ||
 		!slices.Equal(effectiveGitHubIssuesRepositories(prevCfg), effectiveGitHubIssuesRepositories(nextCfg)) ||
 		prev.PollInterval() != next.PollInterval() ||
 		prev.EffectiveMaxJobsPerHour() != next.EffectiveMaxJobsPerHour() ||
@@ -484,6 +485,9 @@ func diffGitHubIssues(prevCfg, nextCfg config.Config) string {
 	if prev.EffectivePipeline() != next.EffectivePipeline() {
 		fields = append(fields, "pipeline")
 	}
+	if prev.Base != next.Base {
+		fields = append(fields, "base")
+	}
 	if prev.PollInterval() != next.PollInterval() {
 		fields = append(fields, "poll_seconds")
 	}
@@ -503,6 +507,19 @@ func diffFactory(prev, next *factory.Factory) []string {
 	}
 	if next == nil {
 		next = &factory.Factory{}
+	}
+
+	if prevLayout, nextLayout := prev.EffectiveLayout(), next.EffectiveLayout(); prevLayout != factory.LayoutNone && nextLayout != factory.LayoutNone && prevLayout != nextLayout {
+		changed = append(changed, fmt.Sprintf("factory layout: %s -> %s", prevLayout, nextLayout))
+	}
+	if prev.Name != next.Name {
+		changed = append(changed, "factory name updated")
+	}
+	if prev.Description != next.Description {
+		changed = append(changed, "factory description updated")
+	}
+	if prev.AgentDefaults != next.AgentDefaults {
+		changed = append(changed, "factory agent_defaults updated")
 	}
 
 	for _, name := range sortedUnionKeys(prev.Presets, next.Presets) {
@@ -549,6 +566,19 @@ func diffFactory(prev, next *factory.Factory) []string {
 			case oldBody != newBody:
 				changed = append(changed, kind.label+" updated: "+name)
 			}
+		}
+	}
+
+	for _, name := range sortedUnionKeys(prev.Scorers, next.Scorers) {
+		oldScorer, hadOld := prev.Scorers[name]
+		newScorer, hasNew := next.Scorers[name]
+		switch {
+		case !hadOld && hasNew:
+			changed = append(changed, "scorer added: "+name)
+		case hadOld && !hasNew:
+			changed = append(changed, "scorer removed: "+name)
+		case !oldScorer.Equal(newScorer):
+			changed = append(changed, "scorer updated: "+name)
 		}
 	}
 
@@ -619,6 +649,7 @@ func presetsEqual(a, b factory.Preset) bool {
 		slices.Equal(a.RunsOn, b.RunsOn) &&
 		maps.EqualFunc(a.Inputs, b.Inputs, inputsEqual) &&
 		slices.EqualFunc(a.OnMerge, b.OnMerge, triggerSpecsEqual) &&
+		slices.Equal(a.Scorers, b.Scorers) &&
 		slices.EqualFunc(a.Steps, b.Steps, stepsEqual)
 }
 

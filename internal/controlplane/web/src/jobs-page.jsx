@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, CirclePause, Columns3, List, Plus, RefreshCw, Rows3 } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, CirclePause, Columns3, List, Plus, RefreshCw, Rows3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -8,22 +8,34 @@ import { api, SignedOutError } from "./api.js";
 import { State, relativeTime, useNow } from "./display.jsx";
 import {
   boardColumns, boardDoneLimit, boardOf, filterJobs, formatDuration, jobState, listPageSize,
-  mergeGateRisk, newestFirst, orderSources, paginationOf, quickCounts, quickFilters, runningJobs,
-  sourceLabel, sourcesOf, ticketsPath,
+  mergeGateRisk, newestFirst, normalizeRepos, orderSources, paginationOf, quickCounts, quickFilters,
+  repoFilterLabel, reposOf, runningJobs, sourceLabel, sourcesOf, ticketsPath,
 } from "./jobs.js";
 import { PRChip } from "./pr-chip.jsx";
+import { RetryAction } from "./retry-job.jsx";
 import { RiskBadge } from "./risk-badge.jsx";
 import { jobHref } from "./routes.js";
 import { Source } from "./source-mark.jsx";
 import { createStatusLoader } from "./status-loader.js";
 
 const viewKey = "machinist-jobs-view";
+const reposKey = "machinist-jobs-repos";
 const pollMillis = 2000;
 
 function savedView() {
   try {
     return localStorage.getItem(viewKey) === "list" ? "list" : "board";
   } catch { return "board"; }
+}
+
+function savedRepos() {
+  try {
+    return normalizeRepos(JSON.parse(localStorage.getItem(reposKey)));
+  } catch { return []; }
+}
+
+function saveRepos(repos) {
+  try { localStorage.setItem(reposKey, JSON.stringify(repos)); } catch { /* The choice lasts for this visit. */ }
 }
 
 function JobRow({ ticket, running }) {
@@ -85,7 +97,7 @@ function GateBadge({ ticket }) {
   </span>;
 }
 
-function JobCard({ ticket, state, showState, progress, now }) {
+function JobCard({ ticket, state, showState, progress, now, canRetry = false }) {
   const isGate = state === "waiting";
   const pipelineName = ticket.pipeline || ticket.preset || ticket.agent;
   const hasPipeline = Boolean(pipelineName);
@@ -104,12 +116,13 @@ function JobCard({ ticket, state, showState, progress, now }) {
       <PRChip ticket={ticket} />
       <RiskBadge ticket={ticket} />
     </div>}
+    {canRetry && state === "failed" && <div className="board-card-actions"><RetryAction ticket={ticket} /></div>}
   </li>;
 }
 
 // JobBoard shows the same jobs as columns, so what is waiting and what is
 // running can be read at a glance. Done is capped to the 20 most recent jobs.
-function JobBoard({ tickets, running, progress, doneTotal, onViewList }) {
+function JobBoard({ tickets, running, progress, doneTotal, onViewList, canRetry }) {
   const board = boardOf(tickets, running, { doneLimit: boardDoneLimit });
   const totalDone = typeof doneTotal === "number" ? Math.max(doneTotal, board.done.length) : board.doneTotal;
   const cappedDone = totalDone > board.done.length;
@@ -121,7 +134,7 @@ function JobBoard({ tickets, running, progress, doneTotal, onViewList }) {
       return <section key={column.key} className="board-column" aria-labelledby={`board-${column.key}`}>
         <h2 id={`board-${column.key}`} className="board-column-head"><span className="board-column-name"><span className="board-dot" data-column={column.key} aria-hidden="true" />{column.label}</span><span className="board-count">{count}</span></h2>
         {cards.length
-          ? <ul className="board-cards">{cards.map(job => <JobCard key={job.ticket.id} {...job} showState={column.key === "done" || job.state === "waiting_for_ci"} progress={progress.get(job.ticket.id)} now={now} />)}</ul>
+          ? <ul className="board-cards">{cards.map(job => <JobCard key={job.ticket.id} {...job} showState={column.key === "done" || job.state === "waiting_for_ci"} progress={progress.get(job.ticket.id)} now={now} canRetry={canRetry} />)}</ul>
           : <p className="board-empty">None</p>}
         {column.key === "done" && cappedDone && <div className="board-column-foot">
           <span className="board-column-summary">Showing {cards.length} of {totalDone}</span>
@@ -132,9 +145,80 @@ function JobBoard({ tickets, running, progress, doneTotal, onViewList }) {
   </div>;
 }
 
-// JobFilters are the quick filters by state and the filter by source. Each
-// quick filter counts the jobs it would show.
-function JobFilters({ counts, sources, source, quick, onSource, onQuick }) {
+// RepoFilter picks one, several or all repositories. The panel is a plain
+// group of checkboxes, so it works with Tab and Space, and Escape closes it.
+export function RepoFilter({ repos, selected, onChange }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef(null);
+  const buttonRef = useRef(null);
+  const panelId = "job-repo-filter-panel";
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const outside = event => { if (rootRef.current && !rootRef.current.contains(event.target)) setOpen(false); };
+    const onKeyDown = event => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setOpen(false);
+        buttonRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  function toggle(repo) {
+    onChange(selected.includes(repo) ? selected.filter(name => name !== repo) : [...selected, repo]);
+  }
+
+  return <div
+    className="job-repo-filter"
+    ref={rootRef}
+    onBlur={event => {
+      // Tab out closes the panel. A null relatedTarget (a click on a checkbox
+      // that Safari and Firefox on macOS do not focus) must not close it.
+      const next = event.relatedTarget;
+      if (open && next && !event.currentTarget.contains(next)) setOpen(false);
+    }}
+  >
+    <button
+      type="button"
+      ref={buttonRef}
+      className="field-control job-repo-filter-button"
+      aria-expanded={open}
+      aria-controls={open ? panelId : undefined}
+      aria-label={`Repositories: ${repoFilterLabel(selected)}`}
+      onClick={() => setOpen(!open)}
+    >
+      <span className="job-repo-filter-label">{repoFilterLabel(selected)}</span>
+      <ChevronDown className="select-field-chevron size-4" aria-hidden="true" />
+    </button>
+    {open && <div className="job-repo-filter-panel" id={panelId} role="group" aria-label="Repositories">
+      <div className="job-repo-filter-head">
+        <span className="label">Repositories</span>
+        <button type="button" className="link-button" disabled={selected.length === 0} onClick={() => { onChange([]); buttonRef.current?.focus(); }}>Clear</button>
+      </div>
+      {repos.length === 0
+        ? <p className="job-repo-filter-empty">No repositories yet</p>
+        : <ul className="job-repo-filter-list">
+          {repos.map(repo => <li key={repo}>
+            <label className="job-repo-filter-option">
+              <input type="checkbox" checked={selected.includes(repo)} onChange={() => toggle(repo)} />
+              <span>{repo}</span>
+            </label>
+          </li>)}
+        </ul>}
+    </div>}
+  </div>;
+}
+
+// JobFilters are the quick filters by state and the filters by source and
+// repository. Each quick filter counts the jobs it would show.
+function JobFilters({ counts, sources, source, repos, selectedRepos, quick, onSource, onRepos, onQuick }) {
   const options = orderSources(source ? [...sources, source] : sources);
   return <div className="job-filters">
     <div className="quick-filters" role="group" aria-label="Show jobs that are">
@@ -143,10 +227,13 @@ function JobFilters({ counts, sources, source, quick, onSource, onQuick }) {
         {label}<span className="filter-chip-count">{counts[key] ?? 0}</span>
       </button>)}
     </div>
-    <Select className="source-filter" value={source} onChange={onSource} aria-label="Source">
-      <option value="">All sources</option>
-      {options.map(name => <option key={name} value={name}>{sourceLabel(name)}</option>)}
-    </Select>
+    <div className="job-select-filters">
+      <RepoFilter repos={repos} selected={selectedRepos} onChange={onRepos} />
+      <Select className="source-filter" value={source} onChange={onSource} aria-label="Source">
+        <option value="">All sources</option>
+        {options.map(name => <option key={name} value={name}>{sourceLabel(name)}</option>)}
+      </Select>
+    </div>
   </div>;
 }
 
@@ -175,7 +262,10 @@ function JobsSkeleton({ view }) {
           <span key={index} className="skeleton skeleton-chip" style={{ width }} />
         ))}
       </div>
-      <span className="skeleton skeleton-source-filter" />
+      <div className="job-select-filters">
+        <span className="skeleton skeleton-job-repo-filter" />
+        <span className="skeleton skeleton-source-filter" />
+      </div>
     </div>
     {view === "board"
       ? <div className="board" aria-hidden="true">
@@ -250,9 +340,11 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   const controlled = tickets !== undefined;
   const [view, setView] = useState(savedView);
   const [source, setSource] = useState("");
+  const [repos, setRepos] = useState(savedRepos);
   const [quick, setQuick] = useState("");
   const [page, setPage] = useState(0);
-  const [fetched, setFetched] = useState({ queryKey: "", view: null, tickets: [], total: 0, offset: 0, hasMore: false, doneTotal: null, counts: null, sources: null });
+  const [fetched, setFetched] = useState({ queryKey: "", view: null, tickets: [], total: 0, offset: 0, hasMore: false, doneTotal: null, counts: null, sources: null, repos: null });
+  const [latestRepos, setLatestRepos] = useState(null);
   const [fetchedLoaded, setFetchedLoaded] = useState(false);
   const [fetchedError, setFetchedError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
@@ -263,7 +355,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   const fetchedLoadedRef = useRef(false);
   const viewCacheRef = useRef(new Map());
 
-  const queryKey = `${view}|${source}|${quick}|${page}|${pageSize}`;
+  const queryKey = `${view}|${source}|${JSON.stringify(repos)}|${quick}|${page}|${pageSize}`;
 
   const retryFetch = useCallback(async () => {
     if (!loaderRef.current) return;
@@ -280,7 +372,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     let stopped = false;
     let timer;
     let initialDone = false;
-    const path = ticketsPath({ view, source, quick, page, pageSize, doneLimit: boardDoneLimit });
+    const path = ticketsPath({ view, source, repos, quick, page, pageSize, doneLimit: boardDoneLimit });
     const cached = viewCacheRef.current.get(queryKey);
     if (cached) setFetched(cached);
     if (fetchedLoadedRef.current) setRefreshing(true);
@@ -310,9 +402,11 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
             doneTotal: typeof data.done_total === "number" ? data.done_total : null,
             counts: data.counts || null,
             sources: Array.isArray(data.sources) ? data.sources : null,
+            repos: Array.isArray(data.repos) ? data.repos : null,
           };
           viewCacheRef.current.set(queryKey, snapshot);
           fetchedLoadedRef.current = true;
+          if (snapshot.repos) setLatestRepos(normalizeRepos(snapshot.repos));
           setFetched(snapshot);
           setFetchedError("");
           setFetchedLoaded(true);
@@ -330,7 +424,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     };
     load();
     return () => { stopped = true; loaderRef.current = null; loader.cancel(); window.clearTimeout(timer); };
-  }, [controlled, queryKey, view, source, quick, page, pageSize]);
+  }, [controlled, queryKey, view, source, repos, quick, page, pageSize]);
 
   const progress = runningJobs(runners);
   const running = new Set(progress.keys());
@@ -344,6 +438,13 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
 
   function changeSource(next) {
     setSource(next);
+    setPage(0);
+  }
+
+  function changeRepos(next) {
+    const chosen = normalizeRepos(next);
+    setRepos(chosen);
+    saveRepos(chosen);
     setPage(0);
   }
 
@@ -367,6 +468,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
 
   let counts;
   let sources;
+  let knownRepos;
   let boardTickets;
   let boardDoneTotal;
   let listJobs;
@@ -375,9 +477,10 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
 
   if (controlled) {
     const all = tickets;
-    counts = quickCounts(all, source, running);
-    sources = sourcesOf(all);
-    const shown = filterJobs(all, { source, quick }, running);
+    counts = quickCounts(all, source, running, repos);
+    sources = sourcesOf(filterJobs(all, { repos }, running));
+    knownRepos = reposOf(all);
+    const shown = filterJobs(all, { source, repos, quick }, running);
     boardTickets = shown;
     boardDoneTotal = undefined;
     const ordered = newestFirst(shown);
@@ -392,6 +495,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     const activeList = activeFetched.tickets;
     counts = activeFetched.counts || quickCounts(activeList, source, running);
     sources = activeFetched.sources || sourcesOf(activeList);
+    knownRepos = latestRepos ?? (activeFetched.repos ? normalizeRepos(activeFetched.repos) : reposOf(activeList));
     boardTickets = activeList;
     boardDoneTotal = activeFetched.view === "board" ? activeFetched.doneTotal : undefined;
     const orderedList = newestFirst(activeList);
@@ -406,8 +510,15 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     const totalFromCounts = activeFetched.counts
       ? Object.values(activeFetched.counts).reduce((sum, n) => sum + (n || 0), 0)
       : 0;
-    hasAnyJobs = Boolean(source || quick) || activeFetched.total > 0 || activeList.length > 0 || totalFromCounts > 0 || sources.length > 0;
+    hasAnyJobs = Boolean(source || quick || repos.length) || activeFetched.total > 0 || activeList.length > 0 || totalFromCounts > 0 || sources.length > 0;
   }
+
+  // A saved repo that no longer has jobs is dropped, so it cannot hide every job.
+  const serverRepos = controlled ? (loaded ? knownRepos : null) : latestRepos;
+  const staleRepos = serverRepos ? repos.filter(repo => !serverRepos.includes(repo)) : [];
+  useEffect(() => {
+    if (staleRepos.length > 0) changeRepos(repos.filter(repo => !staleRepos.includes(repo)));
+  }, [staleRepos.join("\n")]);
 
   const canRun = role !== "viewer";
   const shownCount = view === "board" ? boardTickets.length : listJobs.length;
@@ -430,11 +541,11 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     {pageError && <ErrorBanner message={pageError} onRetry={controlled ? onRetry : retryFetch} retrying={retrying} />}
     {coldLoading && <JobsSkeleton view={view} />}
     {isLoaded && !hasAnyJobs && !pageError && <JobsEmpty canRun={canRun} />}
-    {hasAnyJobs && <JobFilters counts={counts} sources={sources} source={source} quick={quick} onSource={changeSource} onQuick={changeQuick} />}
+    {isLoaded && hasAnyJobs && <JobFilters counts={counts} sources={sources} source={source} repos={knownRepos} selectedRepos={repos} quick={quick} onSource={changeSource} onRepos={changeRepos} onQuick={changeQuick} />}
     {isLoaded && <div className="page-updating" data-refreshing={showRefreshing || undefined}>
-      {hasAnyJobs && shownCount === 0 && <p className="empty">No jobs match these filters. <button type="button" className="link-button" onClick={() => { changeSource(""); changeQuick(""); }}>Show all jobs</button></p>}
+      {hasAnyJobs && shownCount === 0 && <p className="empty">No jobs match these filters. <button type="button" className="link-button" onClick={() => { changeSource(""); changeRepos([]); changeQuick(""); }}>Show all jobs</button></p>}
       {shownCount > 0 && (view === "board"
-        ? <JobBoard tickets={boardTickets} running={running} progress={progress} doneTotal={boardDoneTotal} onViewList={() => choose("list")} />
+        ? <JobBoard tickets={boardTickets} running={running} progress={progress} doneTotal={boardDoneTotal} onViewList={() => choose("list")} canRetry={role !== "viewer"} />
         : <JobList jobs={listJobs} running={running} pagination={pagination} onPrev={() => goToPage(page - 1)} onNext={() => goToPage(page + 1)} />)}
     </div>}
   </div>;

@@ -211,6 +211,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 			return pullRequest{client: client, repository: repository, number: number}
 		},
 		Reviews: humanReviews(client),
+		Commit:  client.Commit,
 		Post:    client.PostComment,
 		Notify:  notifier,
 		Trigger: func(ctx context.Context, req engine.TriggerRequest) (tickets.Ticket, bool, error) {
@@ -439,6 +440,7 @@ func githubIssuesPoller(machinistConfig config.Config, loaded *factory.Factory, 
 			AllowedUsers:         slices.Clone(ghIssues.AllowedUsers),
 			CaseInsensitiveUsers: true,
 			Preset:               preset,
+			Base:                 ghIssues.Base,
 			Repositories:         watched,
 		},
 		Intake:         intake,
@@ -612,6 +614,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tickets", s.requireScope(tickets.ScopeRun, s.createTicket))
 	mux.HandleFunc("GET /api/v1/tickets", s.requireScope(tickets.ScopeRead, s.listTickets))
 	mux.HandleFunc("GET /api/v1/tickets/{id}", s.requireScope(tickets.ScopeRead, s.getTicket))
+	mux.HandleFunc("GET /api/v1/tickets/{id}/scores", s.requireScope(tickets.ScopeRead, s.ticketScores))
 	mux.HandleFunc("DELETE /api/v1/tickets/{id}", s.requireToken(s.deleteTicket))
 	mux.HandleFunc("POST /api/v1/tickets/{id}/cancel", s.requireScope(tickets.ScopeRun, s.cancelTicket))
 	mux.HandleFunc("POST /api/v1/tickets/{id}/rerun", s.requireScope(tickets.ScopeRun, s.rerunTicket))
@@ -625,6 +628,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /machinist/run", s.requireScope(tickets.ScopeRun, s.runJob))
 	mux.HandleFunc("GET /machinist/jobs", s.requireScope(tickets.ScopeRead, s.listJobs))
 	mux.HandleFunc("GET /machinist/jobs/{id}", s.requireScope(tickets.ScopeRead, s.getJob))
+	mux.HandleFunc("GET /machinist/jobs/{id}/scores", s.requireScope(tickets.ScopeRead, s.ticketScores))
 	mux.HandleFunc("DELETE /machinist/jobs/{id}", s.requireToken(s.deleteJob))
 	mux.HandleFunc("POST /machinist/jobs/{id}/cancel", s.requireScope(tickets.ScopeRun, s.cancelJob))
 	mux.HandleFunc("POST /machinist/jobs/{id}/rerun", s.requireScope(tickets.ScopeRun, s.rerunJob))
@@ -641,6 +645,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/setup", s.requireToken(s.getSetup))
 	mux.HandleFunc("POST /api/v1/projects", s.requireToken(s.addProject))
 	mux.HandleFunc("DELETE /api/v1/projects/{owner}/{name}", s.requireToken(s.removeProject))
+	mux.HandleFunc("GET /api/v1/factory", s.requireScope(tickets.ScopeRead, s.getFactory))
 	mux.HandleFunc("GET /api/v1/pipelines", s.requireScope(tickets.ScopeRead, s.listPresets))
 	mux.HandleFunc("GET /api/v1/presets", s.requireScope(tickets.ScopeRead, s.listPresets))
 	mux.HandleFunc("GET /api/v1/agents", s.requireScope(tickets.ScopeRead, s.listAgents))
