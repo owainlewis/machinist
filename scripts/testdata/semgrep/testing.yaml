@@ -1,0 +1,49 @@
+rules:
+  - id: fixed-sleep
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Fixed delays can race a slow machine. Prefer a fake clock, a completion
+      signal or a bounded condition check.
+    patterns:
+      - pattern: time.Sleep(...)
+      - pattern-not-inside: for ... { ... }
+
+  - id: test-fatal-in-worker
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Fatal and FailNow only stop the calling goroutine. Send the error to the
+      test goroutine.
+    patterns:
+      - pattern-inside: go func(...) { ... }(...)
+      - pattern-either:
+          - pattern: t.Fatal(...)
+          - pattern: t.Fatalf(...)
+          - pattern: t.FailNow()
+
+  - id: skip-without-reason
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A skipped test needs a reason so reviewers can tell which coverage was
+      lost.
+    pattern-either:
+      - pattern: "t.Skip()"
+      - pattern: "t.SkipNow()"
+
+  - id: silent-short-test
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Use t.Skip with a reason to distinguish omitted coverage from a passing
+      test.
+    pattern: "if testing.Short() { return }"
+
+  - id: ignored-test-error
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A test can pass without checking the expected error. Assert the return
+      value or remove the unused comparison.
+    pattern: "_ = errors.Is(...)"

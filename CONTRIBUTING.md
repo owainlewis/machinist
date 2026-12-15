@@ -49,20 +49,41 @@ npm test
 npm run build
 ```
 
-### Optional Go quality scan
+### Optional Semgrep review
 
-With [uv](https://docs.astral.sh/uv/) installed, run `just semgrep` to review
-explicit discards such as `_ = json.Unmarshal(...)`, `body, _ := json.Marshal(...)`
-and `_ = os.WriteFile(...)` in non-test Go files under `cmd` and `internal`.
-Bare calls are outside these rules. The first run downloads the pinned Semgrep CLI.
-The rules are local. Use `just semgrep --json` for machine-readable findings.
+Install [uv](https://docs.astral.sh/uv/). The first run downloads the pinned
+Semgrep CLI. Rules run locally with metrics disabled.
 
-Review each match in context. For example, a best-effort write of usage
-statistics might be intentional. Findings are advisory by default, even
-when Semgrep labels them blocking. This scan runs separately from `just check`.
+```sh
+just semgrep-test
+just semgrep
+just semgrep --json
+just semgrep --history
+```
 
-Edit the rules and matching Go examples in `scripts/testdata/semgrep/`
-together. Run `just semgrep-test` to check positive and negative examples.
+The review checks tracked Go files under `cmd` and `internal`, Go tests with a
+separate set of rules, and JS/JSX sources in the control plane and site.
+It skips JS tests and generated web bundles. Keep matching and nonmatching
+examples beside each YAML file in `scripts/testdata/semgrep`. The Go examples
+are syntax fixtures, so they do not need to compile.
+
+Findings are advisory and separate from `just check`. For example, the timeout
+rule flags conversion to milliseconds. Check whether a positive duration
+below one millisecond can reach that conversion and what zero means to the
+caller. A scan error or missing scan target fails the command.
+
+Use `--history` in a full clone to look for past fixes. This can take several
+minutes and needs temporary space for historical sources. It compares the
+same rules on both sides of modified files in non-merge commits reachable
+from HEAD. Added and deleted files are excluded. Each unique source version
+is scanned once per group, without executing historical code. Keep these
+rules path-independent because replay uses content hashes as filenames.
+
+The report lists decreases in matches per file and rule. Inspect the patch
+with `git show <commit> -- <path>` before counting a fix. Code moves, renames
+inside a function, and deleted features can all reduce matches. Several
+matches can also describe one problem. Use `--history --json` to save the
+comparisons for review.
 
 ## Dependency updates
 

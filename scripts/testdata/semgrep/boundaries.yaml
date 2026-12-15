@@ -1,0 +1,240 @@
+rules:
+  - id: timeout-precision
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Positive durations below 1ms become zero in the runner protocol. Check
+      that timeout settings cannot silently fall back to defaults.
+    patterns:
+      - pattern: $TIMEOUT.Milliseconds()
+      - metavariable-regex:
+          metavariable: $TIMEOUT
+          regex: "(?i)^[a-z]*timeout$"
+
+  - id: progress-fragment
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A chunk can end mid-rune and contain NUL bytes. Preserve partial
+      progress as bytes and encode it for database storage.
+    pattern: "$STATE.partial + string($CHUNK)"
+
+  - id: detached-scorer-completion
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Use a separate bounded context for the final skip write so cancelled
+      polling does not strand a claimed observation.
+    patterns:
+      - pattern-inside: if skipReason != "" { ... }
+      - pattern: $STORE.CompleteScorerObservation(ctx, ...)
+
+  - id: unbounded-log-line
+    languages: [go]
+    severity: WARNING
+    message: >-
+      ReadBytes and ReadString can allocate a whole log line before a size
+      check. Use a bounded reader or process fragments with ReadSlice.
+    pattern-either:
+      - pattern: "$R.ReadBytes(...)"
+      - pattern: "$R.ReadString(...)"
+
+  - id: unbounded-stderr
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A bytes.Buffer retains the full command output. Use a capped writer for
+      potentially noisy jobs.
+    patterns:
+      - pattern-inside: |
+          var $BUF bytes.Buffer
+          ...
+      - pattern: $CMD.Stderr = &$BUF
+
+  - id: wrapped-server-close
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Errors can carry wrapping context. Use errors.Is for ErrServerClosed
+      when checking graceful shutdown.
+    pattern: "$ERR == http.ErrServerClosed"
+
+  - id: transaction-bypass
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A store call via the database inside a transaction may miss uncommitted
+      work. Use the transaction handle for related writes.
+    patterns:
+      - pattern-inside: |
+          $TX, $ERR := $DB.BeginTx(...)
+          ...
+      - pattern-either:
+          - pattern: $DB.ExecContext(...)
+          - pattern: $DB.QueryContext(...)
+
+  - id: rows-error
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A late database error can return partial results. Check rows.Err after
+      the loop before returning success.
+    pattern: |
+      for $ROWS.Next() { ... }
+      return $RESULT, nil
+
+  - id: unchecked-error-overwrite
+    languages: [go]
+    severity: WARNING
+    message: >-
+      The second operation overwrites the first error. Check it before
+      assigning again.
+    pattern: |
+      err = $A(...)
+      err = $B(...)
+
+  - id: error-equality
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A wrapped cancellation can be misclassified. Prefer errors.Is when
+      matching context cancellation and deadlines.
+    pattern-either:
+      - pattern: "$ERR == context.Canceled"
+      - pattern: "$ERR == context.DeadlineExceeded"
+
+  - id: wrong-read-order
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A Reader can return data and an error together. Process the final bytes
+      before returning on EOF.
+    patterns:
+      - pattern: |
+          $N, $ERR := $R.Read($BUF)
+          if $ERR != nil { return ... }
+      - pattern-not: |
+          $N, $ERR := rand.Read($BUF)
+          if $ERR != nil { return ... }
+
+  - id: fatal-bypasses-cleanup
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Fatal exits bypass deferred cleanup. Return an error from library code
+      and let main choose the exit status.
+    pattern-either:
+      - pattern: "log.Fatal(...)"
+      - pattern: "log.Fatalf(...)"
+      - pattern: "log.Fatalln(...)"
+
+  - id: lost-error-chain
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Formatting an error with %v loses its chain. Use %w when callers need to
+      classify the underlying failure.
+    patterns:
+      - pattern: fmt.Errorf($FORMAT, ..., err)
+      - metavariable-regex:
+          metavariable: $FORMAT
+          regex: '^".*%v"$'
+
+  - id: deferred-nil-body
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A failed HTTP request can return a nil response. Check the error before
+      deferring body close.
+    pattern: |
+      $RESP, $ERR := $CLIENT.Do(...)
+      defer $RESP.Body.Close()
+      if $ERR != nil { ... }
+
+  - id: response-status-order
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Writing a response can commit a 200 status. Set the intended status
+      before encoding the response.
+    pattern: |
+      json.NewEncoder($W).Encode(...)
+      $W.WriteHeader(...)
+
+  - id: conditional-on-optional
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A nil optional timestamp needs an explicit check before use. Handle
+      parse failure before invoking a method.
+    pattern: "parseTime(...).$METHOD(...)"
+
+  - id: unbounded-transport
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Use a timeout or verify every request has a context deadline before
+      constructing a client with no settings.
+    pattern: "&http.Client{}"
+
+  - id: lost-exit-status
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Check the exit status before marking a job successful. A failed Wait can
+      represent a command failure.
+    pattern: "_ = $CMD.Wait()"
+
+  - id: deadline-addition
+    languages: [go]
+    severity: WARNING
+    message: >-
+      The sum can exceed time.Duration for near-limit input. Check the maximum
+      configured timeout including setup.
+    pattern: "context.WithTimeout($CTX, timeout + $EXTRA)"
+
+  - id: duration-seconds-floor
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Seconds converted to an integer round down. Check fractional deadlines
+      and round up for a hard outer limit.
+    pattern: "int64($D.Seconds())"
+
+  - id: contextless-command
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Long-running commands should observe cancellation. Use CommandContext or
+      verify the owner stops and waits for the child.
+    pattern: "exec.Command(...)"
+
+  - id: shared-file-mode
+    languages: [go]
+    severity: WARNING
+    message: >-
+      New local state should be owner-only by default. Verify this file is
+      intended for other users.
+    patterns:
+      - pattern: os.WriteFile($P,$D,$MODE)
+      - metavariable-regex:
+          metavariable: $MODE
+          regex: "^0o?6[46][46]$"
+
+  - id: close-before-request-check
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A deferred close on a nil response can panic on request failure. Check
+      the transport error first.
+    pattern: |
+      $R, $E := http.Get(...)
+      defer $R.Body.Close()
+
+  - id: stale-timer
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A periodic callback can run after cancellation. Ensure the ticker is
+      stopped and the worker has an exit condition.
+    pattern: "for $T := range time.Tick(...) { ... }"

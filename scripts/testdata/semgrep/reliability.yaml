@@ -1,0 +1,149 @@
+rules:
+  - id: nullable-time
+    languages: [go]
+    severity: WARNING
+    message: >-
+      parseTime can return nil for invalid timestamps. Check before
+      dereferencing or use parseTimeOrZero if zero is meaningful.
+    pattern: "*parseTime(...)"
+
+  - id: atomic-exchange
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Readers may observe a partial file. Publish exchange results with
+      writeFileAtomic or the corresponding control file helper.
+    pattern-either:
+      - pattern: "os.WriteFile(filepath.Join($DIR, \"result.json\"), ...)"
+      - pattern: "os.WriteFile(filepath.Join($DIR, \"done\"), ...)"
+      - pattern: "os.WriteFile(filepath.Join($DIR, \"result.md\"), ...)"
+      - pattern: "os.WriteFile(filepath.Join($DIR, GateFile), ...)"
+      - pattern: "os.WriteFile(filepath.Join($DIR, protocol.ShipFile), ...)"
+
+  - id: bounded-control-read
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Use the bounded reader for exchange and control files. Avoid loading the
+      whole file before enforcing a size limit.
+    pattern-either:
+      - pattern: "os.ReadFile(filepath.Join($DIR, \"request.json\"))"
+      - pattern: "os.ReadFile(filepath.Join($DIR, \"result.json\"))"
+      - pattern: "os.ReadFile(filepath.Join($DIR, GateFile))"
+      - pattern: "os.ReadFile(filepath.Join($DIR, ReviewFile))"
+
+  - id: fixed-temp-name
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Concurrent writers can share the same temporary file. Use CreateTemp in
+      the target directory before renaming.
+    pattern: "os.WriteFile($PATH + \".tmp\", ...)"
+
+  - id: engine-log-write
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Engine workers share a writer. Use the synchronized engine logger
+      instead of writing directly.
+    patterns:
+      - pattern-either:
+          - pattern: fmt.Fprintf(e.Log, ...)
+          - pattern: fmt.Fprintln(e.Log, ...)
+      - pattern-not-inside: func ($R *Engine) logf(...) { ... }
+
+  - id: unknown-cost
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A missing cost decodes to zero. Preserve the distinction between
+      unreported usage and free usage with a pointer.
+    pattern: "type $T struct { ...; $F float64 `json:\"total_cost_usd\"`; ... }"
+
+  - id: shared-path-append
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Appending a traversal path may reuse its backing array across branches.
+      Use slices.Concat when descendants retain a copy.
+    pattern: "nextPath := append(path, ...)"
+
+  - id: unchecked-event-write
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Event writes can fail on size limits or I/O errors. Verify that dropping
+      this event will not change the recorded run.
+    pattern-either:
+      - pattern: "_ = log.append(...)"
+      - pattern: "_ = log.appendOutput(...)"
+
+  - id: ignored-store-write
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A discarded storage error can hide a failed state transition. Check the
+      error or explain why cleanup is best effort.
+    pattern-either:
+      - pattern: "_ = $X.store.$METHOD(...)"
+      - pattern: "_ = $X.Store.$METHOD(...)"
+      - pattern: "_ = store.$METHOD(...)"
+
+  - id: byte-truncated-text
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A byte limit can split a Unicode character. Cut on a rune boundary
+      before persisting text.
+    patterns:
+      - pattern: return $TEXT[:$LIMIT]
+      - metavariable-regex:
+          metavariable: $LIMIT
+          regex: "^(max.*|limit)$"
+
+  - id: default-http-client
+    languages: [go]
+    severity: WARNING
+    message: >-
+      The default client has no overall timeout. Set a client timeout or
+      verify that every request has a deadline.
+    pattern-either:
+      - pattern: "http.DefaultClient"
+      - pattern: "http.Get(...)"
+      - pattern: "http.Post(...)"
+      - pattern: "http.Head(...)"
+
+  - id: detached-operation
+    languages: [go]
+    severity: WARNING
+    message: >-
+      WithoutCancel removes the deadline too. Bound detached work with
+      WithTimeout before starting the operation.
+    patterns:
+      - pattern: context.WithoutCancel($CTX)
+      - pattern-not-inside: context.WithTimeout(...)
+      - pattern-not-inside: context.WithDeadline(...)
+      - pattern-not-inside: context.WithCancel(...)
+
+  - id: ignored-deadline
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A failed deadline leaves I/O potentially unbounded. Check the error
+      before depending on a timeout.
+    pattern-either:
+      - pattern: "_ = $X.SetDeadline(...)"
+      - pattern: "_ = $X.SetWriteDeadline(...)"
+      - pattern: "_ = $X.SetReadDeadline(...)"
+
+  - id: unbounded-response
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Check for an upstream body limit. Otherwise read through an
+      io.LimitReader and detect overflow.
+    patterns:
+      - pattern: io.ReadAll($RESP.Body)
+      - pattern-not-inside: |
+          $RESP.Body = http.MaxBytesReader(...)
+          ...

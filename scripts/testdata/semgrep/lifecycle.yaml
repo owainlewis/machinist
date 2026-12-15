@@ -1,0 +1,119 @@
+rules:
+  - id: defer-close-in-loop
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Close runs when the function returns. Close per iteration or scope each
+      iteration in a helper.
+    patterns:
+      - pattern-inside: for ... { ... }
+      - pattern: defer $X.Close()
+      - pattern-not-inside: func(...) { ... }
+
+  - id: defer-before-error
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Check the open error before scheduling Close. A failed open can leave
+      the receiver nil.
+    pattern: |
+      $F, $ERR := $OPEN(...)
+      defer $F.Close()
+      if $ERR != nil { ... }
+
+  - id: discarded-cancel
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Call cancel when the work finishes to release the timer and parent
+      references.
+    pattern-either:
+      - pattern: "$CTX, _ := context.WithTimeout(...)"
+      - pattern: "$CTX, _ := context.WithCancel(...)"
+      - pattern: "$CTX, _ := context.WithDeadline(...)"
+
+  - id: ignored-commit
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A transaction can fail at commit. Return the error before reporting
+      success.
+    pattern: "_ = $TX.Commit()"
+
+  - id: ignored-flush
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Buffers can fail to persist their last bytes. Check Flush or Sync before
+      reporting success.
+    pattern-either:
+      - pattern: "_ = $X.Flush()"
+      - pattern: "_ = $X.Sync()"
+
+  - id: unchecked-rename
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Handle failed publication before reporting that the new file is visible.
+    pattern: "_ = os.Rename(...)"
+
+  - id: cancel-in-loop
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Deferring cancellation in a long loop accumulates timers. Cancel after
+      the operation or use a helper per iteration.
+    patterns:
+      - pattern-inside: for ... { ... }
+      - pattern: defer cancel()
+      - pattern-not-inside: func(...) { ... }
+
+  - id: waitgroup-add-in-worker
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A waiter can return before the goroutine registers. Add before starting
+      the goroutine.
+    patterns:
+      - pattern-inside: go func(...) { ... }(...)
+      - pattern: $WG.Add(1)
+
+  - id: deferred-elapsed
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Arguments to defer are evaluated immediately. Calculate elapsed time
+      inside a deferred closure.
+    pattern: "defer $CALL(...,time.Since($START),...)"
+
+  - id: empty-error-handler
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Handle the failure or explicitly document why no action is required.
+    pattern: "if $ERR != nil {}"
+
+  - id: truncated-copy
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Check copy errors before publishing a file. A short copy can leave
+      incomplete output.
+    patterns:
+      - pattern: _, _ = io.Copy($DST,$SRC)
+      - pattern-not: _, _ = io.Copy(io.Discard,...)
+
+  - id: duration-unit
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Bare numeric durations are in nanoseconds. Use an explicit unit for
+      delays and deadlines.
+    patterns:
+      - pattern-either:
+          - pattern: time.Sleep($N)
+          - pattern: time.After($N)
+          - pattern: context.WithTimeout($CTX,$N)
+      - metavariable-regex:
+          metavariable: $N
+          regex: "^[1-9][0-9]*$"

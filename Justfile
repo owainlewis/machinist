@@ -63,15 +63,13 @@ staticcheck_version := "v0.8.2"
 staticcheck:
     go run honnef.co/go/tools/cmd/staticcheck@{{staticcheck_version}} ./...
 
-semgrep := "uvx semgrep@1.189.0"
-
-# Review discarded errors in Go code without blocking on findings.
+# Run advisory rules across tracked source or replay them with --history.
 [positional-arguments]
 semgrep *args:
-    {{semgrep}} scan --metrics=off --disable-version-check --no-rewrite-rule-ids --config scripts/testdata/semgrep/quality.yaml --exclude '*_test.go' cmd internal "$@"
+    python3 scripts/semgrep_review.py "$@"
 
 semgrep-test:
-    {{semgrep}} scan --metrics=off --disable-version-check --test scripts/testdata/semgrep
+    python3 scripts/semgrep_review.py --test
 
 format-check:
     #!/usr/bin/env bash

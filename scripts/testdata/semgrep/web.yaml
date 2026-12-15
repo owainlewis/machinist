@@ -1,0 +1,120 @@
+rules:
+  - id: async-for-each
+    languages: [javascript]
+    severity: WARNING
+    message: >-
+      forEach does not await promises. Use a for-of loop or await Promise.all
+      over map.
+    patterns:
+      - pattern: $XS.forEach($CALLBACK, ...)
+      - metavariable-regex:
+          metavariable: $CALLBACK
+          regex: '^async\b'
+
+  - id: async-effect
+    languages: [javascript]
+    severity: WARNING
+    message: >-
+      React expects a cleanup function or undefined. Start async work inside
+      the effect and ignore stale results after cleanup.
+    patterns:
+      - pattern: useEffect($CALLBACK, ...)
+      - metavariable-regex:
+          metavariable: $CALLBACK
+          regex: '^async\b'
+
+  - id: timestamp-or-now
+    languages: [javascript]
+    severity: WARNING
+    message: >-
+      A valid epoch of zero is falsy. Check Number.isFinite before falling
+      back to the current time.
+    pattern: "Date.parse($VALUE) || Date.now()"
+
+  - id: array-sort-in-render
+    languages: [javascript]
+    severity: WARNING
+    message: >-
+      Sorting mutates props in place. Copy before sorting to preserve parent
+      and sibling state.
+    pattern: "props.$KEY.sort(...)"
+
+  - id: floating-fetch-json
+    languages: [javascript]
+    severity: WARNING
+    message: >-
+      Response.json returns a promise. Await it before accessing the parsed
+      field.
+    patterns:
+      - pattern: $RESPONSE.json().$FIELD
+      - metavariable-regex:
+          metavariable: $FIELD
+          regex: "^(?!then$|catch$|finally$).*"
+
+  - id: overlapping-refresh
+    languages: [javascript]
+    severity: WARNING
+    message: >-
+      Focus and timer refreshes can overlap. Test out-of-order responses and
+      guard writes using a per-request generation or cancellation.
+    pattern: |
+      const $TIMER = window.setInterval($REFRESH, ...)
+      window.addEventListener("focus", $REFRESH)
+
+  - id: one-way-mounted-flag
+    languages: [javascript]
+    severity: WARNING
+    message: >-
+      A cleanup-only mounted flag stays false when effects restart. Restore it
+      in the effect setup too.
+    pattern: "useEffect(() => () => { $REF.current = false; }, [])"
+
+  - id: interval-async
+    languages: [javascript]
+    severity: WARNING
+    message: >-
+      An async callback can take longer than one polling interval. Schedule
+      after completion or protect against out-of-order writes.
+    patterns:
+      - pattern: window.setInterval($FUNC, ...)
+      - metavariable-regex:
+          metavariable: $FUNC
+          regex: '^async\b'
+
+  - id: or-default-count
+    languages: [javascript]
+    severity: WARNING
+    message: >-
+      Zero can be a valid count. If the default only applies to absent values,
+      use a nullish check.
+    patterns:
+      - pattern: $OBJ.$FIELD || $N
+      - metavariable-regex:
+          metavariable: $N
+          regex: "^[1-9][0-9]*$"
+
+  - id: utc-day-shift
+    languages: [javascript]
+    severity: WARNING
+    message: >-
+      Converting a date-only value to local time can change the calendar day.
+      Specify the intended time zone when rendering.
+    pattern: "new Date($DATE).toLocaleDateString()"
+
+  - id: promise-array
+    languages: [javascript]
+    severity: WARNING
+    message: >-
+      Awaiting an array does not wait for the mapped promises. Await
+      Promise.all or run the work sequentially.
+    pattern: "await $XS.map(...)"
+
+  - id: fetch-before-status
+    languages: [javascript]
+    severity: WARNING
+    message: >-
+      Check the response status before interpreting JSON as a successful
+      result. Fetch resolves on HTTP errors too.
+    pattern: |
+      const $R = await fetch(...);
+      return $R.json();
