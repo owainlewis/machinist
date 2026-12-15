@@ -1314,6 +1314,10 @@ type TicketFilter struct {
 	// "running" and "queued" which distinguish working tickets held by a runner.
 	States []string
 	Repo   string
+	// Repos, when non-empty, matches tickets in any of these repos. It combines
+	// with Repo: both set means a ticket may match either. Blank entries are
+	// ignored and matching is exact, like Repo.
+	Repos []string
 	// Source is where the jobs came from, such as web or linear.
 	Source string
 	// Sort orders results: "" or "created" puts newest created first;
@@ -1348,6 +1352,45 @@ type TicketPage struct {
 	DoneLimit *int         `json:"done_limit,omitempty"`
 	Counts    TicketCounts `json:"counts"`
 	Sources   []string     `json:"sources"`
+	// Repos lists every repo that has jobs, ignoring the repo filter so a
+	// picker can offer repos that are not currently selected.
+	Repos []string `json:"repos"`
+}
+
+// MaxFilterRepos caps the distinct repos one filter may select, so the
+// number of bound SQL arguments stays far below the SQLite and PostgreSQL limits.
+const MaxFilterRepos = 100
+
+// FilterRepoCount returns how many distinct, non-blank repos a filter selects.
+func FilterRepoCount(filter TicketFilter) int { return len(filterRepos(filter)) }
+
+// filterRepos returns the distinct, non-blank repos a filter selects, in the
+// order given, merging the single Repo field with Repos.
+func filterRepos(filter TicketFilter) []string {
+	repos := make([]string, 0, len(filter.Repos)+1)
+	seen := map[string]bool{}
+	for _, repo := range append([]string{filter.Repo}, filter.Repos...) {
+		repo = strings.TrimSpace(repo)
+		if repo == "" || seen[repo] {
+			continue
+		}
+		seen[repo] = true
+		repos = append(repos, repo)
+	}
+	return repos
+}
+
+// ticketRepoClause returns an SQL condition and arguments matching any of repos. It
+// is always parameterised; an empty list returns an empty condition.
+func ticketRepoClause(repos []string) (string, []any) {
+	if len(repos) == 0 {
+		return "", nil
+	}
+	args := make([]any, len(repos))
+	for i, repo := range repos {
+		args[i] = repo
+	}
+	return "repo IN (" + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + ")", args
 }
 
 const runningTicketExpr = `EXISTS(SELECT 1 FROM runs WHERE runs.ticket_id=tickets.id AND runs.status='running')`
@@ -1375,9 +1418,9 @@ func ticketWhere(filter TicketFilter) (string, []any) {
 		}
 		clauses = append(clauses, "("+strings.Join(parts, " OR ")+")")
 	}
-	if filter.Repo != "" {
-		clauses = append(clauses, "repo=?")
-		args = append(args, filter.Repo)
+	if clause, repoArgs := ticketRepoClause(filterRepos(filter)); clause != "" {
+		clauses = append(clauses, clause)
+		args = append(args, repoArgs...)
 	}
 	if filter.Source != "" {
 		clauses = append(clauses, "origin=?")
@@ -1401,12 +1444,16 @@ func scanTickets(rows *sql.Rows) ([]Ticket, error) {
 	return found, rows.Err()
 }
 
-func ticketSummary(ctx context.Context, q querier, repo, source string) (TicketCounts, []string, error) {
+func ticketSummary(ctx context.Context, q querier, repos []string, source string) (TicketCounts, []string, []string, error) {
 	var counts TicketCounts
+	repoSQL, repoArgs := ticketRepoClause(repos)
+	if repoSQL == "" {
+		repoSQL = "1=1"
+	}
 	rows, err := q.QueryContext(ctx, `SELECT state,`+runningTicketExpr+`,COUNT(*) FROM tickets
-  WHERE (?='' OR repo=?) AND (?='' OR origin=?) GROUP BY 1,2`, repo, repo, source, source)
+  WHERE `+repoSQL+` AND (?='' OR origin=?) GROUP BY 1,2`, append(append([]any{}, repoArgs...), source, source)...)
 	if err != nil {
-		return counts, nil, err
+		return counts, nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -1414,7 +1461,7 @@ func ticketSummary(ctx context.Context, q querier, repo, source string) (TicketC
 		var running bool
 		var n int
 		if err := rows.Scan(&state, &running, &n); err != nil {
-			return counts, nil, err
+			return counts, nil, nil, err
 		}
 		switch state {
 		case StateWorking:
@@ -1438,23 +1485,40 @@ func ticketSummary(ctx context.Context, q querier, repo, source string) (TicketC
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return counts, nil, err
+		return counts, nil, nil, err
 	}
 
-	sourceRows, err := q.QueryContext(ctx, `SELECT DISTINCT origin FROM tickets WHERE origin<>'' AND (?='' OR repo=?) ORDER BY origin`, repo, repo)
+	sourceRows, err := q.QueryContext(ctx, `SELECT DISTINCT origin FROM tickets WHERE origin<>'' AND `+repoSQL+` ORDER BY origin`, repoArgs...)
 	if err != nil {
-		return counts, nil, err
+		return counts, nil, nil, err
 	}
 	defer sourceRows.Close()
 	sources := []string{}
 	for sourceRows.Next() {
 		var origin string
 		if err := sourceRows.Scan(&origin); err != nil {
-			return counts, nil, err
+			return counts, nil, nil, err
 		}
 		sources = append(sources, origin)
 	}
-	return counts, sources, sourceRows.Err()
+	if err := sourceRows.Err(); err != nil {
+		return counts, nil, nil, err
+	}
+
+	repoRows, err := q.QueryContext(ctx, `SELECT DISTINCT repo FROM tickets WHERE repo<>'' ORDER BY repo`)
+	if err != nil {
+		return counts, nil, nil, err
+	}
+	defer repoRows.Close()
+	allRepos := []string{}
+	for repoRows.Next() {
+		var repo string
+		if err := repoRows.Scan(&repo); err != nil {
+			return counts, nil, nil, err
+		}
+		allRepos = append(allRepos, repo)
+	}
+	return counts, sources, allRepos, repoRows.Err()
 }
 
 // ListTicketsPage lists one page of tickets matching the filter, with total
@@ -1495,7 +1559,7 @@ func (s *Store) ListTicketsPage(ctx context.Context, filter TicketFilter) (Ticke
 			return err
 		}
 
-		counts, sources, err := ticketSummary(ctx, tx, filter.Repo, filter.Source)
+		counts, sources, repos, err := ticketSummary(ctx, tx, filterRepos(filter), filter.Source)
 		if err != nil {
 			return err
 		}
@@ -1507,6 +1571,7 @@ func (s *Store) ListTicketsPage(ctx context.Context, filter TicketFilter) (Ticke
 			HasMore: offset+len(found) < total,
 			Counts:  counts,
 			Sources: sources,
+			Repos:   repos,
 		}
 		return nil
 	})
@@ -1556,7 +1621,7 @@ func (s *Store) ListBoardTickets(ctx context.Context, filter TicketFilter, doneL
 			return err
 		}
 
-		counts, sources, err := ticketSummary(ctx, tx, filter.Repo, filter.Source)
+		counts, sources, repos, err := ticketSummary(ctx, tx, filterRepos(filter), filter.Source)
 		if err != nil {
 			return err
 		}
@@ -1574,6 +1639,7 @@ func (s *Store) ListBoardTickets(ctx context.Context, filter TicketFilter, doneL
 			DoneLimit: &doneLimit,
 			Counts:    counts,
 			Sources:   sources,
+			Repos:     repos,
 		}
 		return nil
 	})
