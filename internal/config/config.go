@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 const (
@@ -322,6 +324,10 @@ type GitHubIssues struct {
 	Pipeline string `yaml:"pipeline"`
 	// Preset is a backwards-compatible alias for Pipeline.
 	Preset string `yaml:"preset"`
+	// Base is the branch GitHub Issues jobs start from and open pull requests
+	// against. Empty means the repository default branch. A base:<branch>
+	// issue label overrides it.
+	Base string `yaml:"base"`
 	// PollSeconds is how often Machinist polls GitHub Issues, in seconds. Defaults to 60.
 	PollSeconds int `yaml:"poll_seconds"`
 	// MaxJobsPerHour caps the jobs GitHub Issues can start in any hour. Defaults to 10.
@@ -671,6 +677,7 @@ func applyGitHubIssuesDefaults(ghIssues GitHubIssues, github GitHub, getenv func
 		ghIssues.Repositories != nil ||
 		ghIssues.Pipeline != "" ||
 		ghIssues.Preset != "" ||
+		ghIssues.Base != "" ||
 		ghIssues.PollSeconds != 0 ||
 		ghIssues.MaxJobsPerHour != 0
 	if !configured {
@@ -712,6 +719,10 @@ func applyGitHubIssuesDefaults(ghIssues GitHubIssues, github GitHub, getenv func
 	}
 	ghIssues.Pipeline = effectivePipeline
 	ghIssues.Preset = effectivePipeline
+	ghIssues.Base = strings.TrimSpace(ghIssues.Base)
+	if err := protocol.ValidateBaseBranch(ghIssues.Base); err != nil {
+		return GitHubIssues{}, fmt.Errorf("github_issues: base: %w", err)
+	}
 
 	if ghIssues.PollSeconds < 0 {
 		return GitHubIssues{}, fmt.Errorf("github_issues: poll_seconds must be at least %d", minGitHubIssuesPollSeconds)
