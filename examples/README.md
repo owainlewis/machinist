@@ -38,7 +38,7 @@ They are not installed by `machinist init`; add the ones you want under `pipelin
 run `machinist reload`. See [Pipeline recipes](../docs/pipelines.md).
 
 `automations/` holds copy-paste scheduled automation recipes (such as `rsi-nightly.md`, which runs
-one bounded RSI tick per weekday via `rsi-observe.yaml` against `RSI.md` and `principles.md`). Add
+one bounded RSI tick per weekday via `rsi-observe.yaml` against `RSI.md` and `PRINCIPLES.md`). Add
 the pipeline under `pipelines:` in `factory/factory.yaml` (or copy it into `factory/pipelines/`)
 and copy the automation into `factory/automations/`, then run `machinist reload`. See
 [Automations](../docs/factory.md#automations).
