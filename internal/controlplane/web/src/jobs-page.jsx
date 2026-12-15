@@ -12,6 +12,7 @@ import {
   repoFilterLabel, reposOf, runningJobs, sourceLabel, sourcesOf, ticketsPath,
 } from "./jobs.js";
 import { PRChip } from "./pr-chip.jsx";
+import { RetryAction } from "./retry-job.jsx";
 import { RiskBadge } from "./risk-badge.jsx";
 import { jobHref } from "./routes.js";
 import { Source } from "./source-mark.jsx";
@@ -96,7 +97,7 @@ function GateBadge({ ticket }) {
   </span>;
 }
 
-function JobCard({ ticket, state, showState, progress, now }) {
+function JobCard({ ticket, state, showState, progress, now, canRetry = false }) {
   const isGate = state === "waiting";
   const pipelineName = ticket.pipeline || ticket.preset || ticket.agent;
   const hasPipeline = Boolean(pipelineName);
@@ -115,12 +116,13 @@ function JobCard({ ticket, state, showState, progress, now }) {
       <PRChip ticket={ticket} />
       <RiskBadge ticket={ticket} />
     </div>}
+    {canRetry && state === "failed" && <div className="board-card-actions"><RetryAction ticket={ticket} /></div>}
   </li>;
 }
 
 // JobBoard shows the same jobs as columns, so what is waiting and what is
 // running can be read at a glance. Done is capped to the 20 most recent jobs.
-function JobBoard({ tickets, running, progress, doneTotal, onViewList }) {
+function JobBoard({ tickets, running, progress, doneTotal, onViewList, canRetry }) {
   const board = boardOf(tickets, running, { doneLimit: boardDoneLimit });
   const totalDone = typeof doneTotal === "number" ? Math.max(doneTotal, board.done.length) : board.doneTotal;
   const cappedDone = totalDone > board.done.length;
@@ -132,7 +134,7 @@ function JobBoard({ tickets, running, progress, doneTotal, onViewList }) {
       return <section key={column.key} className="board-column" aria-labelledby={`board-${column.key}`}>
         <h2 id={`board-${column.key}`} className="board-column-head"><span className="board-column-name"><span className="board-dot" data-column={column.key} aria-hidden="true" />{column.label}</span><span className="board-count">{count}</span></h2>
         {cards.length
-          ? <ul className="board-cards">{cards.map(job => <JobCard key={job.ticket.id} {...job} showState={column.key === "done" || job.state === "waiting_for_ci"} progress={progress.get(job.ticket.id)} now={now} />)}</ul>
+          ? <ul className="board-cards">{cards.map(job => <JobCard key={job.ticket.id} {...job} showState={column.key === "done" || job.state === "waiting_for_ci"} progress={progress.get(job.ticket.id)} now={now} canRetry={canRetry} />)}</ul>
           : <p className="board-empty">None</p>}
         {column.key === "done" && cappedDone && <div className="board-column-foot">
           <span className="board-column-summary">Showing {cards.length} of {totalDone}</span>
@@ -543,7 +545,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     {isLoaded && <div className="page-updating" data-refreshing={showRefreshing || undefined}>
       {hasAnyJobs && shownCount === 0 && <p className="empty">No jobs match these filters. <button type="button" className="link-button" onClick={() => { changeSource(""); changeRepos([]); changeQuick(""); }}>Show all jobs</button></p>}
       {shownCount > 0 && (view === "board"
-        ? <JobBoard tickets={boardTickets} running={running} progress={progress} doneTotal={boardDoneTotal} onViewList={() => choose("list")} />
+        ? <JobBoard tickets={boardTickets} running={running} progress={progress} doneTotal={boardDoneTotal} onViewList={() => choose("list")} canRetry={role !== "viewer"} />
         : <JobList jobs={listJobs} running={running} pagination={pagination} onPrev={() => goToPage(page - 1)} onNext={() => goToPage(page + 1)} />)}
     </div>}
   </div>;

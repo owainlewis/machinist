@@ -191,7 +191,7 @@ main h1 { font-size: 22px; line-height: 1.25; font-weight: 600; letter-spacing: 
 .jobs .job-detail { color: var(--muted-foreground); font-size: 12.5px; }
 .jobs .job-updated { color: var(--faint); font-size: 12px; text-align: right; }
 /* Links inside a row sit above the row's own link, so they can be clicked. */
-.jobs .pr-chip, .board-card .pr-chip, .board-card a.source { position: relative; z-index: 1; }
+.jobs .pr-chip, .board-card .pr-chip, .board-card a.source, .board-card .retry-as-new { position: relative; z-index: 1; }
 
 /* Where a job came from: an icon and the source's name. */
 .source { display: inline-flex; align-items: center; gap: 5px; color: inherit; vertical-align: middle; white-space: nowrap; }
@@ -272,6 +272,8 @@ a.source:hover span { text-decoration: underline; }
 .board-card-now { display: flex; flex-direction: column; gap: 3px; width: 100%; min-width: 0; border-top: 1px solid var(--border-subtle); padding-top: 7px; font-size: 11.5px; }
 .board-card-step { color: var(--info, var(--primary)); font-weight: 500; font-variant-numeric: tabular-nums; }
 .board-card-action { overflow: hidden; color: var(--muted-foreground); font-family: var(--font-mono, ui-monospace, monospace); text-overflow: ellipsis; white-space: nowrap; }
+.board-card-actions { display: flex; padding-top: 4px; }
+span.retry-as-new { display: inline-flex; }
 .board-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 2px; }
 .board-empty { margin: 0; padding: 8px 4px; color: var(--faint); font-size: 12.5px; }
 .board-column-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; border-top: 1px solid var(--border-subtle); padding: 7px 4px 2px; font-size: 12px; }

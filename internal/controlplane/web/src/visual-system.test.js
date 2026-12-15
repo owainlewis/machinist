@@ -175,3 +175,9 @@ test("Factory view edit locations collapse to one column on mobile and wrap long
   assert.match(settingsMobile, /\.preset-meta-row \{ grid-template-columns: minmax\(0, 1fr\); \}/);
   assert.match(settingsPages, /function FactorySkeleton\(\)/);
 });
+
+test("board card retry action sits above the stretched title link overlay", async () => {
+  const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  assert.match(styles, /\.board-card \.retry-as-new[^{]*\{[^}]*position: relative;[^}]*z-index: 1;/);
+  assert.match(styles, /span\.retry-as-new \{[^}]*display: inline-flex;/);
+});
