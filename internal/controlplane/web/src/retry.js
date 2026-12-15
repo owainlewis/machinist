@@ -1,4 +1,5 @@
 import { failureReason, jobState } from "./jobs.js";
+import { supportedHarnesses } from "./new-job.js";
 
 // A new job cannot fix a push that GitHub refused because the App lacks a
 // permission. The Go code says "GitHub rejected the push: " (internal/ship/push.go,
@@ -69,7 +70,7 @@ export function retryPrefill(detail, { repositories = [], pipelines = [] } = {})
     repo: repositories.includes(ticket.repo) ? ticket.repo : "",
     baseBranch: ticket.base_branch || "",
     pipeline: pipelines.some(item => item.name === pipeline) ? pipeline : "",
-    harness: ticket.harness || "",
+    harness: supportedHarnesses.includes(ticket.harness) ? ticket.harness : "",
     model: ticket.model || "",
     vars: ticket.vars || {},
     prompt,

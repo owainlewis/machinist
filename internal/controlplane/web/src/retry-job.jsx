@@ -4,22 +4,30 @@ import { Button } from "@/components/ui/button";
 import { api } from "./api.js";
 import { failureReason } from "./jobs.js";
 import { retryHref, unfixableFailure } from "./retry.js";
+import { settingsCacheGeneration } from "./settings.js";
 
 // Failure reasons only change when the job does, so each is fetched once per
-// job update and shared by every card that asks.
+// job update and shared by every card that asks. Clearing the session cache
+// on sign-out advances settingsCacheGeneration() and drops cached entries.
 const reasons = new Map();
+let reasonsGeneration = -1;
 
 export function forgetFailureReasons() {
   reasons.clear();
 }
 
 function loadReason(ticket) {
+  const generation = settingsCacheGeneration();
+  if (generation !== reasonsGeneration) {
+    reasons.clear();
+    reasonsGeneration = generation;
+  }
   const key = `${ticket.id}:${ticket.updated_at}`;
   if (!reasons.has(key)) {
     const request = api(`/api/v1/tickets/${encodeURIComponent(ticket.id)}`)
       .then(detail => failureReason(detail?.entries || []))
       .catch(() => {
-        reasons.delete(key);
+        if (reasonsGeneration === generation) reasons.delete(key);
         return "";
       });
     reasons.set(key, request);

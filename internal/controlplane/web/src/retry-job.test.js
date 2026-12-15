@@ -136,3 +136,52 @@ test("the New job form says so when the retried job cannot be loaded", { timeout
   await eventually(() => assert.match(document.querySelector(".page-warning").textContent, /Could not load job t_gone/));
   assert.equal(document.querySelector("#new-job-prompt").value, "");
 });
+
+test("the New job form hides the retry note when no repositories are connected", { timeout: 30000 }, async context => {
+  const env = await setup(context, {
+    url: "http://localhost/#/new?retry=t_fail",
+    fetchImpl: async url => {
+      if (url === "/api/v1/pipelines") return reply(200, { default: "ship", pipelines: [{ name: "ship", steps: [] }] });
+      if (url === "/api/v1/repositories") return reply(200, { repositories: [] });
+      if (url === "/api/v1/runners") return reply(200, { runners: [] });
+      if (url === "/api/v1/tickets/t_fail") return reply(200, {
+        ticket: ticket("t_fail", "failed"),
+        entries: [{ kind: "request", body: "Add a button" }],
+        runs: [],
+      });
+      return reply(404, { error: `unexpected ${url}` });
+    },
+  });
+  const { NewJobPage } = await env.server.ssrLoadModule("/src/new-job-page.jsx");
+  await env.render(React.createElement(NewJobPage, { retryID: "t_fail", onSignedOut: () => {} }));
+  await eventually(() => assert.ok(document.querySelector(".new-job-empty")));
+  assert.equal(document.querySelector(".page-warning"), null);
+});
+
+test("sign-out cache clear invalidates cached failure reasons", { timeout: 30000 }, async context => {
+  const t = ticket("t_cache", "failed");
+  let calls = 0;
+  const env = await setup(context, {
+    url: "http://localhost/#/jobs",
+    fetchImpl: async url => {
+      if (url === "/api/v1/tickets/t_cache") {
+        calls++;
+        const body = calls === 1 ? "step test: transient" : refusal;
+        return reply(200, { ticket: t, entries: [{ kind: "message", body }], runs: [] });
+      }
+      return reply(404, { error: `unexpected ${url}` });
+    },
+  });
+  const { JobsPage } = await env.server.ssrLoadModule("/src/jobs-page.jsx");
+  const { clearSettingsCache } = await env.server.ssrLoadModule("/src/settings.js");
+
+  await env.render(React.createElement(JobsPage, { tickets: [t], loaded: true, onSignedOut: () => {} }));
+  await eventually(() => assert.equal(calls, 1));
+  assert.ok(document.querySelector("a.retry-as-new"));
+
+  clearSettingsCache();
+  await env.render(React.createElement("div"));
+  await env.render(React.createElement(JobsPage, { tickets: [t], loaded: true, onSignedOut: () => {} }));
+  await eventually(() => assert.equal(calls, 2));
+  await eventually(() => assert.equal(document.querySelector(".board-card button")?.disabled, true));
+});

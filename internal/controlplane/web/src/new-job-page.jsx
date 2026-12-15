@@ -106,46 +106,38 @@ export function NewJobPage({ role = "admin", retryID = "", onSignedOut }) {
         if (failure instanceof SignedOutError) throw failure;
         return { loaded: false, runners: [] };
       });
+    const loadRetry = retryID
+      ? api(`/api/v1/tickets/${encodeURIComponent(retryID)}`)
+        .catch(failure => {
+          if (failure instanceof SignedOutError) throw failure;
+          return null;
+        })
+      : Promise.resolve(null);
     try {
-      const [pipelinesRes, repositories, runners] = await Promise.all([api("/api/v1/pipelines"), api("/api/v1/repositories"), loadRunners]);
+      const [pipelinesRes, repositories, runners, retryDetail] = await Promise.all([api("/api/v1/pipelines"), api("/api/v1/repositories"), loadRunners, loadRetry]);
       if (!mounted.current || seq !== loadSeq.current) return;
       const pipelineList = pipelinesRes.pipelines || pipelinesRes.presets || [];
       const firstPipeline = initialPipeline(pipelineList, pipelinesRes.default);
       const firstPipelineObj = pipelineList.find(item => item.name === firstPipeline);
+      // Pre-fill only. The person edits what they like and presses Start.
+      const filled = retryID ? retryPrefill(retryDetail, { repositories: repositories.repositories, pipelines: pipelineList }) : null;
+      const chosenPipelineName = filled?.pipeline || firstPipeline;
+      const chosenPipeline = pipelineList.find(item => item.name === chosenPipelineName) || firstPipelineObj;
       setOptions({
         pipelines: pipelineList,
         repositories: repositories.repositories,
         runners: runners.runners,
         runnersLoaded: runners.loaded,
       });
-      setPipeline(firstPipeline);
-      setInputs(initialInputValues(firstPipelineObj));
-      setRepo(repositories.repositories[0] || "");
+      setRepo(filled?.repo || repositories.repositories[0] || "");
+      setPipeline(chosenPipelineName);
+      setInputs(initialInputValues(chosenPipeline, filled?.vars || null));
+      setBaseBranch(filled?.baseBranch || "");
+      setHarness(filled?.harness || "");
+      setModel(filled?.model || "");
+      setPrompt(filled?.prompt || "");
+      setRetryNote(retryID ? (filled ? { id: filled.id, unfixable: filled.unfixable } : { id: retryID, failed: true }) : null);
       setLoadError("");
-      setRetryNote(null);
-      if (retryID) {
-        // Pre-fill only. The person edits what they like and presses Start.
-        let filled = null;
-        try {
-          filled = retryPrefill(await api(`/api/v1/tickets/${encodeURIComponent(retryID)}`), { repositories: repositories.repositories, pipelines: pipelineList });
-        } catch (failure) {
-          if (failure instanceof SignedOutError) throw failure;
-        }
-        if (!mounted.current || seq !== loadSeq.current) return;
-        if (!filled) {
-          setRetryNote({ id: retryID, failed: true });
-        } else {
-          const chosenPipeline = pipelineList.find(item => item.name === filled.pipeline) || firstPipelineObj;
-          if (filled.repo) setRepo(filled.repo);
-          if (filled.pipeline) setPipeline(filled.pipeline);
-          setInputs(initialInputValues(chosenPipeline, filled.vars));
-          setBaseBranch(filled.baseBranch);
-          setHarness(filled.harness);
-          setModel(filled.model);
-          setPrompt(filled.prompt);
-          setRetryNote({ id: filled.id, unfixable: filled.unfixable });
-        }
-      }
     } catch (failure) {
       if (!mounted.current || seq !== loadSeq.current) return;
       if (failure instanceof SignedOutError) onSignedOut();
@@ -217,7 +209,7 @@ export function NewJobPage({ role = "admin", retryID = "", onSignedOut }) {
     {!options && !loadError && <NewJobSkeleton />}
     {!options && loadError && <ErrorBanner message={loadError} onRetry={retryLoad} retrying={retrying} />}
     {options && !options.repositories.length && <NewJobNoRepos isAdmin={role === "admin"} />}
-    {options && retryNote && <p className="page-warning" role="status">
+    {options && options.repositories.length > 0 && retryNote && <p className="page-warning" role="status">
       {retryNote.failed
         ? <>Could not load job {retryNote.id}, so the form is empty.</>
         : <>Filled in from <a href={jobHref(retryNote.id)}>job {retryNote.id}</a>. Change anything, then start it.{retryNote.unfixable ? <> {retryNote.unfixable}</> : null}</>}
