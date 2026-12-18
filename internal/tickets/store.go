@@ -56,11 +56,14 @@ const (
 	// EntryFixer records a decision the failure-fixer automation took on a
 	// failed job. Unlike comments it is never consumed by a run: it is a
 	// history entry, not agent input.
-	EntryFixer = "fixer"
+	EntryFixer   = "fixer"
 	EntryReport  = "report"
 	EntryMessage = "message"
 
 	authorMachinist = "machinist"
+	// fixerActor is the token name the failure-fixer automation authenticates
+	// with. Its reruns are automation reruns, not human ones.
+	fixerActor = "fixer"
 
 	sourceSchedulePrefix = "schedule:"
 )
@@ -285,10 +288,11 @@ type Ticket struct {
 	// this job after a failing check or merge conflict.
 	StewardRetries int `json:"steward_retries,omitempty"`
 	// FixerAttempts is how many times the failure-fixer automation has acted
-	// on this job. One attempt per job; reset by a human rerun.
-	FixerAttempts int `json:"fixer_attempts,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	// on this job. One attempt per job; reset by a human rerun, not by the
+	// fixer's own rerun.
+	FixerAttempts int       `json:"fixer_attempts,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 	// Shipping is what the control plane keeps while it waits for the pull
 	// request's checks, to merge it or report a failed one. It is empty when
 	// nothing waits. Exposed in JSON so the UI can distinguish PRs waiting on
@@ -1883,7 +1887,8 @@ func (s *Store) Reply(ctx context.Context, ticketID, by string, comments []Comme
 
 // ClaimFixerAttempt atomically takes the failure-fixer's one attempt on a
 // ticket, so overlapping fixer runs cannot both act. It returns false when
-// the attempt is already taken; a human rerun resets the counter.
+// the attempt is already taken; only a human rerun resets the counter, so the
+// fixer cannot re-arm itself by rerunning the job it just retried.
 func (s *Store) ClaimFixerAttempt(ctx context.Context, ticketID string) (bool, error) {
 	res, err := s.q().ExecContext(ctx, `UPDATE tickets SET fixer_attempts=fixer_attempts+1,updated_at=? WHERE id=? AND fixer_attempts=0`, stamp(time.Now()), ticketID)
 	if err != nil {
@@ -1975,7 +1980,14 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		// again that it started and how it ends. A pull request that merged or
 		// closed is finished with, so the new run opens and counts its own. An
 		// open one stays, so the new run keeps working on it.
-		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',steward_retries=0,fixer_attempts=0,resume_from_step=?,resume_checkpoint_run=?,resume_control_files=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, seedJSON, stamp(now), ticketID); err != nil {
+		// A human rerun hands the fixer its one attempt back. The fixer's own
+		// rerun keeps the claim it just took, otherwise every poll claims again
+		// and reruns a permanently broken job forever.
+		resetFixerAttempts := ""
+		if by != fixerActor {
+			resetFixerAttempts = "fixer_attempts=0,"
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',steward_retries=0,`+resetFixerAttempts+`resume_from_step=?,resume_checkpoint_run=?,resume_control_files=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, seedJSON, stamp(now), ticketID); err != nil {
 			return err
 		}
 		if ticket.MergedAt != nil || ticket.PRState == PRMerged || ticket.PRState == PRClosed {

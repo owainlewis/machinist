@@ -217,8 +217,11 @@ steps:
    fixer_attempts=0`, 409 when already taken), before acting, so two
    overlapping ticks cannot double-fire; if the action itself fails, the
    poller releases the claim (`{"release":true}`) and an escalation note is
-   logged. Reset to 0 on human rerun, in the same statement that resets
-   `steward_retries` (`store.go`). **Not reusing `steward_retries`**: it counts PR-Steward
+   logged. Reset to 0 **only on a human rerun**, in the same statement that
+   resets `steward_retries` (`store.go`): the fixer's own rerun keeps the claim,
+   otherwise it re-arms itself each poll and reruns a permanently broken job
+   forever. A human rerun still clears it, so a person who fixed the cause can
+   let the fixer try once more. **Not reusing `steward_retries`**: it counts PR-Steward
    CI requeues on a live PR; conflating the two counters would let a CI
    retry consume the fixer's one attempt and vice versa. The pattern is
    copied, the column is new.
@@ -271,7 +274,7 @@ the job view (`GET /machinist/jobs/{id}`) like `steward_retries` is today.
 Each slice is independently reviewable and testable:
 
 1. **Store + API (control plane).** `fixer_attempts` column (addColumns /
-   postgres migration), reset on human rerun, surfaced on the ticket view;
+   postgres migration), reset on human rerun only, surfaced on the ticket view;
    `AddNote` + `POST /machinist/jobs/{id}/notes`. Tests: claim-once
    semantics, reset on rerun, note appears in the ticket log.
 2. **`fixer` pipeline + agent + scripts (workspace).** `fixer.yaml`,
