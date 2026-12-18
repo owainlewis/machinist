@@ -7,7 +7,7 @@ Track tasks in Linear (ENG team, Machinist project, Default template). Autonomou
 | Task | Instructions |
 | --- | --- |
 | Specify a feature or split work into Linear issues | [plan-feature](.agents/skills/plan-feature/SKILL.md) |
-| Review a diff | [code-review](.agents/skills/code-review/SKILL.md) |
+| Review a diff | [code-review](.agents/skills/code-review/SKILL.md) with [REVIEW.md](REVIEW.md) |
 | Run a scheduled or bounded autonomous improvement | [self-improvement](.agents/skills/self-improvement/SKILL.md) |
 
 For delivery, follow [WORKFLOW.md](WORKFLOW.md) and run `just check` before pushing or opening a PR. Use the repository workflow over external process skills. For interactive work in this repository, you have standing authorization to squash-merge your own ready PRs once required CI and reviews pass and all review threads are resolved; follow [WORKFLOW.md](WORKFLOW.md) through merge without asking again unless the user requests a hold. All RSI sessions and headless jobs retain their own merge policies.
