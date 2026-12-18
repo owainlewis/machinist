@@ -37,6 +37,51 @@ func TestFixerAttemptIsClaimedOnceAndResetByRerun(t *testing.T) {
 	}
 }
 
+// The fixer reruns a failed job with its own token. That rerun must not wipe
+// the claim it just took, or the next poll claims again and reruns a broken
+// job forever.
+func TestFixerRerunKeepsTheFixerClaim(t *testing.T) {
+	store := openStore(t)
+	ticket := createTicket(t, store, "fixer-rerun-keeps-claim")
+	if _, _, err := store.CompleteRun(t.Context(), RunCompletion{RunID: claimRun(t, store, ticket).Run.ID, Status: RunFailed}, completeTo(StateFailed)); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := store.ClaimFixerAttempt(t.Context(), ticket.ID); err != nil || !claimed {
+		t.Fatalf("claim = %v, err = %v", claimed, err)
+	}
+	if _, err := store.Rerun(t.Context(), ticket.ID, "fixer"); err != nil {
+		t.Fatal(err)
+	}
+	if got := reload(t, store, ticket.ID).FixerAttempts; got != 1 {
+		t.Fatalf("fixer_attempts after the fixer's own rerun = %d, want 1", got)
+	}
+	if claimed, err := store.ClaimFixerAttempt(t.Context(), ticket.ID); err != nil || claimed {
+		t.Fatalf("claim after fixer rerun = %v, err = %v; the fixer must stay capped", claimed, err)
+	}
+}
+
+// A person who fixed the cause gets the fixer's attempt back, so the fixer can
+// try once more on the repaired job.
+func TestHumanRerunRearmsTheFixer(t *testing.T) {
+	store := openStore(t)
+	ticket := createTicket(t, store, "human-rerun-rearms-fixer")
+	if _, _, err := store.CompleteRun(t.Context(), RunCompletion{RunID: claimRun(t, store, ticket).Run.ID, Status: RunFailed}, completeTo(StateFailed)); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := store.ClaimFixerAttempt(t.Context(), ticket.ID); err != nil || !claimed {
+		t.Fatalf("claim = %v, err = %v", claimed, err)
+	}
+	if _, err := store.Rerun(t.Context(), ticket.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if got := reload(t, store, ticket.ID).FixerAttempts; got != 0 {
+		t.Fatalf("fixer_attempts after a human rerun = %d, want 0", got)
+	}
+	if claimed, err := store.ClaimFixerAttempt(t.Context(), ticket.ID); err != nil || !claimed {
+		t.Fatalf("claim after human rerun = %v, err = %v", claimed, err)
+	}
+}
+
 func TestReleaseFixerAttemptOnlyUndoesAnUnactedClaim(t *testing.T) {
 	store := openStore(t)
 	ticket := createTicket(t, store, "fixer-release")
