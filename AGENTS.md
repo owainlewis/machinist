@@ -2,6 +2,8 @@
 
 Follow [PRINCIPLES.md](PRINCIPLES.md) for design and review. Reject changes that violate these principles, [product scope](VISION.md) or [security boundaries](SECURITY.md). Use [TERMINOLOGY.md](TERMINOLOGY.md) for user-facing names and update it when domain concepts change. Consult [ARCHITECTURE.md](ARCHITECTURE.md) when a change crosses components.
 
+Never create, edit or delete files under `.claude/` or `.github/`. Only the repository owner changes them ([CODEOWNERS](.github/CODEOWNERS)). If a task needs a change there, stop and tell the user.
+
 Track tasks in Linear (ENG team, Machinist project, Default template). Autonomous RSI ticks need no advance ticket.
 
 | Task | Instructions |

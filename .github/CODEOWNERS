@@ -1,0 +1,3 @@
+# Agent configuration and CI are owner-only. Agents must not change these paths.
+/.claude/ @owainlewis
+/.github/ @owainlewis
