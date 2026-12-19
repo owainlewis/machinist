@@ -193,7 +193,9 @@ func TestAPullRequestNotHandedOverIsOnlyWatched(t *testing.T) {
 	}
 }
 
-// A job asked to run again while its checks run stops waiting for them.
+// A job asked to run again while its checks run stops waiting for them: the
+// rerun is working, so the watcher never merges, but the ship record on the
+// still-open pull request survives so the rerun can finish what it started.
 func TestRunningAJobAgainEndsTheWaitForItsChecks(t *testing.T) {
 	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
 	if _, err := e.Store.Rerun(t.Context(), ticket.ID, "alice"); err != nil {
@@ -201,7 +203,7 @@ func TestRunningAJobAgainEndsTheWaitForItsChecks(t *testing.T) {
 	}
 	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 	checkPRs(t, e)
-	if got := ticketOf(t, e, ticket.ID); got.State != tickets.StateWorking || got.Shipping != "" || len(pull.merged) != 0 {
+	if got := ticketOf(t, e, ticket.ID); got.State != tickets.StateWorking || got.Shipping == "" || len(pull.merged) != 0 {
 		t.Fatalf("ticket = %+v, merged %v", got, pull.merged)
 	}
 }

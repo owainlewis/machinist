@@ -283,6 +283,48 @@ func TestMergeGateVerdictsPersistAcrossLevelsAndClearOnRerun(t *testing.T) {
 	}
 }
 
+// A rerun of a job whose pull request is still open must keep the ship
+// record: the watch that merges it once the checks pass, and the merge-gate
+// verdict. Wiping them on the rerun strands an open, mergeable pull request
+// with nobody watching it, which is why auto-merge never fired for reruns.
+func TestRerunKeepsTheWatchAndMergeGateOnAnOpenPullRequest(t *testing.T) {
+	store := openStore(t)
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return now })
+	ctx := context.Background()
+	ticket := createTicket(t, store, "k-watch")
+	if _, _, err := store.Apply(ctx, ticket.ID, StateWorking, Transition{
+		State:     StatePRReady,
+		PRNumber:  11,
+		Shipping:  `{"since":"2026-12-01T09:00:00Z","head":"abc"}`,
+		MergeGate: &MergeGate{Decision: "approve", Risk: "low", Reason: "Adds unit tests only."},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rerun, err := store.Rerun(ctx, ticket.ID, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rerun.PRNumber != 11 || rerun.PRState != PROpen || rerun.Shipping != `{"since":"2026-12-01T09:00:00Z","head":"abc"}` {
+		t.Fatalf("rerun wiped the watch on open pull request #%d: %+v", ticket.PRNumber, rerun)
+	}
+	if rerun.MergeGateDecision != "approve" || rerun.MergeGateRisk != "low" || rerun.MergeGateReason != "Adds unit tests only." {
+		t.Fatalf("rerun silently discarded the merge-gate verdict: %+v", rerun)
+	}
+	// The rerun's run hands the same pull request over again, and the job is
+	// watched once more: it is listed for the watcher with its watch intact.
+	claim := claimRun(t, store, rerun)
+	if _, _, err := store.CompleteRun(ctx, RunCompletion{RunID: claim.Run.ID, Status: RunSucceeded}, func(Ticket, string) Transition {
+		return Transition{State: StatePRReady, PRNumber: 11, Shipping: `{"since":"2026-12-01T09:05:00Z","head":"def"}`}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	open, err := store.TicketsWithOpenPRs(ctx)
+	if err != nil || len(open) != 1 || open[0].Shipping == "" || open[0].MergeGateDecision != "approve" {
+		t.Fatalf("watched after the rerun = %+v, err = %v", open, err)
+	}
+}
+
 func TestStewardRequeuePersistsCountAcrossRestartsAndSkipsHumanTouches(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "tickets.db")
