@@ -44,6 +44,7 @@ See [Machinist terminology](../TERMINOLOGY.md) for the names used across the app
 | [Job sources](designs/issue-sources.md) | See where jobs come from and how a new tracker plugs in |
 | [Gates, inputs & triggers](designs/gates-and-triggers.md) | Read the engineering spec for human approval gates, pipeline inputs, and linked job triggers |
 | [Egress & credential proxy](designs/egress-credential-proxy.md) | Read the design for a host-side egress and credential-injection proxy for Docker runners |
+| [Gitea](gitea.md) | Run Machinist on repositories on a Gitea server (this fork) |
 | [Gitea as a forge](designs/gitea-forge.md) | Read the plan for running Machinist on Gitea repositories (this fork) |
 | [Earlier design](designs/machinist-redesign.md) | Read the GitHub-first design the code still follows |
 | [Examples](../examples/README.md) | See the files `machinist init` installs |

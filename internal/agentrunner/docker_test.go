@@ -16,6 +16,7 @@ import (
 
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/dockerrunner"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 )
@@ -339,7 +340,7 @@ func TestDockerDaemonSweepsOwnOrphansBeforePollingAndLeavesSiblingsUntouched(t *
 	}
 
 	// Running `agentrunner.Check` must NOT sweep containers either.
-	_ = Check(t.Context(), executorA, cfgA, "owner/repo", io.Discard)
+	_ = Check(t.Context(), executorA, cfgA, forge.GitHub(), "owner/repo", io.Discard)
 	for label, path := range map[string]string{
 		"ownOrphan":       ownOrphan,
 		"siblingActive":   siblingActive,

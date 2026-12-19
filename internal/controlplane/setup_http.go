@@ -14,6 +14,7 @@ import (
 
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/githubapp"
 	"github.com/owainlewis/machinist/internal/githubauth"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -73,11 +74,45 @@ func hasGitHubToken() bool {
 	return strings.TrimSpace(os.Getenv(config.GitHubTokenEnv)) != "" || strings.TrimSpace(os.Getenv("GITHUB_TOKEN")) != ""
 }
 
+// runnerCheckCommand is the command that proves a runner reaches a
+// repository on this forge.
+func (s *Server) runnerCheckCommand() string {
+	site := s.site.Resolved()
+	if site.IsGitHub() {
+		return "machinist runner check --repo <owner/name>"
+	}
+	return "machinist runner check --forge " + string(site.Kind) + " --forge-url " + site.URL + " --repo <owner/name>"
+}
+
+// forgeCheck signs in to a forge other than GitHub with the bot user's token.
+func (s *Server) forgeCheck(ctx context.Context) SetupCheck {
+	site := s.site.Resolved()
+	check := SetupCheck{Name: site.Name(), Required: true, Link: docs + "gitea.md"}
+	signedIn, ok := s.forge.(interface {
+		Me(context.Context) (string, error)
+	})
+	if !ok {
+		check.Detail = "Machinist cannot sign in to " + site.Name() + "."
+		return check
+	}
+	login, err := signedIn.Me(ctx)
+	if err != nil {
+		check.Detail = "Machinist cannot sign in to " + site.Name() + " at " + site.URL + ": " + forge.Answer(err)
+		check.Fix = "Set " + config.GitHubTokenEnv + " in the control plane and runner environments to a token of the bot user that can write to the repositories."
+		return check
+	}
+	check.OK = true
+	check.Detail = "Connected to " + site.URL + " as " + login + "."
+	return check
+}
+
 func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 	st := s.state()
 	setup := Setup{Checks: []SetupCheck{}}
 	github := SetupCheck{Name: "GitHub", Required: true}
 	switch {
+	case !s.site.IsGitHub():
+		github = s.forgeCheck(ctx)
 	case st.app == nil && !hasGitHubToken():
 		github.OK = false
 		github.Detail = "Neither a GitHub App nor GH_TOKEN is configured."
@@ -116,10 +151,10 @@ func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 		runnerCheck.Detail = fmt.Sprintf("%s online.", strings.Join(online, ", "))
 	case len(runners) > 0:
 		runnerCheck.Detail = "No runner has made contact in the last 90 seconds."
-		runnerCheck.Fix = "Start one with machinist runner start, and check it with machinist runner check --repo <owner/name>."
+		runnerCheck.Fix = "Start one with machinist runner start, and check it with " + s.runnerCheckCommand() + "."
 	default:
 		runnerCheck.Detail = "No runner has connected yet."
-		runnerCheck.Fix = "Start one with machinist runner start, and check it with machinist runner check --repo <owner/name>."
+		runnerCheck.Fix = "Start one with machinist runner start, and check it with " + s.runnerCheckCommand() + "."
 	}
 	setup.Checks = append(setup.Checks, runnerCheck)
 	if check, ok := s.harnessCheck(st.factory, runners); ok {
@@ -175,7 +210,10 @@ func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 		ghIssues.Fix = "Add a github_issues section to config.yaml with allowed_users to start jobs from labeled GitHub issues."
 		ghIssues.Link = docs + "github-issues.md#set-it-up"
 	}
-	setup.Checks = append(setup.Checks, ghIssues)
+	if s.site.IsGitHub() {
+		// Machinist cannot read issues on another forge, so it offers none.
+		setup.Checks = append(setup.Checks, ghIssues)
+	}
 
 	if check, ok := factoryCheck(st.factory); ok {
 		setup.Checks = append(setup.Checks, check)

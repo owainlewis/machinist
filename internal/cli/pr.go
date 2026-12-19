@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/owainlewis/machinist/internal/forge"
+	"github.com/owainlewis/machinist/internal/forge/gitea"
 	githubforge "github.com/owainlewis/machinist/internal/forge/github"
 	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/ship"
@@ -31,10 +32,18 @@ func stepForge() (forge.Forge, string, error) {
 			return nil, "", err
 		}
 	}
-	if !site.IsGitHub() {
-		return nil, "", fmt.Errorf("forge %s: Machinist cannot work on %s repositories yet", site.Kind, site.Name())
+	if site.IsGitHub() {
+		return githubforge.New(ghclient.New()), repository, nil
 	}
-	return githubforge.New(ghclient.New()), repository, nil
+	token := strings.TrimSpace(os.Getenv("GH_TOKEN"))
+	if token == "" {
+		return nil, "", fmt.Errorf("GH_TOKEN is not set: the step needs the bot user's %s token", site.Name())
+	}
+	repositories, err := gitea.New(site, token, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	return repositories, repository, nil
 }
 
 func newPRCommand(options *commandOptions) *cobra.Command {

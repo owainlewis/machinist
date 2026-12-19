@@ -280,6 +280,16 @@ func TestReloadRejectsInvalidConfigOrFactoryAndKeepsPreviousState(t *testing.T) 
 		assertUnchanged(t)
 	})
 
+	t.Run("a different forge", func(t *testing.T) {
+		writeFile(t, rf.configPath, string(origConfig)+"\nforge:\n  kind: gitea\n  url: https://git.example.com\n")
+		t.Cleanup(func() { writeFile(t, rf.configPath, string(origConfig)) })
+		status, _, errMsg := rf.postReload(t, rf.token)
+		if status != http.StatusBadRequest || !strings.Contains(errMsg, "cannot change forge on reload") {
+			t.Fatalf("status = %d, err = %q", status, errMsg)
+		}
+		assertUnchanged(t)
+	})
+
 	t.Run("unknown key in config.yaml", func(t *testing.T) {
 		writeFile(t, rf.configPath, string(origConfig)+"\nbogus_key: true\n")
 		t.Cleanup(func() { writeFile(t, rf.configPath, string(origConfig)) })

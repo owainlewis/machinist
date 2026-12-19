@@ -133,6 +133,10 @@ func (g *fakeGitea) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"message":"token is required"}`, http.StatusUnauthorized)
 		return
 	}
+	if r.URL.Path == "/git/api/v1/user" {
+		g.json(w, map[string]string{"login": "machinist-bot"})
+		return
+	}
 	if path == r.URL.Path {
 		http.Error(w, `{"message":"not found"}`, http.StatusNotFound)
 		return

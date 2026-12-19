@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +14,8 @@ import (
 
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/forge"
+	"github.com/owainlewis/machinist/internal/forge/gitea"
 	"github.com/owainlewis/machinist/internal/githubapp"
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/runner"
@@ -646,5 +650,41 @@ func TestAddCommunityRepository(t *testing.T) {
 	status, setup := f.setup(t, http.MethodPost, "/api/v1/projects", map[string]string{"repo": "https://github.com/owner/.github"})
 	if status != http.StatusOK || len(setup.Projects) != 1 {
 		t.Fatalf("status=%d setup=%+v", status, setup)
+	}
+}
+
+func TestSetupSignsInToGitea(t *testing.T) {
+	f := newFixture(t)
+	f.server.app = nil
+	token := "gitea-token"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/user" || r.Header.Get("Authorization") != "token "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"message":"user does not exist"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"login":"machinist-bot"}`)
+	}))
+	t.Cleanup(server.Close)
+	site, err := forge.NewSite(forge.KindGitea, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.server.site = site
+	if f.server.forge, err = gitea.New(site, token, server.Client()); err != nil {
+		t.Fatal(err)
+	}
+	_, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+	if signedIn := check(setup, "Gitea"); !signedIn.OK || signedIn.Detail != "Connected to "+site.URL+" as machinist-bot." || check(setup, "GitHub").Name != "" || check(setup, "GitHub Issues").Name != "" {
+		t.Fatalf("setup = %+v", setup.Checks)
+	}
+	if rc := check(setup, "Runner"); !strings.Contains(rc.Fix, "machinist runner check --forge gitea --forge-url "+site.URL+" --repo <owner/name>") {
+		t.Fatalf("runner check = %+v", rc)
+	}
+
+	token = "another"
+	_, setup = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+	if signedIn := check(setup, "Gitea"); signedIn.OK || !strings.Contains(signedIn.Detail, "user does not exist") || !strings.Contains(signedIn.Fix, "GH_TOKEN") {
+		t.Fatalf("setup = %+v", setup.Checks)
 	}
 }

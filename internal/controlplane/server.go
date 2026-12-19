@@ -23,6 +23,7 @@ import (
 	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/forge"
+	"github.com/owainlewis/machinist/internal/forge/gitea"
 	githubforge "github.com/owainlewis/machinist/internal/forge/github"
 	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/githubapp"
@@ -173,9 +174,6 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		return nil, errors.New("github.handle is required")
 	}
 	site := machinistConfig.Site()
-	if !site.IsGitHub() {
-		return nil, fmt.Errorf("forge.kind %s: Machinist cannot work on %s repositories yet; see docs/designs/gitea-forge.md", site.Kind, site.Name())
-	}
 	if err := validateAuthStartup(machinistConfig); err != nil {
 		return nil, err
 	}
@@ -187,7 +185,10 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		return nil, err
 	}
 	client := ghclient.New()
-	repositories := githubforge.New(client)
+	repositories, err := newForge(site, client)
+	if err != nil {
+		return nil, err
+	}
 	var tokens engine.TokenMinter
 	var identity engine.IdentityFinder
 	if app != nil {
@@ -304,6 +305,27 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		}
 	}
 	return server, nil
+}
+
+// newForge is the forge the control plane works on: GitHub through gh, or
+// Gitea signed in with the bot user's token from GH_TOKEN.
+func newForge(site forge.Site, client *ghclient.Client) (forge.Forge, error) {
+	if site.IsGitHub() {
+		return githubforge.New(client), nil
+	}
+	token := forgeToken()
+	if token == "" {
+		return nil, fmt.Errorf("forge.kind %s: set %s to the bot user's %s token", site.Kind, config.GitHubTokenEnv, site.Name())
+	}
+	return gitea.New(site, token, nil)
+}
+
+// forgeToken is the token in GH_TOKEN, or else GITHUB_TOKEN.
+func forgeToken() string {
+	if token := strings.TrimSpace(os.Getenv(config.GitHubTokenEnv)); token != "" {
+		return token
+	}
+	return strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
 }
 
 // validateAuthStartup enforces fail-closed public deployment guardrails:

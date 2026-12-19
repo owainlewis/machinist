@@ -1,5 +1,7 @@
 // The Settings area's pages and words, kept apart from the pages so they can be tested.
 
+import { forgeName } from "./jobs.js";
+
 // settingsResourceCache keeps the last loaded response per API key so switching
 // Settings tabs renders immediately while revalidating in the background.
 export const settingsResourceCache = new Map();
@@ -29,9 +31,11 @@ export const settingsPages = [
 const adminOnlySettings = new Set(["overview", "projects", "github", "linear", "tokens", "team"]);
 
 // visibleSettingsPages filters Settings tabs by RBAC role.
+// The github page is named for the configured forge.
 export function visibleSettingsPages(role = "admin") {
-  if (role === "admin") return settingsPages;
-  return settingsPages.filter(([name]) => !adminOnlySettings.has(name));
+  const pages = settingsPages.map(([name, label]) => [name, name === "github" ? forgeName() : label]);
+  if (role === "admin") return pages;
+  return pages.filter(([name]) => !adminOnlySettings.has(name));
 }
 
 // defaultSettingsPage chooses the default Settings tab for a role.
@@ -44,6 +48,7 @@ export function defaultSettingsPage(role = "admin") {
 const checkLinks = {
   GitHub: ["#/settings/github", "Open GitHub settings"],
   "GitHub Issues": ["#/settings/github", "Open GitHub settings"],
+  Gitea: ["#/settings/github", "Open Gitea settings"],
   Projects: ["#/settings/projects", "Open Projects settings"],
   Linear: ["#/settings/linear", "Open Linear settings"],
   Agents: ["#/settings/factory", "Open Factory"],
@@ -157,9 +162,11 @@ export function githubWarnings(settings) {
   return (settings?.repositories || []).filter(repo => repo.problem || repo.warnings?.length).length;
 }
 
-// githubLine says how runs reach GitHub, and how many repositories need a look.
+// githubLine says how runs reach the forge, and how many repositories need a
+// look.
 export function githubLine(settings) {
-  const how = settings.app ? "Runs use short-lived tokens from the GitHub App." : "Runs use each runner's own GH_TOKEN.";
+  let how = settings.app ? "Runs use short-lived tokens from the GitHub App." : "Runs use each runner's own GH_TOKEN.";
+  if (forgeName() !== "GitHub") how = `Runs use the bot user's ${forgeName()} token in each runner's GH_TOKEN.`;
   const count = githubWarnings(settings);
   if (!count) return how;
   return `${how} ${count} ${count === 1 ? "repository needs" : "repositories need"} a look.`;

@@ -79,6 +79,11 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	if nextConfig.GitHub.Handle == "" {
 		return ReloadResult{}, invalidReload(errors.New("github.handle is required"))
 	}
+	if site := s.site.Resolved(); nextConfig.Site() != site {
+		// Sections are checked against the new forge, but the engine and runs
+		// keep the old one, so a token could reach the wrong forge.
+		return ReloadResult{}, invalidReload(fmt.Errorf("forge: Machinist cannot change forge on reload; restart it to move from %s", site.URL))
+	}
 
 	restartNeeded := restartSettingsDiff(prev.config, nextConfig)
 	effectiveConfig := nextConfig

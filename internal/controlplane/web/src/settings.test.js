@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentFrontMatter, agentOverridden, automationsByPipeline, checkLink, dayLabel, durationShort, factoryEditLocations, factoryLayoutLabel, factorySummaryLine, factoryUpdateLine, githubLine, githubWarnings, groupAgents, pollLabel, roleLabel, scopeLabel, settingsPages, sortedEntries, stepKind, stepKindLabel, stepNodePreview, stepShellPreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
+import { setForge } from "./jobs.js";
+import { agentFrontMatter, agentOverridden, automationsByPipeline, checkLink, dayLabel, durationShort, factoryEditLocations, factoryLayoutLabel, factorySummaryLine, factoryUpdateLine, githubLine, githubWarnings, visibleSettingsPages, groupAgents, pollLabel, roleLabel, scopeLabel, settingsPages, sortedEntries, stepKind, stepKindLabel, stepNodePreview, stepShellPreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 
 test("the side nav lists one page per topic, overview first", () => {
   assert.deepEqual(settingsPages.map(([page]) => page), ["overview", "projects", "github", "linear", "tokens", "team", "factory", "account"]);
@@ -193,4 +194,16 @@ test("groupAgents separates reusable roles, collapses identical prompts, groups 
   assert.equal(disjoint.hasShared, false);
   assert.deepEqual(disjoint.primary, []);
   assert.deepEqual(disjoint.pipelineGroups.map(entry => entry.pipeline), ["coding", "spec"]);
+});
+
+test("on Gitea the forge's page and line name Gitea", () => {
+  setForge({ kind: "gitea", url: "https://git.example.com" });
+  try {
+    assert.deepEqual(visibleSettingsPages("admin").find(([page]) => page === "github"), ["github", "Gitea"]);
+    assert.equal(githubLine({ repositories: [] }), "Runs use the bot user's Gitea token in each runner's GH_TOKEN.");
+    assert.deepEqual(checkLink("Gitea"), ["#/settings/github", "Open Gitea settings"]);
+  } finally {
+    setForge(undefined);
+  }
+  assert.deepEqual(visibleSettingsPages("admin").find(([page]) => page === "github"), ["github", "GitHub"]);
 });

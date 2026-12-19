@@ -1,6 +1,6 @@
 # Engineering Spec: Gitea as a forge
 
-* **Status:** Proposed
+* **Status:** Done in this fork for slices 1 to 5; slice 6 is optional
 * **Date:** 2026-12-19
 * **Scope:** This fork only. Upstream lists forges other than GitHub as a non-goal
   ([redesign](machinist-redesign.md)), so this work keeps GitHub the default and unchanged to
@@ -141,7 +141,7 @@ Each slice is one PR that passes `just check`.
     fast-forward of old commits can read as a conflict for up to two minutes while Gitea
     rechecks. A pull request titled `WIP:` also reads as a conflict, because Gitea marks it
     unmergeable.
-- [ ] **5. Wiring, setup and docs.**
+- [x] **5. Wiring, setup and docs.**
   - Build the Gitea forge from config. Setup checks verify token, repository access and branch
     protection, and hide App, OAuth and Issues.
   - Update the tripwire for `.gitea/workflows/` and the Kubernetes allowlist and probe.
@@ -155,6 +155,24 @@ Each slice is one PR that passes `just check`.
     could not update the branch", "GitHub did not finish computing…").
   - Docs: `docs/gitea.md`, `docs/configuration.md`, SECURITY.md (bot token model).
   - *Accept:* the manual end-to-end check below passes.
+  - Done:
+    - The bot user's token comes from `GH_TOKEN`, the same as PAT mode on GitHub. `github.app`
+      and `github_issues` are refused on Gitea.
+    - Runners send the forge kinds they know (`forges` in the poll). On Gitea the control plane
+      answers HTTP 409 to a runner that does not name it.
+    - `machinist runner check` takes `--forge` and `--forge-url`.
+    - Kubernetes needs the Gitea host in `allowed_hosts`. Its egress proxy allows only port
+      443 at public addresses, so a Gitea server on a private network needs a local or Docker
+      runner. Its probe still checks github.com, which stays on the default allowlist.
+    - At startup, a runner asks GitHub about its token's scopes only for a classic GitHub
+      token. It does not know its forge yet, and a Gitea token must never reach github.com.
+    - A reload that changes the forge is refused; changing forge needs a restart.
+    - Later: an outdated runner gets HTTP 409 and logs that it needs an update, but Setup does
+      not name it. Setup does not cache the Gitea sign-in check.
+  - The end-to-end check passed against Gitea in a container. A shell-only pipeline cloned,
+    pushed, opened the pull request, then posted the gate comment and label. Once a commit
+    status passed, the control plane merged it and deleted the branch, and the job ended
+    `done`.
 - [ ] **6. Later, optional:** a Gitea Issues source, Gitea OAuth sign-in (`oauth_transactions.provider`), and mixed forges.
 
 ## Verification

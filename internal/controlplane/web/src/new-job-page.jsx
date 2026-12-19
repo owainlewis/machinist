@@ -6,6 +6,7 @@ import { Select } from "@/components/ui/select";
 import { api, SignedOutError } from "./api.js";
 import { onlineHarnessSet } from "./automations.js";
 import { canStart, harnessOptionLabel, hasOnlineRunner, initialInputValues, initialPipeline, keyFor, modelPlaceholder, pipelineInputs, runRequest, supportedHarnesses, titleOf } from "./new-job.js";
+import { forgeName } from "./jobs.js";
 import { jobHref } from "./routes.js";
 import { AgentBadges } from "./agent-badge.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
@@ -61,7 +62,7 @@ function NewJobNoRepos({ isAdmin }) {
     </div>
     <p className="page-note">
       {isAdmin
-        ? "Connect at least one GitHub repository before starting a job."
+        ? `Connect at least one ${forgeName()} repository before starting a job.`
         : "No repositories are connected yet. Ask an admin to connect a repository before starting a job."}
     </p>
     <div className="empty-panel-actions">

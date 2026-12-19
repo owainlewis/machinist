@@ -214,6 +214,13 @@ func TestReviewsSkipThoseNotSubmitted(t *testing.T) {
 	}
 }
 
+func TestMeIsTheTokensUser(t *testing.T) {
+	_, client := newFakeGitea(t)
+	if login, err := client.Me(t.Context()); err != nil || login != "machinist-bot" {
+		t.Fatalf("login = %q, err = %v", login, err)
+	}
+}
+
 func TestRepositoryAccessAndIssue(t *testing.T) {
 	fake, client := newFakeGitea(t)
 	fake.Protected = true

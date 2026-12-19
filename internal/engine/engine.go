@@ -51,7 +51,14 @@ type PR struct {
 }
 
 // BotEmail is the commit author email of every agent run.
-func BotEmail(handle string) string { return handle + "@users.noreply.github.com" }
+func BotEmail(site forge.Site, handle string) string {
+	site = site.Resolved()
+	if site.IsGitHub() {
+		return handle + "@users.noreply.github.com"
+	}
+	// Gitea's default no-reply domain.
+	return handle + "@noreply." + site.Hostname()
+}
 
 // PRFinder finds the pull request for a branch, or nil if there is none.
 type PRFinder func(ctx context.Context, repository, branch string) (*PR, error)
@@ -530,7 +537,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 			})
 		}
 	}
-	gitName, gitEmail := cfg.handle, BotEmail(cfg.handle)
+	gitName, gitEmail := cfg.handle, BotEmail(e.Site, cfg.handle)
 	if cfg.identity != nil {
 		gitName, gitEmail, err = cfg.identity(ctx)
 		if err != nil {

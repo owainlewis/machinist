@@ -12,12 +12,17 @@ import (
 
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/forge"
+	"github.com/owainlewis/machinist/internal/forge/gitea"
+	githubforge "github.com/owainlewis/machinist/internal/forge/github"
+	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
 var testGitea = forge.Site{Kind: forge.KindGitea, URL: "https://git.example.com"}
 
-func TestNewRefusesAForgeItCannotWorkOnYet(t *testing.T) {
+func TestNewNeedsATokenForGitea(t *testing.T) {
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	body := "github:\n  handle: machinist-bot\nforge:\n  kind: gitea\n  url: https://git.example.com\n"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
@@ -27,8 +32,21 @@ func TestNewRefusesAForgeItCannotWorkOnYet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(loaded, nil, testFactory(), "v", io.Discard); err == nil || !strings.Contains(err.Error(), "cannot work on Gitea repositories yet") {
+	if _, err := New(loaded, nil, testFactory(), "v", io.Discard); err == nil || !strings.Contains(err.Error(), "set GH_TOKEN to the bot user's Gitea token") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestNewForgeFollowsTheSite(t *testing.T) {
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "gitea-token")
+	repositories, err := newForge(testGitea, ghclient.New())
+	if _, ok := repositories.(*gitea.Forge); err != nil || !ok {
+		t.Fatalf("forge = %T, err = %v", repositories, err)
+	}
+	repositories, err = newForge(forge.GitHub(), ghclient.New())
+	if _, ok := repositories.(githubforge.Forge); err != nil || !ok {
+		t.Fatalf("forge = %T, err = %v", repositories, err)
 	}
 }
 

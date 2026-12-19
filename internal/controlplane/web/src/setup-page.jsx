@@ -3,6 +3,7 @@ import { Check, ChevronRight, CircleAlert, ExternalLink, LoaderCircle, Play, Plu
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { api, SignedOutError } from "./api.js";
+import { forgeName } from "./jobs.js";
 import { checkLink } from "./settings.js";
 import { repoName, setupLine } from "./setup.js";
 
@@ -274,7 +275,7 @@ export function ProjectsPage({ setup: initialSetup = null, onSignedOut, onChange
       <form className="project-add" onSubmit={add}>
         <label className="field-label" htmlFor="project-repo">Repository</label>
         <div className="project-add-row">
-          <input id="project-repo" className="field-control" value={repo} onChange={event => setRepo(event.target.value)} placeholder="owner/name or a GitHub link" autoComplete="off" disabled={busy} />
+          <input id="project-repo" className="field-control" value={repo} onChange={event => setRepo(event.target.value)} placeholder={`owner/name or a ${forgeName()} link`} autoComplete="off" disabled={busy} />
           <Button type="submit" disabled={!name || busy} aria-busy={adding || undefined}>
             {adding
               ? <LoaderCircle className="size-4 state-working" aria-hidden="true" />

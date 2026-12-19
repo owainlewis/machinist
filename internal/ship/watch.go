@@ -160,7 +160,8 @@ type Look struct {
 // When LookOnce returns a non-nil error after normalizing the watch (such as
 // adopting a branch update's new head), Look.Outcome is Waiting with the
 // updated Watch so the caller persists it before retrying.
-func LookOnce(ctx context.Context, pull Pull, watch Watch, now time.Time) (Look, error) {
+func LookOnce(ctx context.Context, site forge.Site, pull Pull, watch Watch, now time.Time) (Look, error) {
+	name := site.Resolved().Name()
 	pr, err := pull.PullRequest(ctx)
 	if err != nil {
 		return Look{}, err
@@ -238,7 +239,7 @@ func LookOnce(ctx context.Context, pull Pull, watch Watch, now time.Time) (Look,
 		watch.Head = pr.Head
 	}
 	if pr.MergeState == forge.MergeUnknown {
-		return waitForMergeState(pr, watch, now), nil
+		return waitForMergeState(name, pr, watch, now), nil
 	}
 	if pr.MergeState != forge.MergeBehind {
 		mergeSHA, err := pull.Merge(ctx, watch.Head)
@@ -248,7 +249,7 @@ func LookOnce(ctx context.Context, pull Pull, watch Watch, now time.Time) (Look,
 		if isTransient(ctx, err) {
 			return waiting(watch), err
 		}
-		refused := "GitHub refused the merge: " + err.Error()
+		refused := name + " refused the merge: " + err.Error()
 		// Another pull request can land between the look and the merge,
 		// which leaves this branch behind. Look again, and update the branch
 		// if that is why the forge refused.
@@ -265,7 +266,7 @@ func LookOnce(ctx context.Context, pull Pull, watch Watch, now time.Time) (Look,
 			return mergeConflict(pr, baseConflictMessage(watch.BaseBranch)), nil
 		}
 		if pr.MergeState == forge.MergeUnknown {
-			return waitForMergeState(pr, watch, now), nil
+			return waitForMergeState(name, pr, watch, now), nil
 		}
 		if pr.MergeState != forge.MergeBehind {
 			return leaveOpen(pr, refused), nil
@@ -278,7 +279,7 @@ func LookOnce(ctx context.Context, pull Pull, watch Watch, now time.Time) (Look,
 		if isTransient(ctx, err) {
 			return waiting(watch), err
 		}
-		updateDetail := "GitHub could not update the branch: " + err.Error()
+		updateDetail := name + " could not update the branch: " + err.Error()
 		if isConflictError(err) {
 			latest, readErr := pull.PullRequest(ctx)
 			if readErr != nil {
@@ -321,12 +322,12 @@ func baseBehindMessage(baseBranch string) string {
 
 func waiting(watch Watch) Look { return Look{Outcome: Waiting, Watch: watch} }
 
-func waitForMergeState(pr forge.PullRequest, watch Watch, now time.Time) Look {
+func waitForMergeState(forgeName string, pr forge.PullRequest, watch Watch, now time.Time) Look {
 	if watch.UnknownSince.IsZero() {
 		watch.UnknownSince = now
 	}
 	if now.Sub(watch.UnknownSince) >= StartGrace {
-		return leaveOpen(pr, "GitHub did not finish computing whether the pull request can be merged")
+		return leaveOpen(pr, forgeName+" did not finish computing whether the pull request can be merged")
 	}
 	return waiting(watch)
 }

@@ -37,6 +37,7 @@ func TestCheckTripwireCatchesProtectedPathsAndSkippedTests(t *testing.T) {
 		case len(args) >= 4 && args[0] == "diff" && args[1] == "--no-renames" && args[2] == "--name-only" && args[3] == "-z":
 			_, _ = io.WriteString(stdout, strings.Join([]string{
 				".github/workflows/déploy.yml",
+				".gitea/workflows/ci.yml",
 				"ci.yml.disabled",
 				".machinist/merge-policy.md",
 				"db/migrations/004_drop_users.sql",
@@ -77,6 +78,7 @@ func TestCheckTripwireCatchesProtectedPathsAndSkippedTests(t *testing.T) {
 	}
 	want := []string{
 		"modifies workflow file .github/workflows/déploy.yml",
+		"modifies workflow file .gitea/workflows/ci.yml",
 		"modifies merge policy .machinist/merge-policy.md",
 		"modifies migration db/migrations/004_drop_users.sql",
 		"skips tests in pkg/calc/calc_test.go (t.Skip)",

@@ -81,7 +81,7 @@ var (
 
 func look(t *testing.T, github *fakeGitHub, watch Watch, now time.Time) Look {
 	t.Helper()
-	got, err := LookOnce(t.Context(), github, watch, now)
+	got, err := LookOnce(t.Context(), forge.GitHub(), github, watch, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,6 +271,15 @@ func TestLookLeavesItOpenWhenGitHubRefusesTheMerge(t *testing.T) {
 	}
 }
 
+func TestLookNamesTheForgeThatRefusedTheMerge(t *testing.T) {
+	github := &fakeGitHub{views: []forge.PullRequest{open("sha1", forge.MergeReady)}, checks: [][]forge.Check{passed}, refuse: []string{"head out of date"}}
+	gitea := forge.Site{Kind: forge.KindGitea, URL: "https://git.example.com"}
+	got, err := LookOnce(t.Context(), gitea, github, Watch{Since: start}, start)
+	if err != nil || got.Outcome != LeftOpen || !strings.HasPrefix(got.Message, "Left open: Gitea refused the merge: head out of date.") {
+		t.Fatalf("look = %+v, err = %v", got, err)
+	}
+}
+
 func TestLookUpdatesTheBranchWhenAnotherMergeLandsFirst(t *testing.T) {
 	github := &fakeGitHub{views: []forge.PullRequest{open("sha1", forge.MergeReady), open("sha1", forge.MergeBehind)}, checks: [][]forge.Check{passed}, refuse: []string{"Base branch was modified"}}
 	got := look(t, github, Watch{Since: start}, start)
@@ -310,7 +319,7 @@ func TestLookLeavesAPullRequestAPersonSettledToTheWatcher(t *testing.T) {
 
 func TestLookReturnsAReadErrorSoTheWatcherBacksOff(t *testing.T) {
 	github := &fakeGitHub{readErr: errors.New("rate limit")}
-	if _, err := LookOnce(t.Context(), github, Watch{Since: start}, start); err == nil {
+	if _, err := LookOnce(t.Context(), forge.GitHub(), github, Watch{Since: start}, start); err == nil {
 		t.Fatal("no error")
 	}
 }
@@ -351,7 +360,7 @@ func TestLookReturnsTransientMergeErrorsForRetry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			github := &fakeGitHub{views: []forge.PullRequest{open("sha1", forge.MergeReady)}, checks: [][]forge.Check{passed}, mergeErr: tc.err}
-			got, err := LookOnce(t.Context(), github, Watch{Since: start, Head: "sha1"}, start)
+			got, err := LookOnce(t.Context(), forge.GitHub(), github, Watch{Since: start, Head: "sha1"}, start)
 			if err == nil {
 				t.Fatalf("LookOnce returned outcome %+v with nil error, want transient error", got)
 			}
@@ -368,7 +377,7 @@ func TestLookReturnsTransientMergeErrorsForRetry(t *testing.T) {
 func TestLookReturnsTransientUpdateBranchErrorsForRetry(t *testing.T) {
 	want := &TransientError{Err: errors.New("gh update branch failed (timeout): signal: killed")}
 	github := &fakeGitHub{views: []forge.PullRequest{open("sha1", forge.MergeBehind)}, checks: [][]forge.Check{passed}, updateErr: want}
-	got, err := LookOnce(t.Context(), github, Watch{Since: start, Head: "sha1"}, start)
+	got, err := LookOnce(t.Context(), forge.GitHub(), github, Watch{Since: start, Head: "sha1"}, start)
 	if !errors.Is(err, want) {
 		t.Fatalf("LookOnce = (%+v, %v), want error %v", got, err, want)
 	}
@@ -377,7 +386,7 @@ func TestLookReturnsTransientUpdateBranchErrorsForRetry(t *testing.T) {
 func TestLookPreservesNormalizedWatchAcrossTransientMergeError(t *testing.T) {
 	want := &TransientError{Err: errors.New("gh merge pull request failed (timeout): signal: killed")}
 	github := &fakeGitHub{views: []forge.PullRequest{open("sha2", forge.MergeReady)}, checks: [][]forge.Check{passed}, mergeErr: want}
-	got, err := LookOnce(t.Context(), github, Watch{Since: start, OldHead: "sha1", Head: "sha1", Updates: 1}, start.Add(time.Minute))
+	got, err := LookOnce(t.Context(), forge.GitHub(), github, Watch{Since: start, OldHead: "sha1", Head: "sha1", Updates: 1}, start.Add(time.Minute))
 	if !errors.Is(err, want) {
 		t.Fatalf("err = %v, want %v", err, want)
 	}
@@ -507,7 +516,7 @@ func TestLookNeverStewardsHumanCommitsOrNonConflictHolds(t *testing.T) {
 			checks:    [][]forge.Check{passed},
 			updateErr: errors.New("merge conflict between base and head"),
 		}
-		got, err := LookOnce(t.Context(), github, Watch{Since: start, Head: "sha1"}, start)
+		got, err := LookOnce(t.Context(), forge.GitHub(), github, Watch{Since: start, Head: "sha1"}, start)
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
 		}

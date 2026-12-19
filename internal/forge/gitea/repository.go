@@ -201,3 +201,14 @@ func unquote(path string) string {
 	}
 	return path
 }
+
+// Me is the login of the user the token signs in as.
+func (f *Forge) Me(ctx context.Context) (string, error) {
+	var user struct {
+		Login string `json:"login"`
+	}
+	if err := f.do(ctx, "read the signed-in user", http.MethodGet, "/user", nil, nil, &user); err != nil {
+		return "", err
+	}
+	return user.Login, nil
+}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
@@ -424,5 +425,24 @@ func TestPollRecordsLabelsAndSurfacesMissingRunsOnLabels(t *testing.T) {
 	var claimed runner.RunRequest
 	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &claimed) != nil || claimed.TicketID != iosTicket.ID {
 		t.Fatalf("claim = %d: %s", resp.StatusCode, body)
+	}
+}
+
+// A runner from before forges had kinds would clone from github.com and send
+// the token there, so it gets no work on Gitea.
+func TestPollOnGiteaNeedsARunnerThatKnowsGitea(t *testing.T) {
+	f := newFixture(t)
+	f.server.site = testGitea.Resolved()
+	old := protocol.PollRequest{Harnesses: []string{protocol.StepsHarness}}
+	response, body := f.call(t, http.MethodPost, "/api/v1/runners/poll", f.token, old)
+	if response.StatusCode != http.StatusConflict || !strings.Contains(string(body), "cannot work on Gitea repositories") {
+		t.Fatalf("%d: %s", response.StatusCode, body)
+	}
+	if runners, _, err := f.store.Fleet(t.Context()); err != nil || len(runners) != 0 {
+		t.Fatalf("runners = %+v, err = %v; an old runner must not count as online", runners, err)
+	}
+	current := protocol.PollRequest{Harnesses: []string{protocol.StepsHarness}, Forges: forge.KindNames()}
+	if response, body := f.call(t, http.MethodPost, "/api/v1/runners/poll", f.token, current); response.StatusCode != http.StatusNoContent {
+		t.Fatalf("%d: %s", response.StatusCode, body)
 	}
 }

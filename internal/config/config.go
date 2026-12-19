@@ -500,6 +500,9 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	if err := checkForgeSections(machinistConfig); err != nil {
+		return Config{}, err
+	}
 	machinistConfig.Linear, err = applyLinearDefaults(machinistConfig.Linear, os.Getenv)
 	if err != nil {
 		return Config{}, err
@@ -509,6 +512,22 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 	return machinistConfig, nil
+}
+
+// checkForgeSections refuses the GitHub-only sections on another forge, so
+// a mistake stops startup instead of failing every run.
+func checkForgeSections(machinistConfig Config) error {
+	site := machinistConfig.site.Resolved()
+	if site.IsGitHub() {
+		return nil
+	}
+	if machinistConfig.GitHub.App != nil {
+		return fmt.Errorf("github.app: a GitHub App cannot sign in to %s; remove it and set %s to the bot user's %s token", site.Name(), GitHubTokenEnv, site.Name())
+	}
+	if machinistConfig.GitHubIssues.Enabled() {
+		return fmt.Errorf("github_issues: Machinist cannot read %s issues yet; remove the github_issues section", site.Name())
+	}
+	return nil
 }
 
 // decodeFile rejects keys the target does not define and names each one, so an

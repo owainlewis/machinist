@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/runner"
 )
 
@@ -19,7 +20,8 @@ import (
 const checkStep = `git ls-remote "$MACHINIST_FORGE_URL/$MACHINIST_REPO.git" HEAD > /dev/null`
 
 // Check runs one real step on this runner and prints whether it worked.
-func Check(ctx context.Context, executor Executor, runnerConfig config.Runner, repository string, output io.Writer) error {
+// The step reaches repository on site, as a job's steps would.
+func Check(ctx context.Context, executor Executor, runnerConfig config.Runner, site forge.Site, repository string, output io.Writer) error {
 	random := make([]byte, 12)
 	if _, err := rand.Read(random); err != nil {
 		return err
@@ -37,12 +39,13 @@ func Check(ctx context.Context, executor Executor, runnerConfig config.Runner, r
 		TimeoutMillis: time.Minute.Milliseconds(),
 		GitName:       "machinist-check",
 		GitEmail:      "machinist-check@users.noreply.github.com",
+		Forge:         site.Resolved(),
 	})
 	_ = os.RemoveAll(filepath.Join(runnerConfig.DataDirectory, "runs", runID))
 	if result.State != runner.StateSucceeded {
 		fmt.Fprintf(output, "failed: %s\n", result.Error)
 		return errors.New("runner check failed")
 	}
-	fmt.Fprintf(output, "ok: a step reached %s, with %d variables from env\n", repository, len(runnerConfig.EffectiveEnv()))
+	fmt.Fprintf(output, "ok: a step reached %s on %s, with %d variables from env\n", repository, site.Name(), len(runnerConfig.EffectiveEnv()))
 	return nil
 }

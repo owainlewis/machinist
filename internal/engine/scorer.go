@@ -327,10 +327,10 @@ func (e *Engine) prepareScorerRequest(ctx context.Context, obs tickets.ScorerObs
 
 	timeout := e.scorerTimeout()
 	idleTimeout := min(timeout, DefaultScorerIdleTimeout)
-	gitName, gitEmail := cfg.handle, BotEmail(cfg.handle)
+	gitName, gitEmail := cfg.handle, BotEmail(e.Site, cfg.handle)
 	if gitName == "" {
 		gitName = "machinist"
-		gitEmail = BotEmail(gitName)
+		gitEmail = BotEmail(e.Site, gitName)
 	}
 	return &runner.RunRequest{
 		RunID:      obs.ID,

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
@@ -155,6 +156,7 @@ func (d *Daemon) serveSlot(ctx context.Context) {
 			Probed:    d.installed != nil,
 			Kind:      d.config.Kind(),
 			Slots:     d.config.Slots,
+			Forges:    forge.KindNames(),
 		}
 		err := d.client.Post(ctx, "/api/v1/runners/poll", poll, &request)
 		if rejectedToken(err) {

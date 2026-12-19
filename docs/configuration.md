@@ -58,6 +58,10 @@ github:
   auto_merge: true
   steward_retries: 2
 
+# forge:              # GitHub unless set; see docs/gitea.md
+#   kind: gitea
+#   url: https://git.example.com
+
 # github_issues:
 #   label: machinist
 #   allowed_users: [your-github-login]
@@ -88,6 +92,7 @@ github:
 | `auth.disable_token_signin` | Turn off token sign-in at `POST /api/v1/session`. Defaults to `true` when `auth.github.enabled` is `true`, and `false` otherwise |
 | `auth.allow_token_only_public` | Allow token-only sign-in when `public_url` is not loopback. Defaults to `false` |
 | `auth.bootstrap_admin` | First admin account in `github:<login>` format. Overridden by `MACHINIST_BOOTSTRAP_ADMIN`. Inert after the first admin signs in |
+| `forge.kind`, `forge.url` | The forge the repositories are on: `github` (the default, on github.com) or `gitea` with its address. A Gitea install uses the bot user's token in `GH_TOKEN` and cannot use `github.app` or `github_issues`. See [Gitea](gitea.md) |
 | `github.handle` | The bot's login. Use a dedicated account. With a GitHub App, runs commit as the app's bot account instead |
 | `github.repositories` | Repositories Machinist works on. You can also add them on Settings → Projects, with no restart. File-backed automations name repositories listed here; UI-managed automations and `linear.projects` / `linear.teams` can also use repositories added on Settings → Projects |
 | `github.auto_merge` | Controls auto-merge for pull requests. On (`true`) by default: the control plane merges low-risk pull requests once checks pass and `merge-gate` approved them as `low` risk (plus `review` accepted the change in pipelines that include a review step). Medium- and high-risk pull requests stay open for a person. Set `false` for **observe mode**: `merge-gate` comments its verdict without merging. Steps see it as `MACHINIST_AUTO_MERGE` |

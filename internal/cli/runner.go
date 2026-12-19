@@ -13,6 +13,7 @@ import (
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/controlplane"
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -104,20 +105,26 @@ func newRunnerCommand(options *commandOptions) *cobra.Command {
 			return daemon.Run(command.Context())
 		},
 	})
-	var repository string
+	var repository, forgeKind, forgeURL string
 	check := &cobra.Command{
 		Use:   "check",
 		Short: "Run one step that reaches a repository, to prove this runner works",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
+			site, err := forge.NewSite(forge.Kind(forgeKind), forgeURL)
+			if err != nil {
+				return err
+			}
 			runnerConfig, executor, err := loadRunner(command.Context(), options)
 			if err != nil {
 				return err
 			}
-			return agentrunner.Check(command.Context(), executor, runnerConfig, repository, options.stdout)
+			return agentrunner.Check(command.Context(), executor, runnerConfig, site, repository, options.stdout)
 		},
 	}
 	check.Flags().StringVar(&repository, "repo", "", "repository to reach, as owner/name")
+	check.Flags().StringVar(&forgeKind, "forge", "", "the forge the repository is on: github (the default) or gitea, as forge.kind in the control plane's config")
+	check.Flags().StringVar(&forgeURL, "forge-url", "", "the forge's address, as forge.url in the control plane's config; required for gitea")
 	_ = check.MarkFlagRequired("repo")
 	root.AddCommand(check)
 	return root
@@ -135,21 +142,33 @@ func loadRunner(ctx context.Context, options *commandOptions) (config.Runner, ag
 	if runnerConfig.Docker != nil {
 		executor, err := agentrunner.NewDocker(ctx, runnerConfig, options.stderr)
 		if err == nil {
-			// A failed scope lookup must not prevent the runner from taking work.
-			if scopes, scopeErr := ghclient.New().TokenScopes(ctx); scopeErr == nil {
-				warnAboutTokenScopes(options.stderr, scopes)
-			}
+			checkTokenScopes(ctx, options.stderr, os.Getenv)
 		}
 		return runnerConfig, executor, err
 	}
 	executor, err := agentrunner.NewLocal(runnerConfig)
 	if err == nil {
-		// A failed scope lookup must not prevent the runner from taking work.
-		if scopes, scopeErr := ghclient.New().TokenScopes(ctx); scopeErr == nil {
-			warnAboutTokenScopes(options.stderr, scopes)
-		}
+		checkTokenScopes(ctx, options.stderr, os.Getenv)
 	}
 	return runnerConfig, executor, err
+}
+
+// checkTokenScopes warns about a classic GitHub token's scopes. It asks
+// GitHub only about a token that is GitHub's: a classic token (ghp_), the
+// only kind with scopes, or none, when gh uses its own GitHub login. A
+// runner does not know its forge before it polls, and a Gitea token must
+// never go to github.com. A failed lookup must not stop the runner.
+func checkTokenScopes(ctx context.Context, stderr io.Writer, getenv func(string) string) {
+	token := strings.TrimSpace(getenv("GH_TOKEN"))
+	if token == "" {
+		token = strings.TrimSpace(getenv("GITHUB_TOKEN"))
+	}
+	if token != "" && !strings.HasPrefix(token, "ghp_") {
+		return
+	}
+	if scopes, err := ghclient.New().TokenScopes(ctx); err == nil {
+		warnAboutTokenScopes(stderr, scopes)
+	}
 }
 
 // warnAboutTokenScopes warns about a classic token's scopes. GitHub App and

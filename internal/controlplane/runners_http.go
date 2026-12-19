@@ -26,6 +26,10 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, tokenName string) 
 		writeError(w, http.StatusBadRequest, fmt.Errorf("labels: %w", err))
 		return
 	}
+	if site := s.site.Resolved(); !site.IsGitHub() && !slices.Contains(request.Forges, string(site.Kind)) {
+		writeError(w, http.StatusConflict, fmt.Errorf("this runner cannot work on %s repositories; update it to the control plane's version (%s)", site.Name(), s.version))
+		return
+	}
 	if err := s.store.RecordRunner(r.Context(), tokenName, request.Kind, request.Harnesses, labels, request.Slots, request.Probed); err != nil {
 		writeRunError(w, err)
 		return

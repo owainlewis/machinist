@@ -174,6 +174,8 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 		{"forge:\n  kind: gitea\n  url: http://git.example.com\n", "use https"},
 		{"forge:\n  url: https://github.example.com\n", "github.com only"},
 		{"forge:\n  host: git.example.com\n", "unknown key host"},
+		{"forge:\n  kind: gitea\n  url: https://git.example.com\ngithub:\n  app:\n    id: 1\n    private_key_file: app.pem\n", "a GitHub App cannot sign in to Gitea"},
+		{"forge:\n  kind: gitea\n  url: https://git.example.com\ngithub:\n  repositories: [owner/repo]\ngithub_issues:\n  allowed_users: [alice]\n", "cannot read Gitea issues"},
 		{"github:\n  steward_retries: 6\n", "github.steward_retries"},
 		{"linear:\n  poll_interval: 60s\n", "set projects or teams"},
 		{"linear:\n  max_jobs_per_hour: 5\n", "set projects or teams"},

@@ -16,6 +16,9 @@ const (
 	KindGitea  Kind = "gitea"
 )
 
+// KindNames names every kind of forge this build of Machinist can work on.
+func KindNames() []string { return []string{string(KindGitHub), string(KindGitea)} }
+
 // GitHubURL is github.com's web address.
 const GitHubURL = "https://github.com"
 

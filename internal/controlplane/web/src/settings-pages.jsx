@@ -9,6 +9,7 @@ import { api, SignedOutError } from "./api.js";
 import { AgentBadge, AgentBadges } from "./agent-badge.jsx";
 import { agentSummary, harnessLabel } from "./agents.js";
 import { relativeTime } from "./display.jsx";
+import { forgeName } from "./jobs.js";
 import { HarnessMark } from "./harness-mark.jsx";
 import { pipelineInputs } from "./new-job.js";
 import { agentFrontMatter, agentOverridden, automationsByPipeline, clearSettingsCache, dayLabel, durationShort, factoryEditLocations, factoryLayoutLabel, factorySummaryLine, factoryUpdateLine, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, settingsCacheGeneration, settingsResourceCache, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
@@ -92,7 +93,7 @@ function FactsSkeleton({ rows }) {
 
 function GitHubSkeleton() {
   return <div className="settings-skeleton" role="status" aria-busy="true">
-    <span className="sr-only">Asking GitHub</span>
+    <span className="sr-only">Asking {forgeName()}</span>
     <FactsSkeleton rows={[
       ["64px", "124px", "72%"],
       ["88px", "184px", "60%"],
@@ -223,14 +224,16 @@ export function GitHubPage({ onSignedOut }) {
   const settings = data?.[0];
   const issues = settings?.github_issues;
   const loading = !settings && !error;
+  const name = forgeName();
+  const onGitHub = name === "GitHub";
   return <>
-    <SettingsHead title="GitHub" sub={settings && githubLine(settings)} loading={loading} refreshing={Boolean(settings && refreshing)} />
+    <SettingsHead title={name} sub={settings && githubLine(settings)} loading={loading} refreshing={Boolean(settings && refreshing)} />
     {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
     {loading && <GitHubSkeleton />}
     {settings && <>
-      <Facts label="GitHub settings">
+      <Facts label={`${name} settings`}>
         <Fact name="Handle" hint="github.handle: the login that owns the token. Jobs commit and comment under it."><code>{settings.handle}</code></Fact>
-        {settings.app
+        {onGitHub && (settings.app
           ? <Fact name="GitHub App" hint={settings.app.error ? "" : `github.app.id ${settings.app.id}. The private key stays in its file.`}>
             {settings.app.error
               ? <span className="form-error">{sentence(`Machinist cannot reach the GitHub App: ${settings.app.error}`)}</span>
@@ -238,12 +241,12 @@ export function GitHubPage({ onSignedOut }) {
           </Fact>
           : <Fact name="GitHub App" hint="Set github.app in config.yaml so each run gets a token for its repository alone, and commits as the app.">
             <span className="settings-inline"><OnOff on={false} labels={["Set", "Not set"]} /><DocsLink href={`${docs}github-app.md`}>Read how</DocsLink></span>
-          </Fact>}
+          </Fact>)}
         <Fact name="Auto-merge" hint={settings.auto_merge ? "github.auto_merge: merges low-risk pull requests once checks, review, and the merge gate pass." : "github.auto_merge is false (observe mode): the merge gate still evaluates and comments on every pull request, and nothing merges automatically."}>
           <OnOff on={settings.auto_merge} labels={["On", "Observe mode"]} />
         </Fact>
       </Facts>
-      <section className="settings-section" aria-labelledby="github-issues-title">
+      {onGitHub && <section className="settings-section" aria-labelledby="github-issues-title">
         <div className="section-head">
           <h2 id="github-issues-title" className="chart-title">GitHub Issues</h2>
           <OnOff on={Boolean(issues?.enabled)} />
@@ -269,7 +272,7 @@ export function GitHubPage({ onSignedOut }) {
             Off. Add a <code>github_issues</code> section to config.yaml with <code>allowed_users</code> and run <code>machinist reload</code> to start jobs from labeled GitHub issues.{" "}
             <DocsLink href={issues?.docs || `${docs}github-issues.md#set-it-up`}>Read the setup guide</DocsLink>
           </p>}
-      </section>
+      </section>}
       <section className="settings-section" aria-labelledby="branches-title">
         <h2 id="branches-title" className="chart-title">Default branches</h2>
         <p className="page-note">Branch protection is what stops a pull request merging before its checks pass. Machinist does not change it.</p>

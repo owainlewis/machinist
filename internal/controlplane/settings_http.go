@@ -141,12 +141,12 @@ func (s *Server) githubSettings(w http.ResponseWriter, r *http.Request, _ string
 	writeJSON(w, http.StatusOK, settings)
 }
 
-// repositoryAccess asks GitHub about one repository and says what to watch for.
+// repositoryAccess asks the forge about one repository and says what to watch for.
 func (s *Server) repositoryAccess(ctx context.Context, repository string, autoMerge, refresh bool) RepositoryAccess {
 	view := RepositoryAccess{Repo: repository, Warnings: []string{}}
 	access, err := s.repoAccess(ctx, repository, refresh)
 	if err != nil {
-		view.Problem = "Machinist could not read this repository from GitHub: " + err.Error()
+		view.Problem = "Machinist could not read this repository from " + s.site.Resolved().Name() + ": " + err.Error()
 		return view
 	}
 	view.DefaultBranch, view.Protected, view.Admin = access.DefaultBranch, access.Protected, access.Admin

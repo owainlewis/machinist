@@ -206,7 +206,7 @@ The cluster needs a `gvisor` RuntimeClass and a CNI that enforces NetworkPolicy.
     ```
 
 Kubernetes runners have no `login` option. To allow more hosts, such as a private package
-registry, add them to `allowed_hosts` and run `kubernetes install` again.
+registry, or a [Gitea](gitea.md) server on port 443 at a public address, add them to `allowed_hosts` and run `kubernetes install` again.
 
 ### Running the runner in the cluster
 

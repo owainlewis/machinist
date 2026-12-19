@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
@@ -691,5 +692,14 @@ func TestAssignFailureMessagesEndWithOneFullStop(t *testing.T) {
 				t.Fatalf("message = %q", message)
 			}
 		})
+	}
+}
+
+func TestBotEmailFollowsTheForge(t *testing.T) {
+	if got := BotEmail(forge.Site{}, "bot"); got != "bot@users.noreply.github.com" {
+		t.Errorf("GitHub: %q", got)
+	}
+	if got := BotEmail(forge.Site{Kind: forge.KindGitea, URL: "https://git.example.com:3000/gitea"}, "bot"); got != "bot@noreply.git.example.com" {
+		t.Errorf("Gitea: %q", got)
 	}
 }

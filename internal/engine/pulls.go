@@ -234,7 +234,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		watchForLook.Hold = "auto-merge is off"
 	}
 	guarded := &guardedPull{inner: e.PullRequests(ticket.Repo, number), store: e.Store, ticket: ticket}
-	look, err := ship.LookOnce(ctx, guarded, watchForLook, e.now())
+	look, err := ship.LookOnce(ctx, e.Site, guarded, watchForLook, e.now())
 	if guarded.stopped || errors.Is(err, errShippingStopped) {
 		return nil
 	}

@@ -26,6 +26,11 @@ type PollRequest struct {
 	Probed bool   `json:"probed,omitempty"`
 	Kind   string `json:"kind,omitempty"`
 	Slots  int    `json:"slots,omitempty"`
+	// Forges are the kinds of forge this runner can work on, such as
+	// "github" and "gitea". A runner from before forges had kinds sends none,
+	// and gets no work from a control plane on another forge than GitHub:
+	// it would clone from github.com and send the token there.
+	Forges []string `json:"forges,omitempty"`
 }
 
 type HeartbeatResponse struct {
