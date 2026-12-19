@@ -1,0 +1,135 @@
+# Engineering Spec: Gitea as a forge
+
+* **Status:** Proposed
+* **Date:** 2026-12-19
+* **Scope:** This fork only. Upstream lists forges other than GitHub as a non-goal
+  ([redesign](machinist-redesign.md)), so this work keeps GitHub the default and unchanged to
+  keep upstream merges manageable.
+* **Tracking:** The [slices](#slices) checklist below. Each PR ticks its slice.
+
+## Problem
+
+A person who hosts code on Gitea cannot use Machinist. Every forge call goes through the `gh`
+CLI, which only talks to github.com and GitHub Enterprise Server:
+
+- The control plane: `internal/ghclient` covers find, view, merge and update-branch for pull
+  requests, plus checks, reviews, issues, comments, repository access and commits.
+- The runner: `machinist merge` in `internal/ship/merge.go`.
+- The factory: `gh repo clone` in `checkout.sh` and `gh pr create` in `agents/publish.md`.
+
+Git sign-in (`internal/githubauth`) and about ten URL builders hardcode `github.com`.
+
+## Outcome
+
+With `forge: {kind: gitea, url: https://git.example.com}` set and a bot user's token in
+`GH_TOKEN`, a job started from the web app on a Gitea repository:
+
+- clones the repository,
+- pushes `machinist/<job id>`,
+- opens a pull request,
+- posts the merge-gate verdict and labels,
+- auto-merges once the commit statuses pass.
+
+PR Steward then updates a branch that is behind and queues a fix run on a conflict or a failed
+check. Links in the web app, MCP and notifications point at the Gitea host.
+
+Two failure cases:
+
+- **Unreachable host or bad token.** The Settings setup checks report it, and no job starts.
+- **Rejected merge** (branch protection, or a stale head). The pull request stays open in
+  **Review** as `Needs you`, with Gitea's reason.
+
+Existing GitHub configurations behave exactly as before.
+
+## Design
+
+- **Forge selection.** Each install has one forge. `forge.kind` is `github` (the default) or
+  `gitea`. `forge.url` is the web base URL, and the API is `<url>/api/v1`. Repositories stay
+  `owner/name`. Mixing forges per project is out of scope.
+- **`internal/forge` package.** It holds:
+  - The `Forge` interface, covering every operation `ghclient` and `machinist merge` use today,
+    plus opening or updating a pull request.
+  - Neutral states: `MergeState` (`clean`, `behind`, `conflict`, `unknown`) and `CheckState`
+    (`pass`, `fail`, `pending`).
+  - Typed errors: `NotFound`, `RateLimit`, `Transient`, `Auth`, `Refused`.
+
+  `ghclient` becomes the GitHub implementation. The engine, `ship.Watch`, intake, the setup page
+  and the CLI depend only on `forge`.
+- **Gitea implementation** (`internal/forge/gitea`). It uses `net/http` against API v1 with
+  `Authorization: token`. Each operation maps as follows:
+
+  | Operation | Gitea API |
+  | --- | --- |
+  | Find PR by branch | `GET /repos/{r}/pulls?state=all`, filtered by `head.ref` and same-repo |
+  | Merge state | `mergeable == false` → `conflict`. PR `base.sha` ≠ base branch head → `behind` |
+  | Checks | `GET /repos/{r}/commits/{sha}/status` (Actions reports here) |
+  | Merge | `POST /pulls/{n}/merge` with `head_commit_id` and `delete_branch_after_merge` |
+  | Update branch | `POST /pulls/{n}/update` |
+  | Commit diff for scorers | `GET /repos/{r}/git/commits/{sha}.diff` |
+  | Token scopes | Not available. The check is skipped |
+- **Credentials.** Gitea has no GitHub App, so runs use the runner's `GH_TOKEN`, which is the
+  existing PAT fallback (`runner.RunToken`). This works best with a dedicated bot user that can
+  reach only the Machinist repositories. It is weaker isolation than per-repository App tokens.
+  SECURITY.md must say so.
+- **Git sign-in and URLs.**
+  - `githubauth.GitHubEnvironment` takes the forge host for the credential helper, `insteadOf`
+    and `GH_HOST`.
+  - A single `forge.WebURL` builds every pull request, issue and repository link.
+  - The API returns `pr_url`, so the UI stops building github.com links itself.
+- **Runner commands.** A new `machinist pr open` creates or updates the branch's pull request
+  through `forge`, and `machinist merge` moves to `forge`. The example factory then uses only
+  `git` and `machinist`, the same for both forges.
+- **Smaller changes.**
+  - The merge-gate tripwire also watches `.gitea/workflows/`.
+  - The Kubernetes allowlist and isolation probe use the forge host.
+  - GitHub App, GitHub OAuth and GitHub Issues stay GitHub-only. Setup hides them for Gitea.
+
+## Slices
+
+Each slice is one PR that passes `just check`.
+
+- [ ] **1. Forge interface.**
+  - Add `internal/forge` (interface, neutral states, typed errors). Adapt `ghclient` to it.
+  - Switch `controlplane/server.go`, `github_cache.go`, `sources/intake.go`, `engine` and
+    `ship/watch.go` to it.
+  - *Accept:* the existing suite, including `fakegh` and e2e, passes with no test semantics
+    changed. No `ghclient` import remains outside `forge`.
+- [ ] **2. Forge config, host-aware git auth and URLs.**
+  - Add `forge.kind`/`forge.url` with validation. Use `forge.WebURL` everywhere. The API
+    returns `pr_url`, and the UI uses it.
+  - Thread the host through `githubauth` and `agentrunner/check.go`.
+  - *Accept:* tests show git credentials answer only for the configured host and repository,
+    and a Gitea config yields Gitea links in the API, MCP and notifications.
+- [ ] **3. `machinist pr open`, and `machinist merge` on `forge`.**
+  - Update `checkout.sh` (`git clone`), `agents/publish.md` and the RSI pipelines.
+  - *Accept:* e2e passes on the GitHub fake with no `gh` call from the factory.
+- [ ] **4. Gitea client.**
+  - Add `internal/forge/gitea` with an `httptest` fake. Shared contract tests run against both
+    implementations.
+  - *Accept:* the contract tests cover every `MergeState`, every `CheckState`, a stale-head
+    merge refusal, pagination and error classification.
+- [ ] **5. Wiring, setup and docs.**
+  - Build the Gitea forge from config. Setup checks verify token, repository access and branch
+    protection, and hide App, OAuth and Issues.
+  - Update the tripwire for `.gitea/workflows/` and the Kubernetes allowlist and probe.
+  - Docs: `docs/gitea.md`, `docs/configuration.md`, SECURITY.md (bot token model).
+  - *Accept:* the manual end-to-end check below passes.
+- [ ] **6. Later, optional:** a Gitea Issues source, Gitea OAuth sign-in (`oauth_transactions.provider`), and mixed forges.
+
+## Verification
+
+For slices 1–4, run `just check`.
+
+For slice 5, an end-to-end run against a throwaway Gitea:
+
+1. Set up:
+   - Run `docker run gitea/gitea`, with an Actions runner.
+   - Create a bot user, a token and a repository with a passing workflow and branch protection.
+   - Set `forge.url`, `github.auto_merge: true` and `GH_TOKEN`.
+2. Start the control plane and a local runner, then start a job from the web app. Confirm:
+   - clone, push and pull request,
+   - merge-gate comment and labels,
+   - checks pass, then auto-merge, then `done`.
+3. Push to the base branch while a PR waits. Confirm Steward updates the branch.
+4. Create a conflict. Confirm Steward queues a fix run.
+5. Revoke the token. Confirm the setup check fails and no job starts.
