@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { redirectFor, routeFromHash, settingsHref } from "@/routes";
 import { createStatusLoader } from "@/status-loader";
 import { api, SignedOutError } from "./api.js";
+import { setForge } from "./jobs.js";
 import { clearSettingsCache, defaultSettingsPage } from "./settings.js";
 import { settingsNeedAttention, shouldOpenSetup } from "./setup.js";
 import { isNewJobShortcut } from "./shortcuts.js";
@@ -155,6 +156,7 @@ function App() {
         return;
       }
       const me = await api("/api/v1/me");
+      setForge(me?.forge);
       const nextRole = me?.role || "admin";
       setSession({ checked: true, signedIn: true, me });
       setRoute(routeFromHash(followRedirect(nextRole), nextRole));

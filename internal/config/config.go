@@ -17,6 +17,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
@@ -437,17 +438,30 @@ type Notify struct {
 	Webhook string `yaml:"webhook"`
 }
 
+// Forge is the service that hosts the repositories Machinist works on. It is
+// github.com unless kind names another forge and url says where it is.
+type Forge struct {
+	Kind string `yaml:"kind"`
+	URL  string `yaml:"url"`
+}
+
 type Config struct {
 	Server       Server       `yaml:"server"`
 	Auth         Auth         `yaml:"auth"`
+	Forge        Forge        `yaml:"forge"`
 	GitHub       GitHub       `yaml:"github"`
 	GitHubIssues GitHubIssues `yaml:"github_issues"`
 	Linear       Linear       `yaml:"linear"`
 	Notify       Notify       `yaml:"notify"`
 	path         string
+	site         forge.Site
 }
 
 func (c Config) Path() string { return c.path }
+
+// Site is the forge the repositories live on: github.com unless forge says
+// otherwise.
+func (c Config) Site() forge.Site { return c.site.Resolved() }
 
 func LoadConfig(path string) (Config, error) {
 	if path == "" {
@@ -471,6 +485,10 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 	machinistConfig.Auth, err = applyAuthDefaults(machinistConfig.Auth, os.Getenv)
+	if err != nil {
+		return Config{}, err
+	}
+	machinistConfig.site, err = forge.NewSite(forge.Kind(strings.TrimSpace(machinistConfig.Forge.Kind)), strings.TrimSpace(machinistConfig.Forge.URL))
 	if err != nil {
 		return Config{}, err
 	}

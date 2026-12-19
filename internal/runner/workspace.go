@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/githubauth"
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/protocol"
@@ -53,15 +54,26 @@ type Workspace struct {
 	Control     string
 	Environment []string
 
-	// githubRepository records the repository configured by PrepareWorkspace so
-	// checkpoint restoration can apply scoped GitHub HTTPS credentials for git
-	// fetch without trusting ambient GIT_CONFIG_* overrides.
+	// githubRepository and site record the repository and forge configured
+	// by PrepareWorkspace so checkpoint restoration can apply scoped HTTPS
+	// credentials for git fetch without trusting ambient GIT_CONFIG_*
+	// overrides.
 	githubRepository string
+	site             forge.Site
 }
 
 // PrepareWorkspace makes an empty workspace and writes the prompt beside it.
 // Nothing is cloned: checking out a repository is a step like any other.
 func PrepareWorkspace(options WorkspaceOptions) (Workspace, error) {
+	if options.Request.Forge != (forge.Site{}) {
+		// The control plane checked the site; check it again so credentials
+		// are never set up for an address that would not pass that check.
+		site, err := forge.NewSite(options.Request.Forge.Kind, options.Request.Forge.URL)
+		if err != nil {
+			return Workspace{}, fmt.Errorf("run request: %w", err)
+		}
+		options.Request.Forge = site
+	}
 	request := options.Request
 	if err := os.MkdirAll(options.Home, 0o700); err != nil {
 		return Workspace{}, err
@@ -82,6 +94,7 @@ func PrepareWorkspace(options WorkspaceOptions) (Workspace, error) {
 		Directory:        paths[0],
 		Control:          paths[1],
 		githubRepository: request.Repository,
+		site:             request.Forge,
 	}
 	if err := os.WriteFile(filepath.Join(workspace.Control, "prompt.md"), []byte(request.Prompt), 0o600); err != nil {
 		return Workspace{}, err
@@ -179,7 +192,7 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 		environment = append(environment, "MACHINIST_INPUT_"+strings.ToUpper(name)+"="+value)
 	}
 	if request.Repository != "" {
-		github, err := githubauth.GitHubEnvironment(options.GitHubToken, request.Repository)
+		github, err := githubauth.Environment(request.Forge, options.GitHubToken, request.Repository)
 		if err != nil {
 			return nil, err
 		}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { boardDoneLimit, boardOf, failureReason, filterJobs, formatDuration, isFinished, isWaitingForCI, linkParts, listPageSize, jobState, mergeGate, mergeGateDecision, mergeGateRisk, newestFirst, noPullRequest, orderSources, paginationOf, prChip, prLink, prState, prSummary, normalizeRepos, quickCounts, repoFilterLabel, reposOf, runningJobs, runningTickets, sourceLabel, sourceLink, sourceLinkText, sourcesOf, stateLabels, ticketsPath } from "./jobs.js";
+import { boardDoneLimit, boardOf, failureReason, filterJobs, formatDuration, isFinished, isWaitingForCI, linkParts, listPageSize, jobState, mergeGate, mergeGateDecision, mergeGateRisk, newestFirst, noPullRequest, orderSources, paginationOf, prChip, prLink, prState, setForge, prSummary, normalizeRepos, quickCounts, repoFilterLabel, reposOf, runningJobs, runningTickets, sourceLabel, sourceLink, sourceLinkText, sourcesOf, stateLabels, ticketsPath } from "./jobs.js";
 
 test("ticket states read as the UI's job states, keeping waiting and pr_ready distinct from done", () => {
   assert.equal(jobState({ state: "working" }), "queued");
@@ -46,6 +46,20 @@ test("a job a runner holds is running", () => {
 test("helpers", () => {
   assert.equal(prLink({ repo: "owner/repo", pr_number: 4 }), "https://github.com/owner/repo/pull/4");
   assert.equal(prLink({ repo: "owner/repo" }), "");
+  setForge({ kind: "gitea", url: "https://git.example.com/" });
+  try {
+    assert.equal(prLink({ repo: "owner/repo", pr_number: 4 }), "https://git.example.com/owner/repo/pulls/4");
+    assert.equal(sourceLinkText("https://git.example.com/owner/repo/issues/2"), "Open in Gitea");
+  } finally {
+    setForge(undefined);
+  }
+  assert.equal(prLink({ repo: "owner/repo", pr_number: 4 }), "https://github.com/owner/repo/pull/4");
+  for (const url of ["javascript:alert(1)", "https://", "not a url"]) {
+    setForge({ kind: "gitea", url });
+    assert.equal(prLink({ repo: "owner/repo", pr_number: 4 }), "https://github.com/owner/repo/pull/4");
+    assert.equal(sourceLinkText("https://git.example.com/o/r"), "Open in git.example.com");
+  }
+  setForge(undefined);
   assert.equal(formatDuration(5088), "5s");
   assert.equal(formatDuration(125000), "2m 5s");
   assert.equal(formatDuration(undefined), "");

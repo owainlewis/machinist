@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
@@ -591,5 +592,42 @@ func TestMultiStepRunCompletesAfterEarlyStepTriggersOutputTruncation(t *testing.
 	}
 	if completedSteps != len(stepNames) {
 		t.Fatalf("run.completed events = %d, want %d", completedSteps, len(stepNames))
+	}
+}
+
+func TestStepsSeeTheForge(t *testing.T) {
+	for name, tc := range map[string]struct {
+		site forge.Site
+		want string
+	}{
+		"github by default": {forge.Site{}, "github|https://github.com|owner/repo"},
+		"gitea":             {forge.Site{Kind: forge.KindGitea, URL: "https://git.example.com"}, "gitea|https://git.example.com|owner/repo"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			request := stepsRequest(Step{Name: "look", Run: `printf '%s|%s|%s' "$MACHINIST_FORGE_KIND" "$MACHINIST_FORGE_URL" "$MACHINIST_GITHUB_REPOSITORY" > out`})
+			request.Forge = tc.site
+			result, workspace := run(t, request)
+			if result.State != StateSucceeded {
+				t.Fatalf("result = %+v", result)
+			}
+			if out, err := os.ReadFile(filepath.Join(workspace.Directory, "out")); err != nil || string(out) != tc.want {
+				t.Fatalf("out = %q, err = %v", out, err)
+			}
+		})
+	}
+}
+
+func TestPrepareWorkspaceRejectsAnInvalidForge(t *testing.T) {
+	for _, site := range []forge.Site{
+		{Kind: forge.KindGitHub, URL: "https://evil.example"},
+		{Kind: forge.KindGitea, URL: "http://git.example.com"},
+		{Kind: "gitlab", URL: "https://gitlab.com"},
+	} {
+		request := stepsRequest()
+		request.Forge = site
+		root := t.TempDir()
+		if _, err := PrepareWorkspace(WorkspaceOptions{Request: request, Root: root, GitHubToken: "token", Home: filepath.Join(root, "home")}); err == nil || !strings.Contains(err.Error(), "forge") {
+			t.Errorf("site %+v: err = %v", site, err)
+		}
 	}
 }

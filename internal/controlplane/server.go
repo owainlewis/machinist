@@ -55,6 +55,8 @@ type Server struct {
 	engine   *engine.Engine
 	client   *ghclient.Client
 	forge    forge.Forge
+	// site is where the repositories live. It changes only on restart.
+	site     forge.Site
 	intake   *sources.Intake
 	schedule *sources.Schedule
 	version  string
@@ -170,6 +172,10 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	if machinistConfig.GitHub.Handle == "" {
 		return nil, errors.New("github.handle is required")
 	}
+	site := machinistConfig.Site()
+	if !site.IsGitHub() {
+		return nil, fmt.Errorf("forge.kind %s: Machinist cannot work on %s repositories yet; see docs/designs/gitea-forge.md", site.Kind, site.Name())
+	}
 	if err := validateAuthStartup(machinistConfig); err != nil {
 		return nil, err
 	}
@@ -198,6 +204,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	}
 	intake := &sources.Intake{
 		Forge:         repositories,
+		Site:          site,
 		Store:         store,
 		DefaultPreset: machinistConfig.Server.EffectiveDefaultPipeline(),
 		Repositories:  machinistConfig.GitHub.Repositories,
@@ -236,6 +243,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 			return tk, created, err
 		},
 		PublicURL:   machinistConfig.Server.PublicURL,
+		Site:        site,
 		GitHubToken: tokens,
 		Identity:    identity,
 		Log:         log,
@@ -261,6 +269,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		engine:              ticketEngine,
 		client:              client,
 		forge:               repositories,
+		site:                site,
 		intake:              intake,
 		schedule:            schedule,
 		version:             version,
@@ -376,6 +385,7 @@ func linearPoller(ctx context.Context, machinistConfig config.Config, loaded *fa
 		Interval:       linear.Poll,
 		MaxJobsPerHour: linear.MaxJobsPerHour,
 		PublicURL:      machinistConfig.Server.PublicURL,
+		Site:           machinistConfig.Site(),
 		Log:            log,
 	}, nil
 }
@@ -453,6 +463,7 @@ func githubIssuesPoller(machinistConfig config.Config, loaded *factory.Factory, 
 		Interval:       ghIssues.PollInterval(),
 		MaxJobsPerHour: ghIssues.EffectiveMaxJobsPerHour(),
 		PublicURL:      machinistConfig.Server.PublicURL,
+		Site:           machinistConfig.Site(),
 		Log:            log,
 	}, nil
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/githubauth"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
@@ -278,7 +279,7 @@ func checkpointGitEnv(base []string) []string {
 // checkpointFetchGitEnv builds the git environment used when checkpoint
 // restoration must fetch a missing base commit from origin. Starting from the
 // already-sanitized checkpoint environment, it re-applies only the workspace's
-// scoped GitHub HTTPS credential config so ambient repository pointers and
+// scoped forge HTTPS credential config so ambient repository pointers and
 // GIT_CONFIG_* overrides never leak into fetch commands.
 func checkpointFetchGitEnv(sanitized []string, workspace Workspace) []string {
 	githubEnv := scopedGitHubFetchEnv(workspace, sanitized)
@@ -294,7 +295,7 @@ func scopedGitHubFetchEnv(workspace Workspace, sanitized []string) []string {
 		return nil
 	}
 	if workspace.githubRepository != "" {
-		githubEnv, err := githubauth.GitHubEnvironment(token, workspace.githubRepository)
+		githubEnv, err := githubauth.Environment(workspace.site, token, workspace.githubRepository)
 		if err != nil {
 			return nil
 		}
@@ -304,7 +305,14 @@ func scopedGitHubFetchEnv(workspace Workspace, sanitized []string) []string {
 	if repo == "" {
 		return nil
 	}
-	githubEnv, err := githubauth.GitHubEnvironment(token, repo)
+	var site forge.Site
+	if address := lastEnvValue(sanitized, "MACHINIST_FORGE_URL"); address != "" {
+		var err error
+		if site, err = forge.NewSite(forge.Kind(lastEnvValue(sanitized, "MACHINIST_FORGE_KIND")), address); err != nil {
+			return nil
+		}
+	}
+	githubEnv, err := githubauth.Environment(site, token, repo)
 	if err != nil || !hasMatchingGitConfig(workspace.Environment, githubEnv) {
 		return nil
 	}

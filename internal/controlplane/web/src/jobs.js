@@ -45,7 +45,7 @@ export function isFinished(state) {
 
 const prStateLabels = { open: "Open", merged: "Merged", closed: "Closed" };
 
-// prState is what Machinist last read about the job's pull request on GitHub:
+// prState is what Machinist last read about the job's pull request on the forge:
 // Open, Merged or Closed. A job from before Machinist tracked it says nothing.
 export function prState(ticket) {
   return ticket?.pr_number ? prStateLabels[ticket.pr_state] || "" : "";
@@ -64,8 +64,31 @@ export function noPullRequest(state) {
   return isFinished(state) ? "None" : "None yet";
 }
 
+// forge is where the control plane's repositories live, from /api/v1/me.
+// Until that arrives, and for an older control plane, it is github.com.
+const github = { kind: "github", url: "https://github.com", host: "github.com" };
+let forge = github;
+
+export function setForge(site) {
+  forge = github;
+  if (!site?.url) return;
+  try {
+    const parsed = new URL(site.url);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return;
+    forge = { kind: site.kind || "github", url: site.url.replace(/\/+$/, ""), host: parsed.hostname };
+  } catch {
+    // An address that does not parse leaves links on github.com.
+  }
+}
+
+export function forgeName() {
+  return forge.kind === "gitea" ? "Gitea" : "GitHub";
+}
+
 export function prLink(ticket) {
-  return ticket?.pr_number ? `https://github.com/${ticket.repo}/pull/${ticket.pr_number}` : "";
+  if (!ticket?.pr_number) return "";
+  const page = forge.kind === "gitea" ? "pulls" : "pull";
+  return `${forge.url}/${ticket.repo}/${page}/${ticket.pr_number}`;
 }
 
 // The jobs a runner holds now.
@@ -186,6 +209,7 @@ const siteNames = { "linear.app": "Linear", "github.com": "GitHub", "atlassian.n
 export function sourceLinkText(link) {
   let host;
   try { host = new URL(link).hostname.replace(/^www\./, ""); } catch { return "Open the original"; }
+  if (forge.kind !== "github" && host === forge.host) return `Open in ${forgeName()}`;
   const site = Object.keys(siteNames).find(name => host === name || host.endsWith(`.${name}`));
   return `Open in ${site ? siteNames[site] : host}`;
 }
@@ -301,7 +325,7 @@ export function quickCounts(tickets = [], source = "", running = new Set(), repo
 }
 
 // prChip is what a job's pull request chip shows: its number, its state on
-// GitHub, and where it links. A job without a pull request has none.
+// the forge, and where it links. A job without a pull request has none.
 export function prChip(ticket) {
   if (!ticket?.pr_number) return null;
   const state = prStateLabels[ticket.pr_state] ? ticket.pr_state : "";

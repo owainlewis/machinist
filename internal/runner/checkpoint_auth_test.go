@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/githubauth"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
@@ -757,7 +758,7 @@ grep -q "^isolated change$" README.md
 	})
 
 	t.Run("manual Workspace preserves only exact githubauth config and strips ambient overrides", func(t *testing.T) {
-		ghEnv, err := githubauth.GitHubEnvironment("ghs_manual_tok", "owner/repo")
+		ghEnv, err := githubauth.Environment(forge.Site{}, "ghs_manual_tok", "owner/repo")
 		if err != nil {
 			t.Fatal(err)
 		}

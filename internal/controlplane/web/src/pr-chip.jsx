@@ -4,7 +4,7 @@ import { prChip } from "./jobs.js";
 
 const icons = { open: GitPullRequest, merged: GitMerge, closed: GitPullRequestClosed };
 
-// PRChip is a job's pull request as a chip that links to it on GitHub, coloured
+// PRChip is a job's pull request as a chip that links to it on the forge, coloured
 // by whether it is open, merged or closed.
 export function PRChip({ ticket }) {
   const chip = prChip(ticket);

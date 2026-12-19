@@ -32,10 +32,10 @@ type Classified interface {
 	ForgeErrorKind() ErrorKind
 }
 
-// Kind returns err's kind. Context cancellation and deadlines are
+// Classify returns err's kind. Context cancellation and deadlines are
 // transient. An error no forge client classified is ErrorFailed, unless
 // its text plainly reports a rate limit or a network failure.
-func Kind(err error) ErrorKind {
+func Classify(err error) ErrorKind {
 	if err == nil {
 		return ""
 	}
@@ -57,22 +57,22 @@ func Kind(err error) ErrorKind {
 }
 
 // IsNotFound reports whether the forge said the thing does not exist.
-func IsNotFound(err error) bool { return Kind(err) == ErrorNotFound }
+func IsNotFound(err error) bool { return Classify(err) == ErrorNotFound }
 
 // IsRateLimit reports whether err is a forge rate limit.
-func IsRateLimit(err error) bool { return Kind(err) == ErrorRateLimit }
+func IsRateLimit(err error) bool { return Classify(err) == ErrorRateLimit }
 
 // IsTransient reports whether err may pass on retry rather than being the
 // forge's refusal.
 func IsTransient(err error) bool {
-	kind := Kind(err)
+	kind := Classify(err)
 	return kind == ErrorTransient || kind == ErrorRateLimit
 }
 
 // IsPermanent reports whether the forge refused the request in a way that
 // retrying will not change.
 func IsPermanent(err error) bool {
-	kind := Kind(err)
+	kind := Classify(err)
 	return kind == ErrorNotFound || kind == ErrorRefused
 }
 

@@ -233,8 +233,7 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request, tokenName st
 	if !decodeJSON(w, r, 4<<10, &request) {
 		return
 	}
-	repository := strings.TrimSpace(request.Repo)
-	repository = strings.TrimSuffix(strings.TrimPrefix(repository, "https://github.com/"), "/")
+	repository := s.site.Repository(request.Repo)
 	if !githubauth.ValidRepositoryName(repository) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("%q is not a repository name like owner/name", request.Repo))
 		return

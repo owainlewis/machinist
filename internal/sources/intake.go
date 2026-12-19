@@ -33,7 +33,10 @@ type AssignRequest struct {
 
 // Intake is the one way the Assign box, the run API and schedules create tickets.
 type Intake struct {
-	Forge         forge.Forge
+	Forge forge.Forge
+	// Site is where Forge's repositories live, for issue links. The zero
+	// Site is github.com.
+	Site          forge.Site
 	Store         *tickets.Store
 	DefaultPreset string
 	Repositories  []string
@@ -169,7 +172,7 @@ func (i *Intake) Assign(ctx context.Context, request AssignRequest, by string) (
 			return tickets.Ticket{}, false, invalid("%d is a pull request, not an issue", request.IssueNumber)
 		}
 		ticket.IssueNumber, ticket.Title = request.IssueNumber, issue.Title
-		ticket.SourceURL = tickets.GitHubIssueURL(repository, request.IssueNumber)
+		ticket.SourceURL = i.Site.IssueURL(repository, request.IssueNumber)
 		ticket.Body = issueText(issue, by, "Work on this issue.")
 	}
 	return i.Store.CreateTicket(ctx, ticket)

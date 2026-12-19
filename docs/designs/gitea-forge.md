@@ -97,12 +97,17 @@ Each slice is one PR that passes `just check`.
   - *Accept:* the existing suite, including `fakegh` and e2e, passes with no test semantics
     changed. Outside `forge/github`, only the control plane's composition root (which also
     wires GitHub App tokens) and the runner's GitHub token-scope check import `ghclient`.
-- [ ] **2. Forge config, host-aware git auth and URLs.**
-  - Add `forge.kind`/`forge.url` with validation. Use `forge.WebURL` everywhere. The API
-    returns `pr_url`, and the UI uses it.
-  - Thread the host through `githubauth` and `agentrunner/check.go`.
+- [x] **2. Forge config, host-aware git auth and URLs.**
+  - Add `forge.kind`/`forge.url`, validated by `forge.NewSite`: GitHub is github.com only, and
+    Gitea needs https (or http on localhost).
+  - `forge.Site` builds every pull request and issue link for the engine, the tracker
+    comments, MCP and intake. `/api/v1/me` names the forge, and the UI builds its links from it.
+  - Runs carry the site (`RunRequest.Forge`), so steps see `MACHINIST_FORGE_KIND` and
+    `MACHINIST_FORGE_URL`. The credential helper answers only for the forge's scheme, host and
+    port, and the repository's path under the forge.
+  - The control plane refuses `forge.kind: gitea` at startup until slice 5 wires it.
   - *Accept:* tests show git credentials answer only for the configured host and repository,
-    and a Gitea config yields Gitea links in the API, MCP and notifications.
+    and a Gitea site yields Gitea links in the engine, tracker, MCP, `/api/v1/me` and the UI.
 - [ ] **3. `machinist pr open`, and `machinist merge` on `forge`.**
   - Update `checkout.sh` (`git clone`), `agents/publish.md` and the RSI pipelines.
   - *Accept:* e2e passes on the GitHub fake with no `gh` call from the factory.
@@ -115,6 +120,12 @@ Each slice is one PR that passes `just check`.
   - Build the Gitea forge from config. Setup checks verify token, repository access and branch
     protection, and hide App, OAuth and Issues.
   - Update the tripwire for `.gitea/workflows/` and the Kubernetes allowlist and probe.
+  - Assign Gitea runs only to runners that understand `RunRequest.Forge`. An older runner
+    would set up github.com credentials, and its clone would fail with a confusing error.
+  - `machinist runner check` learns the forge, which it does not know yet, so it checks
+    github.com.
+  - Name the configured forge in user-facing copy: the new-job page ("Connect at least one
+    GitHub repository") and Settings.
   - Name the configured forge in the watcher's messages ("GitHub refused the merge", "GitHub
     could not update the branch", "GitHub did not finish computing…").
   - Docs: `docs/gitea.md`, `docs/configuration.md`, SECURITY.md (bot token model).

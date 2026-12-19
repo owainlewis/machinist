@@ -55,7 +55,7 @@ func sourceLinkOf(origin, repo string, issue int, prompt string) string {
 		return ""
 	case OriginAPI:
 		if issue > 0 {
-			return GitHubIssueURL(repo, issue)
+			return legacyGitHubIssueURL(repo, issue)
 		}
 		return ""
 	}
@@ -65,8 +65,9 @@ func sourceLinkOf(origin, repo string, issue int, prompt string) string {
 	return ""
 }
 
-// GitHubIssueURL links to an issue on GitHub.
-func GitHubIssueURL(repo string, issue int) string {
+// legacyGitHubIssueURL links to an issue on GitHub, for jobs recorded before
+// Machinist kept source links, when GitHub was its only forge.
+func legacyGitHubIssueURL(repo string, issue int) string {
 	return fmt.Sprintf("https://github.com/%s/issues/%d", repo, issue)
 }
 

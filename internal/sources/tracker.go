@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -341,9 +342,12 @@ type Poller struct {
 	// PublicURL is the control plane's base URL, used to link to jobs in
 	// tracker comments (such as gate approval alerts).
 	PublicURL string
-	Log       io.Writer
-	now       func() time.Time
-	sleep     func(context.Context, time.Duration) bool
+	// Site is the forge the repositories live on, for pull request links.
+	// The zero Site is github.com.
+	Site  forge.Site
+	Log   io.Writer
+	now   func() time.Time
+	sleep func(context.Context, time.Duration) bool
 
 	mu      sync.Mutex
 	started []time.Time
@@ -843,7 +847,7 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 		}
 	}
 	if job.PRNumber > 0 {
-		link := fmt.Sprintf("https://github.com/%s/pull/%d", job.Repo, job.PRNumber)
+		link := p.Site.PullRequestURL(job.Repo, job.PRNumber)
 		if err := report(tickets.ReportPR, func() error { return p.Tracker.Comment(ctx, issue, "Machinist opened a pull request: "+link) }); err != nil {
 			return fmt.Errorf("comment the pull request: %w", err)
 		}
@@ -854,7 +858,7 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 			return fmt.Errorf("move to Done: %w", err)
 		}
 	case tickets.PRClosed:
-		link := fmt.Sprintf("https://github.com/%s/pull/%d", job.Repo, job.PRNumber)
+		link := p.Site.PullRequestURL(job.Repo, job.PRNumber)
 		if err := report(tickets.ReportClosed, func() error {
 			return p.Tracker.Comment(ctx, issue, "Machinist's pull request was closed without merging: "+link)
 		}); err != nil {

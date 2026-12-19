@@ -16,7 +16,7 @@ import (
 )
 
 // checkStep proves a step can reach the repository with the runner's token.
-const checkStep = `git ls-remote "https://github.com/$MACHINIST_REPO.git" HEAD > /dev/null`
+const checkStep = `git ls-remote "$MACHINIST_FORGE_URL/$MACHINIST_REPO.git" HEAD > /dev/null`
 
 // Check runs one real step on this runner and prints whether it worked.
 func Check(ctx context.Context, executor Executor, runnerConfig config.Runner, repository string, output io.Writer) error {

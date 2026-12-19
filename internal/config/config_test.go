@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/owainlewis/machinist/internal/forge"
 )
 
 func writeTestFile(t *testing.T, path, body string) {
@@ -36,6 +38,9 @@ func TestLoadConfigAppliesDefaults(t *testing.T) {
 	if !loaded.GitHub.AutoMerges() {
 		t.Fatal("auto-merge is off by default")
 	}
+	if loaded.Site() != forge.GitHub() {
+		t.Fatalf("forge default = %+v, want github.com", loaded.Site())
+	}
 	if loaded.GitHub.StewardRetryLimit() != DefaultStewardRetries {
 		t.Fatalf("steward_retries default = %d, want %d", loaded.GitHub.StewardRetryLimit(), DefaultStewardRetries)
 	}
@@ -44,6 +49,18 @@ func TestLoadConfigAppliesDefaults(t *testing.T) {
 	}
 	if server.EffectiveCheckpointRetentionDays() != DefaultCheckpointRetentionDays || server.CheckpointRetention() != 7*24*time.Hour {
 		t.Fatalf("checkpoint retention defaults = (%d, %s)", server.EffectiveCheckpointRetentionDays(), server.CheckpointRetention())
+	}
+}
+
+func TestLoadConfigReadsTheForge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeTestFile(t, path, "forge:\n  kind: gitea\n  url: https://git.example.com/\n")
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (forge.Site{Kind: forge.KindGitea, URL: "https://git.example.com"}); loaded.Site() != want {
+		t.Fatalf("site = %+v, want %+v", loaded.Site(), want)
 	}
 }
 
@@ -152,6 +169,11 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 		{"github:\n  repositories: [owner/..]\n", "github.repositories"},
 		{"github:\n  repositories: [owner/.]\n", "github.repositories"},
 		{"github:\n  steward_retries: -1\n", "github.steward_retries"},
+		{"forge:\n  kind: gitlab\n", "forge.kind"},
+		{"forge:\n  kind: gitea\n", "forge.url is required"},
+		{"forge:\n  kind: gitea\n  url: http://git.example.com\n", "use https"},
+		{"forge:\n  url: https://github.example.com\n", "github.com only"},
+		{"forge:\n  host: git.example.com\n", "unknown key host"},
 		{"github:\n  steward_retries: 6\n", "github.steward_retries"},
 		{"linear:\n  poll_interval: 60s\n", "set projects or teams"},
 		{"linear:\n  max_jobs_per_hour: 5\n", "set projects or teams"},

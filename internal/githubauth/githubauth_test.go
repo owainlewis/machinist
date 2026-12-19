@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/owainlewis/machinist/internal/forge"
 )
 
 func parseEnv(t *testing.T, env []string) map[string]string {
@@ -80,9 +82,9 @@ func TestGitHubEnvironmentValid(t *testing.T) {
 		repository = "owainlewis/machinist"
 	)
 
-	env, err := GitHubEnvironment(token, repository)
+	env, err := Environment(forge.Site{}, token, repository)
 	if err != nil {
-		t.Fatalf("GitHubEnvironment(%q, %q) unexpected error: %v", token, repository, err)
+		t.Fatalf("Environment(%q, %q) unexpected error: %v", token, repository, err)
 	}
 
 	parsed := parseEnv(t, env)
@@ -91,6 +93,8 @@ func TestGitHubEnvironmentValid(t *testing.T) {
 		"GH_TOKEN":                    token,
 		"GITHUB_TOKEN":                token,
 		"GH_HOST":                     "github.com",
+		"MACHINIST_FORGE_KIND":        "github",
+		"MACHINIST_FORGE_URL":         "https://github.com",
 		"MACHINIST_GITHUB_REPOSITORY": repository,
 		"GIT_TERMINAL_PROMPT":         "0",
 		"GIT_ASKPASS":                 "",
@@ -158,7 +162,7 @@ func TestGitHubEnvironmentValidRepositories(t *testing.T) {
 
 	for _, repo := range validRepos {
 		t.Run(repo, func(t *testing.T) {
-			env, err := GitHubEnvironment("ghs_valid_token", repo)
+			env, err := Environment(forge.Site{}, "ghs_valid_token", repo)
 			if err != nil {
 				t.Fatalf("GitHubEnvironment with repo %q returned error: %v", repo, err)
 			}
@@ -192,7 +196,7 @@ func TestGitHubEnvironmentRejectsInvalidTokens(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			env, err := GitHubEnvironment(tc.token, "owner/repo")
+			env, err := Environment(forge.Site{}, tc.token, "owner/repo")
 			if err == nil {
 				t.Fatalf("expected error for token %q, got env %v", tc.token, env)
 			}
@@ -252,7 +256,7 @@ func TestGitHubEnvironmentRejectsInvalidRepositories(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			env, err := GitHubEnvironment("ghs_valid_token", tc.repository)
+			env, err := Environment(forge.Site{}, "ghs_valid_token", tc.repository)
 			if err == nil {
 				t.Fatalf("expected error for repository %q, got env %v", tc.repository, env)
 			}
@@ -288,7 +292,7 @@ func TestCredentialHelperShellSnippetScoping(t *testing.T) {
 		repository = "owainlewis/machinist"
 	)
 
-	env, err := GitHubEnvironment(token, repository)
+	env, err := Environment(forge.Site{}, token, repository)
 	if err != nil {
 		t.Fatalf("GitHubEnvironment error: %v", err)
 	}
@@ -432,7 +436,7 @@ func TestGitCredentialFillResetsGlobalHelpersAndScopesCredentials(t *testing.T) 
 		repository   = "owainlewis/machinist"
 	)
 
-	env, err := GitHubEnvironment(token, repository)
+	env, err := Environment(forge.Site{}, token, repository)
 	if err != nil {
 		t.Fatalf("GitHubEnvironment error: %v", err)
 	}
@@ -558,5 +562,79 @@ func TestGitCredentialFillResetsGlobalHelpersAndScopesCredentials(t *testing.T) 
 	wantInsteadOf := []string{"git@github.com:", "ssh://git@github.com/"}
 	if !slices.Equal(lines, wantInsteadOf) {
 		t.Errorf("url.https://github.com/.insteadOf = %v, want %v", lines, wantInsteadOf)
+	}
+}
+
+func TestEnvironmentForGitea(t *testing.T) {
+	const (
+		token      = "gitea_token_123"
+		repository = "team/app"
+	)
+	site := forge.Site{Kind: forge.KindGitea, URL: "https://git.example.com:3443/gitea"}
+	env, err := Environment(site, token, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed := parseEnv(t, env)
+	if _, ok := parsed["GH_HOST"]; ok {
+		t.Fatal("GH_HOST is set for a Gitea forge")
+	}
+	if parsed["MACHINIST_FORGE_KIND"] != "gitea" || parsed["MACHINIST_FORGE_URL"] != site.URL || parsed["GH_TOKEN"] != token {
+		t.Fatalf("env = %v", parsed)
+	}
+	pairs := parseGitConfig(t, parsed)
+	helper := extractCredentialHelper(t, pairs)
+	wantPairs := [][2]string{
+		{"credential.helper", ""},
+		{"credential.helper", helper},
+		{"credential.https://git.example.com:3443.helper", ""},
+		{"credential.https://git.example.com:3443.helper", helper},
+		{"credential.useHttpPath", "true"},
+		{"http.extraHeader", ""},
+		{"http.https://git.example.com:3443/.extraHeader", ""},
+		{"url.https://git.example.com:3443/gitea/.insteadOf", "git@git.example.com:"},
+		{"url.https://git.example.com:3443/gitea/.insteadOf", "ssh://git@git.example.com/"},
+	}
+	if !slices.Equal(pairs, wantPairs) {
+		t.Fatalf("git config pairs =\n%#v\nwant\n%#v", pairs, wantPairs)
+	}
+
+	want := "username=x-access-token\npassword=" + token + "\n"
+	for _, stdin := range []string{
+		"protocol=https\nhost=git.example.com:3443\npath=gitea/team/app\n\n",
+		"protocol=https\nhost=git.example.com:3443\npath=gitea/team/app.git\n\n",
+	} {
+		if out, err := runShellHelper(t, env, helper, "get", stdin); err != nil || out != want {
+			t.Errorf("helper refused %q: out=%q err=%v", stdin, out, err)
+		}
+	}
+	for name, stdin := range map[string]string{
+		"github.com":    "protocol=https\nhost=github.com\npath=team/app\n\n",
+		"no port":       "protocol=https\nhost=git.example.com\npath=gitea/team/app\n\n",
+		"other port":    "protocol=https\nhost=git.example.com:443\npath=gitea/team/app\n\n",
+		"no prefix":     "protocol=https\nhost=git.example.com:3443\npath=team/app\n\n",
+		"other prefix":  "protocol=https\nhost=git.example.com:3443\npath=other/team/app\n\n",
+		"http":          "protocol=http\nhost=git.example.com:3443\npath=gitea/team/app\n\n",
+		"other repo":    "protocol=https\nhost=git.example.com:3443\npath=gitea/team/other\n\n",
+		"repo sub path": "protocol=https\nhost=git.example.com:3443\npath=gitea/team/app/info/refs\n\n",
+	} {
+		if out, err := runShellHelper(t, env, helper, "get", stdin); err == nil || out != "" {
+			t.Errorf("helper answered for %s: out=%q", name, out)
+		}
+	}
+}
+
+func TestEnvironmentForLocalGitea(t *testing.T) {
+	site := forge.Site{Kind: forge.KindGitea, URL: "http://localhost:3000"}
+	env, err := Environment(site, "tok", "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := extractCredentialHelper(t, parseGitConfig(t, parseEnv(t, env)))
+	if out, err := runShellHelper(t, env, helper, "get", "protocol=http\nhost=localhost:3000\npath=o/r.git\n\n"); err != nil || out != "username=x-access-token\npassword=tok\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	if out, err := runShellHelper(t, env, helper, "get", "protocol=https\nhost=localhost:3000\npath=o/r.git\n\n"); err == nil || out != "" {
+		t.Fatalf("helper answered for https on an http forge: %q", out)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/ship"
@@ -112,6 +113,9 @@ type Options struct {
 	Trigger TriggerStarter
 	// PublicURL, when set, links triggered child jobs back to their parent job.
 	PublicURL string
+	// Site is the forge the repositories live on, for links and for runs'
+	// git credentials. The zero Site is github.com.
+	Site forge.Site
 	// GitHubToken, when set, gives each run its own token for its repository.
 	// Without it, a runner uses its own GH_TOKEN.
 	GitHubToken TokenMinter
@@ -583,6 +587,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		TimeoutMillis:  timeoutMillis,
 		GitName:        gitName,
 		GitEmail:       gitEmail,
+		Forge:          e.Site.Resolved(),
 		GitHubToken:    token,
 		ResumeFromStep: claim.Run.ResumeFromStep,
 		Checkpoint:     checkpoint,
@@ -1214,7 +1219,7 @@ func reached(report *protocol.Report, pr *PR) *protocol.Report {
 func (e *Engine) firstPR(ticket tickets.Ticket, number int) *tickets.FirstPR {
 	first := &tickets.FirstPR{}
 	if ticket.IssueNumber != 0 {
-		first.Link = fmt.Sprintf("Opened a PR: https://github.com/%s/pull/%d", ticket.Repo, number)
+		first.Link = "Opened a PR: " + e.Site.PullRequestURL(ticket.Repo, number)
 	}
 	return first
 }

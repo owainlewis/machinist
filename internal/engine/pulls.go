@@ -256,7 +256,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		maxRetries := e.stewardRetries()
 		if maxRetries > 0 && ticket.StewardRetries < maxRetries {
 			attempt := ticket.StewardRetries + 1
-			prompt := stewardPrompt(ticket.Repo, number, attempt, maxRetries, ticket.BaseBranch, look.Steward)
+			prompt := stewardPrompt(e.Site, ticket.Repo, number, attempt, maxRetries, ticket.BaseBranch, look.Steward)
 			_, requeued, err := e.Store.StewardRequeue(ctx, ticket, tickets.StewardRequeueRequest{
 				MaxRetries: maxRetries,
 				Prompt:     prompt,
@@ -305,7 +305,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		shipped.Shipping = string(body)
 	case ship.LeftOpen:
 		if autoMergeTurnedOff && shipped.Message == "" {
-			shipped.Message = fmt.Sprintf("Left open: auto-merge is off. https://github.com/%s/pull/%d", ticket.Repo, number)
+			shipped.Message = "Left open: auto-merge is off. " + e.Site.PullRequestURL(ticket.Repo, number)
 		}
 	case ship.Merged:
 		shipped.Merged = true
@@ -404,10 +404,10 @@ func stewardSummary(number, attempt, maxRetries int, baseBranch string, s *ship.
 	}
 }
 
-func stewardPrompt(repo string, number, attempt, maxRetries int, baseBranch string, s *ship.Steward) string {
+func stewardPrompt(site forge.Site, repo string, number, attempt, maxRetries int, baseBranch string, s *ship.Steward) string {
 	prURL := s.PRURL
 	if prURL == "" {
-		prURL = fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+		prURL = site.PullRequestURL(repo, number)
 	}
 	baseRef := protocol.BaseRef(baseBranch)
 	mergeStep := fmt.Sprintf("1. Fetch the latest default branch (`git fetch origin`) and merge `%s` into this branch (prefer merging over rebasing published commits so the pipeline's non-force push stays fast-forward).\n", baseRef)

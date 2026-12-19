@@ -239,6 +239,9 @@ func restartSettingsDiff(prev, next config.Config) []string {
 	if next.Notify.Webhook != prev.Notify.Webhook {
 		needed = append(needed, "notify.webhook")
 	}
+	if next.Site() != prev.Site() {
+		needed = append(needed, "forge")
+	}
 	return needed
 }
 

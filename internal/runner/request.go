@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
@@ -64,6 +65,9 @@ type RunRequest struct {
 	TimeoutMillis int64             `json:"timeout_millis"`
 	GitName       string            `json:"git_name"`
 	GitEmail      string            `json:"git_email"`
+	// Forge is where Repository lives. The zero Site, which a control plane
+	// older than Site sends, is github.com.
+	Forge forge.Site `json:"forge,omitzero"`
 	// GitHubToken is a short-lived token for Repository alone, when the
 	// control plane has a GitHub App. Without it, the runner uses GH_TOKEN.
 	GitHubToken string `json:"github_token,omitempty"`

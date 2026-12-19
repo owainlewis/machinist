@@ -16,7 +16,7 @@ func (e *clientError) Error() string             { return "client: " + e.answer 
 func (e *clientError) ForgeErrorKind() ErrorKind { return e.kind }
 func (e *clientError) ForgeAnswer() string       { return e.answer }
 
-func TestKind(t *testing.T) {
+func TestClassify(t *testing.T) {
 	for name, tc := range map[string]struct {
 		err                                       error
 		want                                      ErrorKind
@@ -40,8 +40,8 @@ func TestKind(t *testing.T) {
 		"plain server error text": {err: errors.New("Bad Gateway (HTTP 503)"), want: ErrorFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := Kind(tc.err); got != tc.want {
-				t.Fatalf("Kind = %q, want %q", got, tc.want)
+			if got := Classify(tc.err); got != tc.want {
+				t.Fatalf("Classify = %q, want %q", got, tc.want)
 			}
 			if got := IsNotFound(tc.err); got != tc.notFound {
 				t.Errorf("IsNotFound = %v", got)

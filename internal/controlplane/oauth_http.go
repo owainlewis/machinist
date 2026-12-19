@@ -113,6 +113,7 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request, _ string) {
 			"auth_method": p.AuthMethod,
 			"role":        p.Role,
 			"version":     s.version,
+			"forge":       s.site,
 			"user": map[string]any{
 				"id":           p.UserID,
 				"github_login": p.GitHubLogin,
@@ -127,6 +128,7 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request, _ string) {
 		"auth_method": tickets.AuthMethodToken,
 		"role":        p.Role,
 		"version":     s.version,
+		"forge":       s.site,
 		"token_name":  p.Name,
 	})
 }

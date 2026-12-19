@@ -116,8 +116,8 @@ func TestGHErrorsClassify(t *testing.T) {
 		"no response": {&ghclient.Error{Kind: ghclient.ErrorCommand, Operation: "merge pull request"}, forge.ErrorFailed, "gh merge pull request failed (command)"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := forge.Kind(tc.err); got != tc.want {
-				t.Fatalf("Kind = %q, want %q", got, tc.want)
+			if got := forge.Classify(tc.err); got != tc.want {
+				t.Fatalf("Classify = %q, want %q", got, tc.want)
 			}
 			if got := forge.Answer(tc.err); got != tc.answer {
 				t.Fatalf("Answer = %q, want %q", got, tc.answer)
