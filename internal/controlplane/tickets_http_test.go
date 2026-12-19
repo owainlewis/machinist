@@ -1217,3 +1217,49 @@ func TestRerunIssueContentionReturnsConflict(t *testing.T) {
 		t.Fatalf("rerun after contention cleared: status=%d body=%s", resp.StatusCode, body)
 	}
 }
+
+// The fixer's decision trail: POST /machinist/jobs/{id}/notes records a note
+// in the ticket history without touching the job's state.
+func TestJobNoteEndpointRecordsAFixerNote(t *testing.T) {
+	f := newFixture(t)
+	created := f.run(t, "linear:ENG-150")
+
+	resp, body := f.call(t, http.MethodPost, "/machinist/jobs/"+created.ID+"/notes", f.token, map[string]string{"body": "fixer: needs a human — unknown stage error"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("note = %d: %s", resp.StatusCode, body)
+	}
+	if resp, body := f.call(t, http.MethodPost, "/machinist/jobs/"+created.ID+"/notes", f.token, map[string]string{"body": "  "}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty note = %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body = f.call(t, http.MethodGet, "/api/v1/tickets/"+created.ID, f.token, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"kind":"fixer"`) || !strings.Contains(string(body), "unknown stage error") {
+		t.Fatalf("ticket = %d: %s", resp.StatusCode, body)
+	}
+	ticket, err := f.store.Ticket(t.Context(), created.ID)
+	if err != nil || ticket.State == "" {
+		t.Fatalf("ticket = %v, err = %v", ticket, err)
+	}
+}
+
+// The poller claims its one fixer attempt atomically; a second claim gets 409
+// until a release or a human rerun.
+func TestFixerClaimIsOnceUntilReleased(t *testing.T) {
+	f := newFixture(t)
+	created := f.run(t, "linear:ENG-151")
+
+	resp, body := f.call(t, http.MethodPost, "/machinist/jobs/"+created.ID+"/fixer-claim", f.token, nil)
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(string(body), `"claimed":true`) {
+		t.Fatalf("claim = %d: %s", resp.StatusCode, body)
+	}
+	if resp, body := f.call(t, http.MethodPost, "/machinist/jobs/"+created.ID+"/fixer-claim", f.token, nil); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("second claim = %d: %s", resp.StatusCode, body)
+	}
+	resp, _ = f.call(t, http.MethodPost, "/machinist/jobs/"+created.ID+"/fixer-claim", f.token, map[string]bool{"release": true})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("release = %d", resp.StatusCode)
+	}
+	if resp, body := f.call(t, http.MethodPost, "/machinist/jobs/"+created.ID+"/fixer-claim", f.token, nil); resp.StatusCode != http.StatusCreated || !strings.Contains(string(body), `"claimed":true`) {
+		t.Fatalf("claim after release = %d: %s", resp.StatusCode, body)
+	}
+}

@@ -53,10 +53,17 @@ const (
 	EntryComment = "comment"
 	EntryReview  = "review"
 	EntryCI      = "ci"
+	// EntryFixer records a decision the failure-fixer automation took on a
+	// failed job. Unlike comments it is never consumed by a run: it is a
+	// history entry, not agent input.
+	EntryFixer   = "fixer"
 	EntryReport  = "report"
 	EntryMessage = "message"
 
 	authorMachinist = "machinist"
+	// fixerActor is the token name the failure-fixer automation authenticates
+	// with. Its reruns are automation reruns, not human ones.
+	fixerActor = "fixer"
 
 	sourceSchedulePrefix = "schedule:"
 )
@@ -82,7 +89,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   merged_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, pr_state TEXT, pr_state_at TEXT,
   origin TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', shipping TEXT,
   merge_gate_decision TEXT NOT NULL DEFAULT '', merge_gate_risk TEXT NOT NULL DEFAULT '', merge_gate_reason TEXT NOT NULL DEFAULT '',
-  steward_retries INTEGER NOT NULL DEFAULT 0, resume_from_step TEXT NOT NULL DEFAULT '', resume_checkpoint_run TEXT NOT NULL DEFAULT '',
+  steward_retries INTEGER NOT NULL DEFAULT 0, fixer_attempts INTEGER NOT NULL DEFAULT 0, resume_from_step TEXT NOT NULL DEFAULT '', resume_checkpoint_run TEXT NOT NULL DEFAULT '',
   resume_control_files TEXT NOT NULL DEFAULT '',
   gate_step TEXT NOT NULL DEFAULT '', gate_message TEXT NOT NULL DEFAULT '', gate_details TEXT NOT NULL DEFAULT '',
   gate_waiting_since TEXT, gate_timeout_at TEXT, gate_decided_by TEXT NOT NULL DEFAULT '', gate_decided_at TEXT,
@@ -279,9 +286,13 @@ type Ticket struct {
 	MergeGateReason   string `json:"merge_gate_reason,omitempty"`
 	// StewardRetries is how many times PR Steward has automatically requeued
 	// this job after a failing check or merge conflict.
-	StewardRetries int       `json:"steward_retries,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	StewardRetries int `json:"steward_retries,omitempty"`
+	// FixerAttempts is how many times the failure-fixer automation has acted
+	// on this job. One attempt per job; reset by a human rerun, not by the
+	// fixer's own rerun.
+	FixerAttempts int       `json:"fixer_attempts,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 	// Shipping is what the control plane keeps while it waits for the pull
 	// request's checks, to merge it or report a failed one. It is empty when
 	// nothing waits. Exposed in JSON so the UI can distinguish PRs waiting on
@@ -571,6 +582,10 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = addColumns(db, "tickets", "fixer_attempts INTEGER NOT NULL DEFAULT 0"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err = addColumns(db, "tickets", "seq INTEGER NOT NULL DEFAULT 0"); err != nil {
 		db.Close()
 		return nil, err
@@ -782,7 +797,7 @@ func decodeVars(raw string) (map[string]string, error) {
 	return vars, nil
 }
 
-const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(depends_on,'')`
+const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(fixer_attempts,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(depends_on,'')`
 
 type scanner interface{ Scan(...any) error }
 
@@ -792,7 +807,7 @@ func scanTicket(row scanner) (Ticket, error) {
 	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
 	var runsOn, rawVars, created, updated string
 	var gate Gate
-	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.DependsOn); err != nil {
+	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &ticket.FixerAttempts, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.DependsOn); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Ticket{}, ErrNotFound
 		}
@@ -1870,6 +1885,37 @@ func (s *Store) Reply(ctx context.Context, ticketID, by string, comments []Comme
 	return s.reply(ctx, ticketID, by, TouchReply, comments, "", nil)
 }
 
+// ClaimFixerAttempt atomically takes the failure-fixer's one attempt on a
+// ticket, so overlapping fixer runs cannot both act. It returns false when
+// the attempt is already taken; only a human rerun resets the counter, so the
+// fixer cannot re-arm itself by rerunning the job it just retried.
+func (s *Store) ClaimFixerAttempt(ctx context.Context, ticketID string) (bool, error) {
+	res, err := s.q().ExecContext(ctx, `UPDATE tickets SET fixer_attempts=fixer_attempts+1,updated_at=? WHERE id=? AND fixer_attempts=0`, stamp(time.Now()), ticketID)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 1 {
+		return true, nil
+	}
+	return false, err
+}
+
+// ReleaseFixerAttempt gives back a claimed fixer attempt when the action it
+// was claiming failed before changing anything, so a later tick may retry.
+func (s *Store) ReleaseFixerAttempt(ctx context.Context, ticketID string) error {
+	_, err := s.q().ExecContext(ctx, `UPDATE tickets SET fixer_attempts=0,updated_at=? WHERE id=? AND fixer_attempts=1`, stamp(time.Now()), ticketID)
+	return err
+}
+
+// AddNote records a failure-fixer decision in the ticket's history. The note
+// is never consumed by a run and never requeues the ticket.
+func (s *Store) AddNote(ctx context.Context, ticketID, author, body string) error {
+	if _, err := s.Ticket(ctx, ticketID); err != nil {
+		return err
+	}
+	return insertEntry(ctx, s.q(), ticketID, EntryFixer, author, body, nil, time.Now())
+}
+
 // reply runs a ticket again and records it as one human touch of kind. When
 // fromStep is non-empty, the next run resumes from the latest failed run's
 // saved checkpoint starting at fromStep, and seedFiles are the control files
@@ -1934,7 +1980,14 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		// again that it started and how it ends. A pull request that merged or
 		// closed is finished with, so the new run opens and counts its own. An
 		// open one stays, so the new run keeps working on it.
-		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',steward_retries=0,resume_from_step=?,resume_checkpoint_run=?,resume_control_files=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, seedJSON, stamp(now), ticketID); err != nil {
+		// A human rerun hands the fixer its one attempt back. The fixer's own
+		// rerun keeps the claim it just took, otherwise every poll claims again
+		// and reruns a permanently broken job forever.
+		resetFixerAttempts := ""
+		if by != fixerActor {
+			resetFixerAttempts = "fixer_attempts=0,"
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',steward_retries=0,`+resetFixerAttempts+`resume_from_step=?,resume_checkpoint_run=?,resume_control_files=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, seedJSON, stamp(now), ticketID); err != nil {
 			return err
 		}
 		if ticket.MergedAt != nil || ticket.PRState == PRMerged || ticket.PRState == PRClosed {

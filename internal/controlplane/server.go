@@ -629,6 +629,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /machinist/jobs/{id}", s.requireToken(s.deleteJob))
 	mux.HandleFunc("POST /machinist/jobs/{id}/cancel", s.requireScope(tickets.ScopeRun, s.cancelJob))
 	mux.HandleFunc("POST /machinist/jobs/{id}/rerun", s.requireScope(tickets.ScopeRun, s.rerunJob))
+	mux.HandleFunc("POST /machinist/jobs/{id}/notes", s.requireScope(tickets.ScopeRun, s.addJobNote))
+	mux.HandleFunc("POST /machinist/jobs/{id}/fixer-claim", s.requireScope(tickets.ScopeRun, s.fixerClaim))
 	mux.HandleFunc("POST /machinist/jobs/{id}/approve", s.requireScope(tickets.ScopeRun, s.approveJob))
 	mux.HandleFunc("POST /machinist/jobs/{id}/deny", s.requireScope(tickets.ScopeRun, s.denyJob))
 	mux.HandleFunc("POST /api/v1/runners/poll", s.requireRunner(s.poll))
