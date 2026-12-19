@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/owainlewis/machinist/internal/ghclient"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -16,23 +16,23 @@ import (
 
 var errShippingStopped = errors.New("job is no longer shipping")
 
-// guardedPull wraps ship.GitHub so Merge and UpdateBranch re-verify that the
-// job is still waiting to ship on the same generation before mutating GitHub.
+// guardedPull wraps ship.Pull so Merge and UpdateBranch re-verify that the
+// job is still waiting to ship on the same generation before mutating the forge.
 type guardedPull struct {
-	inner   ship.GitHub
+	inner   ship.Pull
 	store   *tickets.Store
 	ticket  tickets.Ticket
 	stopped bool
 }
 
-func (g *guardedPull) PullRequest(ctx context.Context) (ship.PullRequest, error) {
+func (g *guardedPull) PullRequest(ctx context.Context) (forge.PullRequest, error) {
 	if g.stopped {
-		return ship.PullRequest{}, errShippingStopped
+		return forge.PullRequest{}, errShippingStopped
 	}
 	return g.inner.PullRequest(ctx)
 }
 
-func (g *guardedPull) Checks(ctx context.Context) ([]ship.Check, error) {
+func (g *guardedPull) Checks(ctx context.Context) ([]forge.Check, error) {
 	if g.stopped {
 		return nil, errShippingStopped
 	}
@@ -129,7 +129,7 @@ func (e *Engine) CheckPRs(ctx context.Context) error {
 	for _, listed := range open {
 		if err := e.checkPR(ctx, listed); err != nil {
 			failures = append(failures, err)
-			if ghclient.IsRateLimit(err) || ctx.Err() != nil {
+			if forge.IsRateLimit(err) || ctx.Err() != nil {
 				break
 			}
 		}

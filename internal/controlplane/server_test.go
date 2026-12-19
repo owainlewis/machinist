@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/forge"
+	githubforge "github.com/owainlewis/machinist/internal/forge/github"
+
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/fakegh"
@@ -272,14 +275,14 @@ func TestHumanReviewsLeaveOutBotsAndStartAtTheFirstPerson(t *testing.T) {
 		map[string]any{"user": map[string]any{"login": "alice", "type": "User"}, "state": "COMMENTED", "submitted_at": "2026-11-20T12:00:00Z"},
 	)
 	mergedAt := time.Date(2026, 11, 20, 11, 30, 0, 0, time.UTC)
-	reviews, err := humanReviews(ghclient.New())(t.Context(), "owner/repo", 7, mergedAt)
+	reviews, err := humanReviews(githubforge.New(ghclient.New()))(t.Context(), "owner/repo", 7, mergedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if reviews.Count != 2 || reviews.First == nil || reviews.First.Format(time.RFC3339) != "2026-11-20T10:00:00Z" {
 		t.Fatalf("reviews = %+v", reviews)
 	}
-	if reviews, err = humanReviews(ghclient.New())(t.Context(), "owner/repo", 8, mergedAt); err != nil || reviews.Count != 0 || reviews.First != nil {
+	if reviews, err = humanReviews(githubforge.New(ghclient.New()))(t.Context(), "owner/repo", 8, mergedAt); err != nil || reviews.Count != 0 || reviews.First != nil {
 		t.Fatalf("no reviews: %+v, err = %v", reviews, err)
 	}
 }
@@ -303,26 +306,26 @@ func TestNewLogsFactoryWarningWhenOutdated(t *testing.T) {
 	}
 }
 
-func TestGitHubAnswerPreservesTransientErrorsAndStripsRefusals(t *testing.T) {
-	if got := githubAnswer(nil); got != nil {
-		t.Fatalf("githubAnswer(nil) = %v", got)
+func TestForgeAnswerPreservesTransientErrorsAndStripsRefusals(t *testing.T) {
+	if got := forgeAnswer(nil); got != nil {
+		t.Fatalf("forgeAnswer(nil) = %v", got)
 	}
 
 	timeoutErr := &ghclient.Error{Kind: ghclient.ErrorTimeout, Operation: "merge pull request", Detail: "signal: killed"}
-	got := githubAnswer(timeoutErr)
+	got := forgeAnswer(timeoutErr)
 	var transient *ship.TransientError
 	if !errors.As(got, &transient) || !errors.Is(got, timeoutErr) {
 		t.Fatalf("timeout error = %T (%v), want *ship.TransientError wrapping timeoutErr", got, got)
 	}
 
 	rateLimitErr := &ghclient.Error{Kind: ghclient.ErrorRateLimit, Operation: "merge pull request", Detail: "API rate limit exceeded (HTTP 403)"}
-	got = githubAnswer(rateLimitErr)
-	if !errors.As(got, &transient) || !ghclient.IsRateLimit(got) {
-		t.Fatalf("rate limit error = %T (%v), want *ship.TransientError recognized by ghclient.IsRateLimit", got, got)
+	got = forgeAnswer(rateLimitErr)
+	if !errors.As(got, &transient) || !forge.IsRateLimit(got) {
+		t.Fatalf("rate limit error = %T (%v), want *ship.TransientError recognized by forge.IsRateLimit", got, got)
 	}
 
 	refusalErr := &ghclient.Error{Kind: ghclient.ErrorCommand, Operation: "merge pull request", Detail: "Required review is missing"}
-	got = githubAnswer(refusalErr)
+	got = forgeAnswer(refusalErr)
 	if errors.As(got, &transient) || got.Error() != "Required review is missing" {
 		t.Fatalf("refusal error = %T (%q), want plain detail", got, got)
 	}

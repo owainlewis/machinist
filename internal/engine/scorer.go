@@ -14,7 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/owainlewis/machinist/internal/factory"
-	"github.com/owainlewis/machinist/internal/ghclient"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -47,7 +47,7 @@ var scorerFullHexSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // CommitReader fetches a commit's metadata and file patches from GitHub so the
 // control plane can verify single-parent immutable diff evidence for scorers.
-type CommitReader func(ctx context.Context, repository, sha string) (ghclient.Commit, error)
+type CommitReader func(ctx context.Context, repository, sha string) (forge.Commit, error)
 
 func (e *Engine) scorerTimeout() time.Duration {
 	timeout := e.ScorerTimeout
@@ -459,7 +459,7 @@ func verifyFrozenRubric(snap tickets.RunScorerSnapshot) (factory.Scorer, error) 
 	return rubric, nil
 }
 
-func buildBoundedCommitDiff(files []ghclient.CommitFile, maxBytes int) (string, string) {
+func buildBoundedCommitDiff(files []forge.CommitFile, maxBytes int) (string, string) {
 	if len(files) == 0 {
 		return "", "empty diff"
 	}

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	githubforge "github.com/owainlewis/machinist/internal/forge/github"
+
 	"github.com/owainlewis/machinist/internal/fakegh"
 	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -19,7 +21,7 @@ func newIntake(t *testing.T) (*Intake, *fakegh.GitHub) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	return &Intake{Client: ghclient.New(), Store: store, DefaultPreset: "default", Repositories: []string{"owner/repo"}}, github
+	return &Intake{Forge: githubforge.New(ghclient.New()), Store: store, DefaultPreset: "default", Repositories: []string{"owner/repo"}}, github
 }
 
 func TestAssignFromTextHasNoIssue(t *testing.T) {

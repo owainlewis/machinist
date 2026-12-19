@@ -9,50 +9,35 @@ import (
 	"strings"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 // StartGrace is how long checks have to appear, on a new pull request or on
 // an updated branch, before a repository counts as having none. It is also
 // how long an updated branch has to show its new head commit, and how long
-// GitHub has to finish computing mergeability when mergeStateStatus is UNKNOWN.
+// the forge has to finish computing mergeability when it reports
+// forge.MergeUnknown.
 const StartGrace = 150 * time.Second
 
 // maxBranchUpdates is how many times the branch is brought up to date before
 // the pull request is left for a person.
 const maxBranchUpdates = 3
 
-// PullRequest is a pull request as GitHub reports it.
-type PullRequest struct {
-	Number           int    `json:"number"`
-	URL              string `json:"url"`
-	State            string `json:"state"`
-	MergeStateStatus string `json:"mergeStateStatus"`
-	HeadRefOid       string `json:"headRefOid"`
-}
-
-// Check is one check on a pull request's head commit. Bucket is gh's: pass,
-// fail, pending, skipping or cancel.
-type Check struct {
-	Name   string `json:"name"`
-	Bucket string `json:"bucket"`
-	Link   string `json:"link"`
-}
-
-// GitHub is what watching one pull request needs. A non-transient error from
-// Merge or UpdateBranch is GitHub's refusal, which the person is told; a
-// TransientError (or context deadline/cancellation) is returned so the watcher
-// keeps waiting and retries on a later look.
-type GitHub interface {
-	PullRequest(ctx context.Context) (PullRequest, error)
-	Checks(ctx context.Context) ([]Check, error)
+// Pull is what watching one pull request needs from the forge. A
+// non-transient error from Merge or UpdateBranch is the forge's refusal, which
+// the person is told; a TransientError (or context deadline/cancellation) is
+// returned so the watcher keeps waiting and retries on a later look.
+type Pull interface {
+	PullRequest(ctx context.Context) (forge.PullRequest, error)
+	Checks(ctx context.Context) ([]forge.Check, error)
 	// Merge merges the pull request only if its head is still head and returns
-	// the merge commit SHA landed on the base branch when GitHub reports it.
+	// the merge commit SHA landed on the base branch when the forge reports it.
 	Merge(ctx context.Context, head string) (string, error)
 	UpdateBranch(ctx context.Context) error
 }
 
-// TransientError marks a temporary GitHub failure from Merge or UpdateBranch
+// TransientError marks a temporary forge failure from Merge or UpdateBranch
 // so LookOnce returns it instead of permanently leaving the pull request open.
 type TransientError struct{ Err error }
 
@@ -82,8 +67,8 @@ type Watch struct {
 	// must come back on the new head before the pull request may merge, or a
 	// look that sees none would merge without CI.
 	Seen []string `json:"seen,omitempty"`
-	// OldHead is the head commit before the last branch update. Until GitHub
-	// reports a new head, gh still shows the old head's passed checks.
+	// OldHead is the head commit before the last branch update. Until the forge
+	// reports a new head, it still shows the old head's passed checks.
 	OldHead string `json:"old_head,omitempty"`
 	// Updates counts the branch updates so far.
 	Updates int `json:"updates,omitempty"`
@@ -95,8 +80,8 @@ type Watch struct {
 	// BaseBranch is the pull request's custom target base branch, or empty
 	// when targeting the repository's default branch.
 	BaseBranch string `json:"base_branch,omitempty"`
-	// UnknownSince is when LookOnce first waited on GitHub reporting
-	// MergeStateStatus == "UNKNOWN" after checks had passed.
+	// UnknownSince is when LookOnce first waited on the forge reporting
+	// forge.MergeUnknown after checks had passed.
 	UnknownSince time.Time `json:"unknown_since,omitzero"`
 }
 
@@ -134,7 +119,7 @@ type Steward struct {
 	Reason string
 	// Check is the failed check's name when Reason is StewardCheckFailed.
 	Check string
-	// Link is the failed check's URL, if GitHub provided one.
+	// Link is the failed check's URL, if the forge provided one.
 	Link string
 	// Detail describes the failing check or merge conflict.
 	Detail string
@@ -166,7 +151,7 @@ type Look struct {
 // looks again later. A failed check is CheckFailed whether or not the pull
 // request may merge, so a pull request left for a person never hides one. A
 // passing pull request merges when the watch has no hold, naming the head
-// commit whose checks passed, so GitHub refuses any other. Only the head the
+// commit whose checks passed, so the forge refuses any other. Only the head the
 // review saw, or the one Machinist's own branch update made from it, may
 // merge: a commit pushed after that leaves the pull request for a person. A
 // branch behind its base is updated, and its new head's checks must pass in
@@ -175,30 +160,30 @@ type Look struct {
 // When LookOnce returns a non-nil error after normalizing the watch (such as
 // adopting a branch update's new head), Look.Outcome is Waiting with the
 // updated Watch so the caller persists it before retrying.
-func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (Look, error) {
-	pr, err := github.PullRequest(ctx)
+func LookOnce(ctx context.Context, pull Pull, watch Watch, now time.Time) (Look, error) {
+	pr, err := pull.PullRequest(ctx)
 	if err != nil {
 		return Look{}, err
 	}
-	if pr.State != "OPEN" {
+	if pr.State != forge.PROpen {
 		return Look{Outcome: Settled}, nil
 	}
 	if watch.OldHead != "" {
-		if pr.HeadRefOid == "" || pr.HeadRefOid == watch.OldHead {
+		if pr.Head == "" || pr.Head == watch.OldHead {
 			if now.Sub(watch.Since) >= StartGrace {
 				return leaveOpen(pr, "the pull request did not move to the updated branch"), nil
 			}
 			return waiting(watch), nil
 		}
-		watch.OldHead, watch.Since, watch.Head, watch.UnknownSince = "", now, pr.HeadRefOid, time.Time{}
+		watch.OldHead, watch.Since, watch.Head, watch.UnknownSince = "", now, pr.Head, time.Time{}
 	}
-	if watch.Head != "" && pr.HeadRefOid != watch.Head {
+	if watch.Head != "" && pr.Head != watch.Head {
 		return leaveOpen(pr, "the branch has commits pushed after the review"), nil
 	}
-	if pr.MergeStateStatus == "DIRTY" {
+	if pr.MergeState == forge.MergeConflict {
 		return mergeConflict(pr, baseConflictMessage(watch.BaseBranch)), nil
 	}
-	checks, err := github.Checks(ctx)
+	checks, err := pull.Checks(ctx)
 	if err != nil {
 		return waiting(watch), err
 	}
@@ -206,8 +191,8 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	pending := 0
 	for i, check := range checks {
 		names[i] = check.Name
-		switch check.Bucket {
-		case "fail", "cancel":
+		switch check.State {
+		case forge.CheckFail:
 			failed := &CheckFailedError{Check: check.Name, Link: check.Link}
 			return Look{
 				Outcome: CheckFailed,
@@ -221,7 +206,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 					PRURL:  pr.URL,
 				},
 			}, nil
-		case "pending":
+		case forge.CheckPending:
 			pending++
 		}
 	}
@@ -250,13 +235,13 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		return Look{Outcome: LeftOpen, Log: "checks passed; left open: " + watch.Hold}, nil
 	}
 	if watch.Head == "" {
-		watch.Head = pr.HeadRefOid
+		watch.Head = pr.Head
 	}
-	if pr.MergeStateStatus == "UNKNOWN" {
+	if pr.MergeState == forge.MergeUnknown {
 		return waitForMergeState(pr, watch, now), nil
 	}
-	if pr.MergeStateStatus != "BEHIND" {
-		mergeSHA, err := github.Merge(ctx, watch.Head)
+	if pr.MergeState != forge.MergeBehind {
+		mergeSHA, err := pull.Merge(ctx, watch.Head)
 		if err == nil {
 			return Look{Outcome: Merged, MergeSHA: mergeSHA, Message: "Merged: " + pr.URL, Log: "merged"}, nil
 		}
@@ -266,43 +251,43 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		refused := "GitHub refused the merge: " + err.Error()
 		// Another pull request can land between the look and the merge,
 		// which leaves this branch behind. Look again, and update the branch
-		// if that is why GitHub refused.
-		if pr, err = github.PullRequest(ctx); err != nil {
+		// if that is why the forge refused.
+		if pr, err = pull.PullRequest(ctx); err != nil {
 			return waiting(watch), err
 		}
-		if pr.State != "OPEN" {
+		if pr.State != forge.PROpen {
 			return Look{Outcome: Settled}, nil
 		}
-		if pr.HeadRefOid != watch.Head {
+		if pr.Head != watch.Head {
 			return leaveOpen(pr, "the branch has commits pushed after the review"), nil
 		}
-		if pr.MergeStateStatus == "DIRTY" {
+		if pr.MergeState == forge.MergeConflict {
 			return mergeConflict(pr, baseConflictMessage(watch.BaseBranch)), nil
 		}
-		if pr.MergeStateStatus == "UNKNOWN" {
+		if pr.MergeState == forge.MergeUnknown {
 			return waitForMergeState(pr, watch, now), nil
 		}
-		if pr.MergeStateStatus != "BEHIND" {
+		if pr.MergeState != forge.MergeBehind {
 			return leaveOpen(pr, refused), nil
 		}
 	}
 	if watch.Updates == maxBranchUpdates {
 		return leaveOpen(pr, baseBehindMessage(watch.BaseBranch)), nil
 	}
-	if err := github.UpdateBranch(ctx); err != nil {
+	if err := pull.UpdateBranch(ctx); err != nil {
 		if isTransient(ctx, err) {
 			return waiting(watch), err
 		}
 		updateDetail := "GitHub could not update the branch: " + err.Error()
 		if isConflictError(err) {
-			latest, readErr := github.PullRequest(ctx)
+			latest, readErr := pull.PullRequest(ctx)
 			if readErr != nil {
 				return waiting(watch), readErr
 			}
-			if latest.State != "OPEN" {
+			if latest.State != forge.PROpen {
 				return Look{Outcome: Settled}, nil
 			}
-			if watch.Head != "" && latest.HeadRefOid != watch.Head {
+			if watch.Head != "" && latest.Head != watch.Head {
 				return leaveOpen(latest, "the branch has commits pushed after the review"), nil
 			}
 			pr = latest
@@ -316,7 +301,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		}
 		return leaveOpen(pr, updateDetail), nil
 	}
-	next := Watch{Hold: watch.Hold, Since: now, Seen: names, OldHead: pr.HeadRefOid, Updates: watch.Updates + 1, Head: watch.Head, BaseBranch: watch.BaseBranch}
+	next := Watch{Hold: watch.Hold, Since: now, Seen: names, OldHead: pr.Head, Updates: watch.Updates + 1, Head: watch.Head, BaseBranch: watch.BaseBranch}
 	return Look{Outcome: Waiting, Watch: next, Log: "updated the branch"}, nil
 }
 
@@ -336,7 +321,7 @@ func baseBehindMessage(baseBranch string) string {
 
 func waiting(watch Watch) Look { return Look{Outcome: Waiting, Watch: watch} }
 
-func waitForMergeState(pr PullRequest, watch Watch, now time.Time) Look {
+func waitForMergeState(pr forge.PullRequest, watch Watch, now time.Time) Look {
 	if watch.UnknownSince.IsZero() {
 		watch.UnknownSince = now
 	}
@@ -346,12 +331,12 @@ func waitForMergeState(pr PullRequest, watch Watch, now time.Time) Look {
 	return waiting(watch)
 }
 
-func leaveOpen(pr PullRequest, reason string) Look {
+func leaveOpen(pr forge.PullRequest, reason string) Look {
 	reason = strings.TrimRight(reason, ". ")
 	return Look{Outcome: LeftOpen, Message: fmt.Sprintf("Left open: %s. %s", reason, pr.URL), Log: "left open: " + reason}
 }
 
-func mergeConflict(pr PullRequest, detail string) Look {
+func mergeConflict(pr forge.PullRequest, detail string) Look {
 	result := leaveOpen(pr, detail)
 	result.Steward = &Steward{
 		Reason: StewardMergeConflict,

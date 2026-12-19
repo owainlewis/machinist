@@ -9,7 +9,7 @@ import (
 	"sync"
 
 	"github.com/owainlewis/machinist/internal/factory"
-	"github.com/owainlewis/machinist/internal/ghclient"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -33,7 +33,7 @@ type AssignRequest struct {
 
 // Intake is the one way the Assign box, the run API and schedules create tickets.
 type Intake struct {
-	Client        *ghclient.Client
+	Forge         forge.Forge
 	Store         *tickets.Store
 	DefaultPreset string
 	Repositories  []string
@@ -68,7 +68,7 @@ func invalid(format string, arguments ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalidRequest, fmt.Sprintf(format, arguments...))
 }
 
-func issueText(issue ghclient.Issue, author, request string) string {
+func issueText(issue forge.Issue, author, request string) string {
 	return fmt.Sprintf("%s\n\n%s\n\nRequest from %s:\n%s", issue.Title, issue.Body, author, request)
 }
 
@@ -158,14 +158,14 @@ func (i *Intake) Assign(ctx context.Context, request AssignRequest, by string) (
 		if existing, found, err := i.existing(ctx, key, repository, request.IssueNumber); err != nil || found {
 			return existing, false, err
 		}
-		issue, err := i.Client.Issue(ctx, repository, request.IssueNumber)
-		if ghclient.IsNotFound(err) {
+		issue, err := i.Forge.Issue(ctx, repository, request.IssueNumber)
+		if forge.IsNotFound(err) {
 			return tickets.Ticket{}, false, invalid("%s has no issue %d", repository, request.IssueNumber)
 		}
 		if err != nil {
 			return tickets.Ticket{}, false, err
 		}
-		if issue.IsPR() {
+		if issue.PullRequest {
 			return tickets.Ticket{}, false, invalid("%d is a pull request, not an issue", request.IssueNumber)
 		}
 		ticket.IssueNumber, ticket.Title = request.IssueNumber, issue.Title

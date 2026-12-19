@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/githubauth"
 )
 
@@ -70,6 +71,24 @@ func (e *Error) Error() string {
 }
 
 func (e *Error) Unwrap() error { return e.Err }
+
+// ForgeAnswer is what GitHub said, without gh's framing.
+func (e *Error) ForgeAnswer() string { return e.Detail }
+
+// ForgeErrorKind says what the failure means for whoever retries it.
+func (e *Error) ForgeErrorKind() forge.ErrorKind {
+	switch {
+	case IsRateLimit(e):
+		return forge.ErrorRateLimit
+	case IsTransient(e):
+		return forge.ErrorTransient
+	case IsNotFound(e):
+		return forge.ErrorNotFound
+	case IsPermanentClientError(e):
+		return forge.ErrorRefused
+	}
+	return forge.ErrorFailed
+}
 
 var ghProcessSem = make(chan struct{}, maxConcurrentGHProcesses)
 
@@ -199,13 +218,7 @@ func classify(ctx context.Context, stderr []byte, err error) ErrorKind {
 	return ErrorCommand
 }
 
-func hasRateLimitMessage(message string) bool {
-	return strings.Contains(message, "rate limit") ||
-		strings.Contains(message, "secondary rate") ||
-		strings.Contains(message, "abuse detection") ||
-		strings.Contains(message, "too many requests") ||
-		strings.Contains(message, "http 429")
-}
+func hasRateLimitMessage(message string) bool { return forge.HasRateLimitMessage(message) }
 
 func sanitize(output []byte) string {
 	text := secretPattern.ReplaceAllString(strings.Join(strings.Fields(string(output)), " "), "[REDACTED]")
@@ -318,23 +331,7 @@ func IsTransient(err error) bool {
 }
 
 func hasTransientTransportMessage(message string) bool {
-	for _, needle := range []string{
-		"connection reset",
-		"connection refused",
-		"i/o timeout",
-		"tls handshake timeout",
-		"no such host",
-		"network is unreachable",
-		"unexpected eof",
-		"server closed idle connection",
-		"error connecting to api.github.com",
-		"temporary failure in name resolution",
-	} {
-		if strings.Contains(message, needle) {
-			return true
-		}
-	}
-	return false
+	return forge.HasTransportFailureMessage(message) || strings.Contains(message, "error connecting to api.github.com")
 }
 
 type Issue struct {

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/owainlewis/machinist/internal/ghclient"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/githubapp"
 )
 
@@ -102,7 +102,7 @@ func TestGitHubLookupCacheTTLInvalidationAndSlotCancel(t *testing.T) {
 	// Generation invalidation races an in-flight lookup: set with stale gen must be ignored.
 	_, _, staleGen := cache.getAccess("Owner/Repo", now)
 	cache.invalidateRepo("owner/repo")
-	cache.setAccess("owner/repo", ghclient.Access{DefaultBranch: "main"}, now.Add(30*time.Second), staleGen)
+	cache.setAccess("owner/repo", forge.Access{DefaultBranch: "main"}, now.Add(30*time.Second), staleGen)
 	if _, ok, _ := cache.getAccess("owner/repo", now); ok {
 		t.Fatal("stale generation write should not populate access cache")
 	}
@@ -110,7 +110,7 @@ func TestGitHubLookupCacheTTLInvalidationAndSlotCancel(t *testing.T) {
 	// Fresh generation populates access and installed; invalidateAccess clears only access.
 	freshGen := cache.generation()
 	cache.setInstalled("Owner/Repo", now.Add(30*time.Second), freshGen)
-	cache.setAccess("Owner/Repo", ghclient.Access{DefaultBranch: "main"}, now.Add(30*time.Second), freshGen)
+	cache.setAccess("Owner/Repo", forge.Access{DefaultBranch: "main"}, now.Add(30*time.Second), freshGen)
 	cache.invalidateAccess("owner/repo")
 	if _, ok, _ := cache.getAccess("owner/repo", now); ok {
 		t.Fatal("expected access cache to be cleared by invalidateAccess")

@@ -22,6 +22,8 @@ import (
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/forge"
+	githubforge "github.com/owainlewis/machinist/internal/forge/github"
 	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/githubapp"
 	"github.com/owainlewis/machinist/internal/ship"
@@ -52,6 +54,7 @@ type Server struct {
 	store    *tickets.Store
 	engine   *engine.Engine
 	client   *ghclient.Client
+	forge    forge.Forge
 	intake   *sources.Intake
 	schedule *sources.Schedule
 	version  string
@@ -178,6 +181,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		return nil, err
 	}
 	client := ghclient.New()
+	repositories := githubforge.New(client)
 	var tokens engine.TokenMinter
 	var identity engine.IdentityFinder
 	if app != nil {
@@ -193,7 +197,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		notifier = engine.NewWebhookNotifier(machinistConfig.Notify.Webhook, machinistConfig.Server.PublicURL, log)
 	}
 	intake := &sources.Intake{
-		Client:        client,
+		Forge:         repositories,
 		Store:         store,
 		DefaultPreset: machinistConfig.Server.EffectiveDefaultPipeline(),
 		Repositories:  machinistConfig.GitHub.Repositories,
@@ -206,13 +210,13 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		Handle:         machinistConfig.GitHub.Handle,
 		AutoMerge:      machinistConfig.GitHub.AutoMerges(),
 		StewardRetries: machinistConfig.GitHub.StewardRetryLimit(),
-		FindPR:         findPR(client),
-		PullRequests: func(repository string, number int) ship.GitHub {
-			return pullRequest{client: client, repository: repository, number: number}
+		FindPR:         findPR(repositories),
+		PullRequests: func(repository string, number int) ship.Pull {
+			return pullRequest{forge: repositories, repository: repository, number: number}
 		},
-		Reviews: humanReviews(client),
-		Commit:  client.Commit,
-		Post:    client.PostComment,
+		Reviews: humanReviews(repositories),
+		Commit:  repositories.Commit,
+		Post:    repositories.PostComment,
 		Notify:  notifier,
 		Trigger: func(ctx context.Context, req engine.TriggerRequest) (tickets.Ticket, bool, error) {
 			tk, created, err := intake.Trigger(ctx, sources.TriggerRequest{
@@ -256,6 +260,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		store:               store,
 		engine:              ticketEngine,
 		client:              client,
+		forge:               repositories,
 		intake:              intake,
 		schedule:            schedule,
 		version:             version,
@@ -493,13 +498,13 @@ func stepsFitInAToken(name string, preset factory.Preset, runDeadline time.Durat
 	return nil
 }
 
-func findPR(client *ghclient.Client) engine.PRFinder {
+func findPR(repositories forge.Forge) engine.PRFinder {
 	return func(ctx context.Context, repository, branch string) (*engine.PR, error) {
-		found, err := client.FindPR(ctx, repository, branch)
+		found, err := repositories.FindPR(ctx, repository, branch)
 		if err != nil || found == nil {
 			return nil, err
 		}
-		pr := &engine.PR{Number: found.Number, Closed: found.State == ghclient.StateClosed, Merged: found.State == ghclient.StateMerged, OpenedAt: found.CreatedAt}
+		pr := &engine.PR{Number: found.Number, Closed: found.State == forge.PRClosed, Merged: found.State == forge.PRMerged, OpenedAt: found.CreatedAt}
 		if pr.Merged {
 			pr.ChangedAt = found.MergedAt
 			pr.MergeSHA = found.MergeSHA
@@ -512,47 +517,41 @@ func findPR(client *ghclient.Client) engine.PRFinder {
 
 // pullRequest is one pull request the engine watches until its checks pass.
 type pullRequest struct {
-	client     *ghclient.Client
+	forge      forge.Forge
 	repository string
 	number     int
 }
 
-func (p pullRequest) PullRequest(ctx context.Context) (ship.PullRequest, error) {
-	found, err := p.client.PullRequest(ctx, p.repository, p.number)
-	return ship.PullRequest(found), err
+func (p pullRequest) PullRequest(ctx context.Context) (forge.PullRequest, error) {
+	return p.forge.PullRequest(ctx, p.repository, p.number)
 }
 
-func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
-	found, err := p.client.Checks(ctx, p.repository, p.number)
-	checks := make([]ship.Check, len(found))
-	for i, check := range found {
-		checks[i] = ship.Check(check)
-	}
-	return checks, err
+func (p pullRequest) Checks(ctx context.Context) ([]forge.Check, error) {
+	return p.forge.Checks(ctx, p.repository, p.number)
 }
 
 func (p pullRequest) Merge(ctx context.Context, head string) (string, error) {
-	sha, err := p.client.MergePR(ctx, p.repository, p.number, head)
-	return sha, githubAnswer(err)
+	sha, err := p.forge.Merge(ctx, p.repository, p.number, head)
+	return sha, forgeAnswer(err)
 }
 
 func (p pullRequest) UpdateBranch(ctx context.Context) error {
-	return githubAnswer(p.client.UpdateBranch(ctx, p.repository, p.number))
+	return forgeAnswer(p.forge.UpdateBranch(ctx, p.repository, p.number))
 }
 
-// githubAnswer turns a ghclient failure from Merge or UpdateBranch into either
-// a ship.TransientError (so the watcher keeps waiting and retries) or GitHub's
-// refusal message, which the person reads in why their pull request stays open.
-func githubAnswer(err error) error {
+// forgeAnswer turns a failed Merge or UpdateBranch into either a
+// ship.TransientError (so the watcher keeps waiting and retries) or the
+// forge's refusal, which the person reads in why their pull request stays
+// open.
+func forgeAnswer(err error) error {
 	if err == nil {
 		return nil
 	}
-	if ghclient.IsTransient(err) {
+	if forge.IsTransient(err) {
 		return &ship.TransientError{Err: err}
 	}
-	var failure *ghclient.Error
-	if errors.As(err, &failure) && failure.Detail != "" {
-		return errors.New(failure.Detail)
+	if answer := forge.Answer(err); answer != err.Error() {
+		return errors.New(answer)
 	}
 	return err
 }
@@ -564,9 +563,9 @@ func (s *Server) SetPRInterval(interval time.Duration) {
 
 // humanReviews counts the reviews people submitted on a pull request up to
 // until (when non-zero). Bots' reviews and post-merge reviews are left out.
-func humanReviews(client *ghclient.Client) engine.ReviewReader {
+func humanReviews(repositories forge.Forge) engine.ReviewReader {
 	return func(ctx context.Context, repository string, number int, until time.Time) (tickets.Reviews, error) {
-		found, err := client.Reviews(ctx, repository, number)
+		found, err := repositories.Reviews(ctx, repository, number)
 		if err != nil {
 			return tickets.Reviews{}, err
 		}
@@ -574,7 +573,7 @@ func humanReviews(client *ghclient.Client) engine.ReviewReader {
 	}
 }
 
-func countHumanReviews(found []ghclient.Review, until time.Time) tickets.Reviews {
+func countHumanReviews(found []forge.Review, until time.Time) tickets.Reviews {
 	var reviews tickets.Reviews
 	for _, review := range found {
 		if review.Bot {

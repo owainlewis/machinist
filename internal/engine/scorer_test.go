@@ -12,12 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/forge"
+
+	_ "modernc.org/sqlite"
+
 	"github.com/owainlewis/machinist/internal/factory"
-	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/tickets"
-	_ "modernc.org/sqlite"
 )
 
 const (
@@ -86,11 +88,11 @@ pipelines:
 	return loaded
 }
 
-func validCommit(sha, parent string) ghclient.Commit {
-	return ghclient.Commit{
+func validCommit(sha, parent string) forge.Commit {
+	return forge.Commit{
 		SHA:     sha,
-		Parents: []ghclient.CommitParent{{SHA: parent}},
-		Files: []ghclient.CommitFile{
+		Parents: []forge.CommitParent{{SHA: parent}},
+		Files: []forge.CommitFile{
 			{
 				Filename:  "allowlist.go",
 				Status:    "modified",
@@ -156,7 +158,7 @@ func TestScorerOptInSamplingAndExecutionLifecycle(t *testing.T) {
 			Factory:    scorerFactoryWithRate(t, 100, "codex", "gpt-5-codex", "Compare request and diff."),
 			RunTimeout: time.Hour,
 			Handle:     "machinist-bot",
-			Commit: func(context.Context, string, string) (ghclient.Commit, error) {
+			Commit: func(context.Context, string, string) (forge.Commit, error) {
 				commitCalls.Add(1)
 				return validCommit(testMergeSHA, testParentSHA), nil
 			},
@@ -179,7 +181,7 @@ func TestScorerOptInSamplingAndExecutionLifecycle(t *testing.T) {
 			Factory:    scorerFactoryWithRate(t, 0, "codex", "gpt-5-codex", "Compare request and diff."),
 			RunTimeout: time.Hour,
 			Handle:     "machinist-bot",
-			Commit: func(context.Context, string, string) (ghclient.Commit, error) {
+			Commit: func(context.Context, string, string) (forge.Commit, error) {
 				commitCalls.Add(1)
 				return validCommit(testMergeSHA, testParentSHA), nil
 			},
@@ -203,7 +205,7 @@ func TestScorerOptInSamplingAndExecutionLifecycle(t *testing.T) {
 			RunTimeout:    time.Hour,
 			ScorerTimeout: 2 * time.Minute,
 			Handle:        "machinist-bot",
-			Commit: func(context.Context, string, string) (ghclient.Commit, error) {
+			Commit: func(context.Context, string, string) (forge.Commit, error) {
 				return validCommit(testMergeSHA, testParentSHA), nil
 			},
 		})
@@ -291,7 +293,7 @@ func TestScorerOptInSamplingAndExecutionLifecycle(t *testing.T) {
 			Factory:    scorerFactoryWithRate(t, 50, "codex", "", "Compare request and diff."),
 			RunTimeout: time.Hour,
 			Handle:     "machinist-bot",
-			Commit: func(context.Context, string, string) (ghclient.Commit, error) {
+			Commit: func(context.Context, string, string) (forge.Commit, error) {
 				commitCalls.Add(1)
 				return validCommit(testMergeSHA, testParentSHA), nil
 			},
@@ -341,7 +343,7 @@ func TestScorerReloadRestartAndGateResumeFreeze(t *testing.T) {
 			Factory:    facOff,
 			RunTimeout: time.Hour,
 			Handle:     "machinist-bot",
-			Commit: func(context.Context, string, string) (ghclient.Commit, error) {
+			Commit: func(context.Context, string, string) (forge.Commit, error) {
 				return validCommit(testMergeSHA, testParentSHA), nil
 			},
 		})
@@ -389,7 +391,7 @@ func TestScorerReloadRestartAndGateResumeFreeze(t *testing.T) {
 			Factory:    facV1,
 			RunTimeout: time.Hour,
 			Handle:     "machinist-bot",
-			Commit: func(context.Context, string, string) (ghclient.Commit, error) {
+			Commit: func(context.Context, string, string) (forge.Commit, error) {
 				return validCommit(testMergeSHA, testParentSHA), nil
 			},
 		})
@@ -410,7 +412,7 @@ func TestScorerReloadRestartAndGateResumeFreeze(t *testing.T) {
 			Factory:    facV2,
 			RunTimeout: time.Hour,
 			Handle:     "machinist-bot",
-			Commit: func(context.Context, string, string) (ghclient.Commit, error) {
+			Commit: func(context.Context, string, string) (forge.Commit, error) {
 				return validCommit(testMergeSHA, testParentSHA), nil
 			},
 		})
@@ -443,7 +445,7 @@ func TestScorerReloadRestartAndGateResumeFreeze(t *testing.T) {
 			Factory:    facV1,
 			RunTimeout: time.Hour,
 			Handle:     "machinist-bot",
-			Commit: func(context.Context, string, string) (ghclient.Commit, error) {
+			Commit: func(context.Context, string, string) (forge.Commit, error) {
 				return validCommit(testMergeSHA, testParentSHA), nil
 			},
 		})
@@ -503,7 +505,7 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 		cases := []struct {
 			name     string
 			mergeSHA string
-			commit   func(context.Context, string, string) (ghclient.Commit, error)
+			commit   func(context.Context, string, string) (forge.Commit, error)
 			tamper   func(t *testing.T, dbPath, ticketID, runID string)
 			wantErr  string
 		}{
@@ -515,15 +517,15 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 			{
 				name:     "commit not found",
 				mergeSHA: testMergeSHA,
-				commit: func(context.Context, string, string) (ghclient.Commit, error) {
-					return ghclient.Commit{}, errors.New("HTTP 404")
+				commit: func(context.Context, string, string) (forge.Commit, error) {
+					return forge.Commit{}, errors.New("HTTP 404")
 				},
 				wantErr: "merge commit unavailable",
 			},
 			{
 				name:     "mismatched commit SHA",
 				mergeSHA: testMergeSHA,
-				commit: func(context.Context, string, string) (ghclient.Commit, error) {
+				commit: func(context.Context, string, string) (forge.Commit, error) {
 					c := validCommit("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", testParentSHA)
 					return c, nil
 				},
@@ -532,9 +534,9 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 			{
 				name:     "multi-parent merge commit",
 				mergeSHA: testMergeSHA,
-				commit: func(context.Context, string, string) (ghclient.Commit, error) {
+				commit: func(context.Context, string, string) (forge.Commit, error) {
 					c := validCommit(testMergeSHA, testParentSHA)
-					c.Parents = append(c.Parents, ghclient.CommitParent{SHA: "1111111111111111111111111111111111111111"})
+					c.Parents = append(c.Parents, forge.CommitParent{SHA: "1111111111111111111111111111111111111111"})
 					return c, nil
 				},
 				wantErr: "ambiguous commit history (2 parents)",
@@ -542,7 +544,7 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 			{
 				name:     "empty diff",
 				mergeSHA: testMergeSHA,
-				commit: func(context.Context, string, string) (ghclient.Commit, error) {
+				commit: func(context.Context, string, string) (forge.Commit, error) {
 					c := validCommit(testMergeSHA, testParentSHA)
 					c.Files = nil
 					return c, nil
@@ -552,9 +554,9 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 			{
 				name:     "binary or omitted file diff",
 				mergeSHA: testMergeSHA,
-				commit: func(context.Context, string, string) (ghclient.Commit, error) {
+				commit: func(context.Context, string, string) (forge.Commit, error) {
 					c := validCommit(testMergeSHA, testParentSHA)
-					c.Files = []ghclient.CommitFile{{Filename: "logo.png", Status: "added", Patch: ""}}
+					c.Files = []forge.CommitFile{{Filename: "logo.png", Status: "added", Patch: ""}}
 					return c, nil
 				},
 				wantErr: "binary or omitted file diff",
@@ -562,7 +564,7 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 			{
 				name:     "oversized diff",
 				mergeSHA: testMergeSHA,
-				commit: func(context.Context, string, string) (ghclient.Commit, error) {
+				commit: func(context.Context, string, string) (forge.Commit, error) {
 					c := validCommit(testMergeSHA, testParentSHA)
 					c.Files[0].Patch = strings.Repeat("+a\n", 30000)
 					return c, nil
@@ -572,7 +574,7 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 			{
 				name:     "missing original request entry",
 				mergeSHA: testMergeSHA,
-				commit: func(context.Context, string, string) (ghclient.Commit, error) {
+				commit: func(context.Context, string, string) (forge.Commit, error) {
 					return validCommit(testMergeSHA, testParentSHA), nil
 				},
 				tamper: func(t *testing.T, dbPath, ticketID, _ string) {
@@ -583,7 +585,7 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 			{
 				name:     "tampered pinned rubric digest",
 				mergeSHA: testMergeSHA,
-				commit: func(context.Context, string, string) (ghclient.Commit, error) {
+				commit: func(context.Context, string, string) (forge.Commit, error) {
 					return validCommit(testMergeSHA, testParentSHA), nil
 				},
 				tamper: func(t *testing.T, dbPath, _, runID string) {
@@ -674,7 +676,7 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 					Factory:    scorerFactoryWithRate(t, 100, "codex", "", "Check fit."),
 					RunTimeout: time.Hour,
 					Handle:     "machinist-bot",
-					Commit: func(context.Context, string, string) (ghclient.Commit, error) {
+					Commit: func(context.Context, string, string) (forge.Commit, error) {
 						return validCommit(testMergeSHA, testParentSHA), nil
 					},
 				})
@@ -725,7 +727,7 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 			FindPR: func(context.Context, string, string) (*PR, error) {
 				return &PR{Number: 55, Merged: true, MergeSHA: testMergeSHA, ChangedAt: time.Now().UTC()}, nil
 			},
-			Commit: func(context.Context, string, string) (ghclient.Commit, error) {
+			Commit: func(context.Context, string, string) (forge.Commit, error) {
 				return validCommit(testMergeSHA, testParentSHA), nil
 			},
 		})
@@ -770,10 +772,10 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 			Factory:    scorerFactoryWithRate(t, 100, "codex", "", "Check fit."),
 			RunTimeout: time.Hour,
 			Handle:     "machinist-bot",
-			Commit: func(ctx context.Context, _, _ string) (ghclient.Commit, error) {
+			Commit: func(ctx context.Context, _, _ string) (forge.Commit, error) {
 				cancelPoll()
 				<-ctx.Done()
-				return ghclient.Commit{}, ctx.Err()
+				return forge.Commit{}, ctx.Err()
 			},
 		})
 		tk, _ := runMergedParentJob(t, eng, "poll-cancel:1", "default", "Request.", testMergeSHA)
@@ -808,10 +810,10 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 					FindPR: func(context.Context, string, string) (*PR, error) {
 						return &PR{Number: 77, Merged: prMerged, MergeSHA: testMergeSHA}, nil
 					},
-					PullRequests: func(string, int) ship.GitHub {
+					PullRequests: func(string, int) ship.Pull {
 						return &fakeShipGH{mergeSHA: testMergeSHA, onMerge: func() { prMerged = true }}
 					},
-					Commit: func(context.Context, string, string) (ghclient.Commit, error) {
+					Commit: func(context.Context, string, string) (forge.Commit, error) {
 						return validCommit(testMergeSHA, testParentSHA), nil
 					},
 				})
@@ -856,12 +858,12 @@ type fakeShipGH struct {
 	onMerge  func()
 }
 
-func (f *fakeShipGH) PullRequest(context.Context) (ship.PullRequest, error) {
-	return ship.PullRequest{Number: 77, State: "OPEN", MergeStateStatus: "CLEAN", HeadRefOid: "head1"}, nil
+func (f *fakeShipGH) PullRequest(context.Context) (forge.PullRequest, error) {
+	return forge.PullRequest{Number: 77, State: "OPEN", MergeState: forge.MergeReady, Head: "head1"}, nil
 }
 
-func (f *fakeShipGH) Checks(context.Context) ([]ship.Check, error) {
-	return []ship.Check{{Name: "test", Bucket: "pass"}}, nil
+func (f *fakeShipGH) Checks(context.Context) ([]forge.Check, error) {
+	return []forge.Check{{Name: "test", State: forge.CheckPass}}, nil
 }
 
 func (f *fakeShipGH) Merge(context.Context, string) (string, error) {

@@ -17,7 +17,7 @@ import (
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
-	"github.com/owainlewis/machinist/internal/ghclient"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -87,11 +87,11 @@ pipelines:
 	srv.engine.FindPR = func(context.Context, string, string) (*engine.PR, error) {
 		return &engine.PR{Number: 19, Merged: true, MergeSHA: testCPMergeSHA, ChangedAt: time.Now().UTC()}, nil
 	}
-	srv.engine.Commit = func(context.Context, string, string) (ghclient.Commit, error) {
-		return ghclient.Commit{
+	srv.engine.Commit = func(context.Context, string, string) (forge.Commit, error) {
+		return forge.Commit{
 			SHA:     testCPMergeSHA,
-			Parents: []ghclient.CommitParent{{SHA: testCPParentSHA}},
-			Files: []ghclient.CommitFile{{
+			Parents: []forge.CommitParent{{SHA: testCPParentSHA}},
+			Files: []forge.CommitFile{{
 				Filename: "main.go",
 				Status:   "modified",
 				Patch:    "@@ -1 +1,2 @@\n package main\n+// ok",

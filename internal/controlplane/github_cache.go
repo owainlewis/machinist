@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/owainlewis/machinist/internal/ghclient"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/githubapp"
 )
 
@@ -24,7 +24,7 @@ type cachedIdentity struct {
 }
 
 type cachedAccess struct {
-	value   ghclient.Access
+	value   forge.Access
 	expires time.Time
 }
 
@@ -94,16 +94,16 @@ func (c *githubLookupCache) deleteInstalled(repository string) {
 	delete(c.installed, repoCacheKey(repository))
 }
 
-func (c *githubLookupCache) getAccess(repository string, now time.Time) (ghclient.Access, bool, uint64) {
+func (c *githubLookupCache) getAccess(repository string, now time.Time) (forge.Access, bool, uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if entry, ok := c.access[repoCacheKey(repository)]; ok && now.Before(entry.expires) {
 		return entry.value, true, c.gen
 	}
-	return ghclient.Access{}, false, c.gen
+	return forge.Access{}, false, c.gen
 }
 
-func (c *githubLookupCache) setAccess(repository string, value ghclient.Access, expires time.Time, gen uint64) {
+func (c *githubLookupCache) setAccess(repository string, value forge.Access, expires time.Time, gen uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gen != gen {
@@ -232,7 +232,7 @@ func (s *Server) appInstalled(ctx context.Context, app githubApp, repository str
 	return nil
 }
 
-func (s *Server) repoAccess(ctx context.Context, repository string, refresh bool) (ghclient.Access, error) {
+func (s *Server) repoAccess(ctx context.Context, repository string, refresh bool) (forge.Access, error) {
 	var gen uint64
 	if !refresh {
 		access, ok, g := s.githubCache.getAccess(repository, s.currentTime())
@@ -245,13 +245,13 @@ func (s *Server) repoAccess(ctx context.Context, repository string, refresh bool
 	}
 	release, err := s.acquireGitHubSlot(ctx)
 	if err != nil {
-		return ghclient.Access{}, err
+		return forge.Access{}, err
 	}
 	defer release()
-	access, err := s.client.RepositoryAccess(ctx, repository)
+	access, err := s.forge.RepositoryAccess(ctx, repository)
 	if err != nil {
 		s.githubCache.deleteAccess(repository)
-		return ghclient.Access{}, err
+		return forge.Access{}, err
 	}
 	s.githubCache.setAccess(repository, access, s.currentTime().Add(githubCacheTTL), gen)
 	return access, nil

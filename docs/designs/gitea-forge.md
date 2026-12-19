@@ -88,12 +88,15 @@ Existing GitHub configurations behave exactly as before.
 
 Each slice is one PR that passes `just check`.
 
-- [ ] **1. Forge interface.**
-  - Add `internal/forge` (interface, neutral states, typed errors). Adapt `ghclient` to it.
+- [x] **1. Forge interface.**
+  - Add `internal/forge` (interface, neutral states, error kinds) and `internal/forge/github`,
+    which translates gh's merge states and check buckets. `ghclient` errors report their
+    forge error kind.
   - Switch `controlplane/server.go`, `github_cache.go`, `sources/intake.go`, `engine` and
     `ship/watch.go` to it.
   - *Accept:* the existing suite, including `fakegh` and e2e, passes with no test semantics
-    changed. No `ghclient` import remains outside `forge`.
+    changed. Outside `forge/github`, only the control plane's composition root (which also
+    wires GitHub App tokens) and the runner's GitHub token-scope check import `ghclient`.
 - [ ] **2. Forge config, host-aware git auth and URLs.**
   - Add `forge.kind`/`forge.url` with validation. Use `forge.WebURL` everywhere. The API
     returns `pr_url`, and the UI uses it.
@@ -112,6 +115,8 @@ Each slice is one PR that passes `just check`.
   - Build the Gitea forge from config. Setup checks verify token, repository access and branch
     protection, and hide App, OAuth and Issues.
   - Update the tripwire for `.gitea/workflows/` and the Kubernetes allowlist and probe.
+  - Name the configured forge in the watcher's messages ("GitHub refused the merge", "GitHub
+    could not update the branch", "GitHub did not finish computing…").
   - Docs: `docs/gitea.md`, `docs/configuration.md`, SECURITY.md (bot token model).
   - *Accept:* the manual end-to-end check below passes.
 - [ ] **6. Later, optional:** a Gitea Issues source, Gitea OAuth sign-in (`oauth_transactions.provider`), and mixed forges.
