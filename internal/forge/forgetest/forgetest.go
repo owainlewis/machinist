@@ -70,6 +70,11 @@ func (f *Forge) find(number int) (*PR, error) {
 	return nil, notFound{fmt.Sprintf("no pull request %d", number)}
 }
 
+type refused struct{ message string }
+
+func (e refused) Error() string                   { return e.message }
+func (e refused) ForgeErrorKind() forge.ErrorKind { return forge.ErrorRefused }
+
 type notFound struct{ message string }
 
 func (e notFound) Error() string                   { return e.message }
@@ -116,7 +121,7 @@ func (f *Forge) Checks(context.Context, string, int) ([]forge.Check, error) {
 	return nil, f.call("Checks")
 }
 
-func (f *Forge) Merge(_ context.Context, _ string, number int, _ string) (string, error) {
+func (f *Forge) Merge(_ context.Context, _ string, number int, head string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.call("Merge"); err != nil {
@@ -125,6 +130,9 @@ func (f *Forge) Merge(_ context.Context, _ string, number int, _ string) (string
 	pr, err := f.find(number)
 	if err != nil {
 		return "", err
+	}
+	if head != pr.SHA {
+		return "", refused{"head out of date"}
 	}
 	pr.State = forge.PRMerged
 	return "merged" + pr.SHA, nil

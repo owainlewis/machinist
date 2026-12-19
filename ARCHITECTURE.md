@@ -240,6 +240,8 @@ internal/ship          merge-gate evaluation, check watcher, branch updates and 
 internal/sources       schedules, GitHub Issues and Linear pollers, and the single intake path
 internal/forge         what Machinist needs from the forge: pull requests, checks, reviews, issues, commits, error kinds
 internal/forge/github  the GitHub forge: translates gh's merge states and check buckets into forge's
+internal/forge/gitea   the Gitea forge, over its REST API: works out merge states from mergeable, merge base and branch protection
+internal/forge/forgetest an in-memory forge, and the contract every forge keeps
 internal/ghclient      gh CLI wrapper, with no shell; its errors report their forge error kind
 internal/githubapp     short-lived, one-repository tokens and bot identity from a GitHub App
 internal/githubauth    process-scoped GitHub credential environment for runners

@@ -115,11 +115,32 @@ Each slice is one PR that passes `just check`.
     forge from `MACHINIST_FORGE_KIND`/`URL` and refuse Gitea until slice 5. `machinist pr label`
     replaces `gh pr edit --add-label` in the RSI pipeline. `internal/forge/forgetest` is an
     in-memory forge for tests.
-- [ ] **4. Gitea client.**
+- [x] **4. Gitea client.**
   - Add `internal/forge/gitea` with an `httptest` fake. Shared contract tests run against both
     implementations.
   - *Accept:* the contract tests cover every `MergeState`, every `CheckState`, a stale-head
     merge refusal, pagination and error classification.
+  - Done: `forgetest.Contract` runs against the in-memory forge, the `httptest` Gitea, and a
+    real Gitea when `MACHINIST_TEST_GITEA_*` is set. It passed against Gitea in a container.
+    The GitHub forge keeps its `fakegh` tests, because that fake cannot keep the contract's
+    state. What a real Gitea showed, now built in:
+    - `base.sha` is the base branch's head and `merge_base` lags it, so *behind* is
+      `merge_base != base.sha`, and counts only when protection sets
+      `block_on_outdated_branch`.
+    - `mergeable` is false while Gitea checks a change, and a push to the base leaves
+      `updated_at` alone. So *conflict* needs the pull request and the base head to be over
+      two minutes old, and is *unknown* before that.
+    - A merge with a stale `head_commit_id` is refused with HTTP 409.
+    - Updating a branch that is already up to date answers HTTP 500, which counts as done.
+    - Once the merged branch is deleted, `head.ref` is `refs/pull/N/head` and only
+      `head.label` keeps the branch name.
+    - Labels are listed sorted by name, and added by ID.
+    - The combined status pages its statuses (30 by default), so every page is read.
+    - A failed request answers HTTP 500 with its message hidden from all but site admins.
+  - Known limit: the base head's age comes from its committer date. So a base that moved by a
+    fast-forward of old commits can read as a conflict for up to two minutes while Gitea
+    rechecks. A pull request titled `WIP:` also reads as a conflict, because Gitea marks it
+    unmergeable.
 - [ ] **5. Wiring, setup and docs.**
   - Build the Gitea forge from config. Setup checks verify token, repository access and branch
     protection, and hide App, OAuth and Issues.
