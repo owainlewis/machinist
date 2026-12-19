@@ -150,7 +150,7 @@ func TestPublicAddressEdgeCases(t *testing.T) {
 }
 
 func TestProxyHandlerRejectsInvalidAndInternalTargets(t *testing.T) {
-	handler := proxyHandler([]string{"internal.test", "missing.test"}, func(_ context.Context, host string) ([]netip.Addr, error) {
+	handler := proxyHandler([]string{"internal.test", "missing.test"}, nil, func(_ context.Context, host string) ([]netip.Addr, error) {
 		switch host {
 		case "internal.test":
 			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
@@ -250,4 +250,43 @@ func TestSandboxHelpers(t *testing.T) {
 			t.Fatalf("unexpected files after writeFileAtomic: %v (err=%v)", entries, err)
 		}
 	})
+}
+
+func TestProxyReachesOnlyListedPrivateNetworks(t *testing.T) {
+	lan := []netip.Prefix{netip.MustParsePrefix("10.21.2.3/32")}
+	for _, tc := range []struct {
+		ip   string
+		want bool
+	}{
+		{"8.8.8.8", true},
+		{"10.21.2.3", true},
+		{"::ffff:10.21.2.3", true},
+		{"10.21.2.4", false},
+		{"192.168.1.1", false},
+		{"169.254.169.254", false},
+	} {
+		if got := reachable(netip.MustParseAddr(tc.ip), lan); got != tc.want {
+			t.Errorf("reachable(%s) = %v, want %v", tc.ip, got, tc.want)
+		}
+	}
+	if reachable(netip.MustParseAddr("10.21.2.3"), nil) {
+		t.Fatal("a private address is reachable with no private networks")
+	}
+
+	// A host must still be allowed, and resolve only to reachable addresses.
+	handler := proxyHandler([]string{"gitea.test", "mixed.test"}, lan, func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "mixed.test" {
+			return []netip.Addr{netip.MustParseAddr("10.21.2.3"), netip.MustParseAddr("10.0.0.1")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("10.21.2.3")}, nil
+	})
+	for _, host := range []string{"other.test:443", "mixed.test:443", "gitea.test:3000"} {
+		req := httptest.NewRequest(http.MethodConnect, "http://proxy", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: status = %d, want 403", host, rec.Code)
+		}
+	}
 }

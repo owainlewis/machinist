@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strings"
 )
@@ -22,6 +23,30 @@ type Kubernetes struct {
 	Secret       string   `yaml:"secret"`
 	ProxyURL     string   `yaml:"proxy_url"`
 	AllowedHosts []string `yaml:"allowed_hosts"`
+	// PrivateNetworks are private address ranges, such as a Gitea server on the
+	// LAN, that the egress proxy may reach for a host in AllowedHosts.
+	PrivateNetworks []string `yaml:"private_networks"`
+}
+
+// validatePrivateNetwork accepts one narrow, private range. A wide range would
+// let every job reach a whole network.
+func validatePrivateNetwork(network string) error {
+	prefix, err := netip.ParsePrefix(network)
+	if err != nil {
+		return fmt.Errorf("kubernetes.private_networks: entry %q is not an address range such as 10.0.0.5/32", network)
+	}
+	if prefix != prefix.Masked() {
+		return fmt.Errorf("kubernetes.private_networks: entry %q has host bits set; write %s", network, prefix.Masked())
+	}
+	// Only private ranges (RFC 1918, fc00::/7): public addresses need no entry,
+	// and loopback, link-local (cloud metadata) and NAT64 ranges are refused.
+	if !prefix.Addr().IsPrivate() || prefix.Addr().Is4In6() {
+		return fmt.Errorf("kubernetes.private_networks: entry %q is not a private range (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7)", network)
+	}
+	if limit := map[bool]int{true: 24, false: 64}[prefix.Addr().Is4()]; prefix.Bits() < limit {
+		return fmt.Errorf("kubernetes.private_networks: entry %q is wider than /%d; list the servers' addresses", network, limit)
+	}
+	return nil
 }
 
 func (k Kubernetes) Validate() error {
@@ -38,6 +63,14 @@ func (k Kubernetes) Validate() error {
 		if !kubeHostPattern.MatchString(allowed) {
 			return fmt.Errorf("kubernetes.allowed_hosts: entry %q is not a valid host name", allowed)
 		}
+	}
+	for _, network := range k.PrivateNetworks {
+		if err := validatePrivateNetwork(network); err != nil {
+			return err
+		}
+	}
+	if len(k.PrivateNetworks) > 0 && len(k.AllowedHosts) == 0 {
+		return fmt.Errorf("kubernetes.private_networks: also list the servers' names in allowed_hosts; the proxy reaches only listed hosts")
 	}
 	if !kubeImagePattern.MatchString(k.Image) {
 		return fmt.Errorf("kubernetes.image: runner image must be pinned by sha256 digest (for example, ghcr.io/owainlewis/machinist-runner@sha256:<64-hex>)")

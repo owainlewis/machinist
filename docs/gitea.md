@@ -75,11 +75,27 @@ The merge gate's tripwire holds a pull request that changes `.gitea/workflows/` 
 
 ## Kubernetes runners
 
-The egress proxy allows only listed hosts, only on port 443, and only at public addresses. So
-Kubernetes runners can reach a Gitea server only when it is served over HTTPS on port 443 at a
-public address. A server on a private network, or on another port such as `:3000`, needs a
-local or Docker runner. Add the Gitea server's host to `allowed_hosts` in the Kubernetes
-runner's config, and run `machinist kubernetes install` again. See [Runners](runners.md).
+The egress proxy allows only listed hosts, and only HTTPS on port 443. Add the Gitea server's
+host to `allowed_hosts` in the Kubernetes runner's config. If it has a private address, such
+as a server on your LAN, also list that address in `private_networks`:
+
+```yaml
+kubernetes:
+  allowed_hosts: [gitea.example.lan]
+  private_networks: [10.0.0.5/32]
+```
+
+Then run `machinist kubernetes install` again. Every job can then reach whatever that address
+serves on port 443. If it is a shared reverse proxy, that includes every other site behind it,
+whatever name the job asks for, so give Gitea an address of its own where you can.
+
+- The address must be outside the cluster. A LoadBalancer address in the same cluster is
+  translated to a pod's address before the NetworkPolicy sees it, so the proxy can't connect.
+- The cluster's DNS must resolve the name to that address.
+- A server on another port, such as `:3000`, needs HTTPS on 443 in front of it, or a local or
+  Docker runner.
+
+See [Runners](runners.md).
 
 ## Security
 

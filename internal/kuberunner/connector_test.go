@@ -17,6 +17,7 @@ import (
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
+	"go.yaml.in/yaml/v3"
 )
 
 const fixtureRun = "run_0123456789abcdef01234567"
@@ -147,7 +148,7 @@ func TestStepEnvironmentDropsHomeTokensAndClusterDetails(t *testing.T) {
 }
 
 func TestProxyDeniesUnapprovedAndInternalDestinations(t *testing.T) {
-	h := ProxyHandler([]string{"chatgpt.com"})
+	h := ProxyHandler([]string{"chatgpt.com"}, nil)
 	for _, host := range []string{"example.com:443", "169.254.169.254:443", "chatgpt.com:80", "chatgpt.com.evil.test:443"} {
 		r := httptest.NewRequest("CONNECT", "http://"+host, nil)
 		r.Host = host
@@ -783,7 +784,7 @@ func TestServeProxyReturnsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- ServeProxy(ctx, "127.0.0.1:0", []string{"github.com"})
+		errCh <- ServeProxy(ctx, "127.0.0.1:0", []string{"github.com"}, nil)
 	}()
 	cancel()
 	select {
@@ -793,5 +794,70 @@ func TestServeProxyReturnsOnCancel(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("ServeProxy did not exit after context cancellation")
+	}
+}
+
+func TestInstallLetsOnlyTheProxyReachPrivateNetworks(t *testing.T) {
+	text := string(mustJSON((Connector{Config: configuration()}).InstallObjects()))
+	if strings.Contains(text, "allow-network") || strings.Count(text, `"ipBlock"`) != 3 {
+		t.Fatalf("private networks without configuration: %s", text)
+	}
+	cfg := configuration()
+	cfg.AllowedHosts = []string{"gitea.example.test"}
+	cfg.PrivateNetworks = []string{"10.21.2.3/32"}
+	for _, object := range (Connector{Config: cfg}).InstallObjects() {
+		name, _ := object["metadata"].(map[string]any)["name"].(string)
+		name = object["kind"].(string) + "/" + name
+		text := string(mustJSON(object))
+		switch name {
+		case "NetworkPolicy/proxy-isolation", "Deployment/machinist-egress":
+			if !strings.Contains(text, "10.21.2.3/32") {
+				t.Fatalf("%s does not reach the private network: %s", name, text)
+			}
+		default:
+			if strings.Contains(text, "10.21.2.3") {
+				t.Fatalf("%s reaches the private network: %s", name, text)
+			}
+		}
+	}
+}
+
+func TestPrintInstallWritesTheObjectsAsYAML(t *testing.T) {
+	var out strings.Builder
+	if err := (Connector{Config: configuration()}).PrintInstall(&out); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Count(out.String(), "---\n"), len((Connector{Config: configuration()}).InstallObjects()); got != want {
+		t.Fatalf("documents = %d, want %d:\n%s", got, want, out.String())
+	}
+	for _, want := range []string{"kind: NetworkPolicy", "name: agent-isolation", "name: machinist-egress", "runtimeClassName: gvisor"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+	bad := configuration()
+	bad.Image = "example.test/runner:latest"
+	if err := (Connector{Config: bad}).PrintInstall(&out); err == nil {
+		t.Fatal("printed an invalid configuration")
+	}
+}
+
+func TestPrintInstallRoundTrips(t *testing.T) {
+	cfg := configuration()
+	cfg.AllowedHosts = []string{"gitea.example.test"}
+	cfg.PrivateNetworks = []string{"10.21.2.3/32"}
+	var out strings.Builder
+	if err := (Connector{Config: cfg}).PrintInstall(&out); err != nil {
+		t.Fatal(err)
+	}
+	decoder := yaml.NewDecoder(strings.NewReader(out.String()))
+	for _, want := range (Connector{Config: cfg}).InstallObjects() {
+		var got any
+		if err := decoder.Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		if gotJSON, wantJSON := string(mustJSON(got)), string(mustJSON(want)); gotJSON != wantJSON {
+			t.Fatalf("printed object differs:\n got %s\nwant %s", gotJSON, wantJSON)
+		}
 	}
 }

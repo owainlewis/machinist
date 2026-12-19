@@ -180,6 +180,7 @@ kubernetes:
   secret: machinist-agent
   proxy_url: http://machinist-egress:3128
   # allowed_hosts: [registry.example.com]
+  # private_networks: [10.0.0.5/32]
 ```
 
 The cluster needs a `gvisor` RuntimeClass and a CNI that enforces NetworkPolicy.
@@ -205,8 +206,16 @@ The cluster needs a `gvisor` RuntimeClass and a CNI that enforces NetworkPolicy.
     machinist runner check --repo owner/name --config runner.yaml
     ```
 
+To manage these objects with a GitOps tool such as Flux, write them out instead and commit
+them: `machinist kubernetes install --print --config runner.yaml > runner-namespace.yaml`.
+The cluster still needs the `gvisor` RuntimeClass.
+
 Kubernetes runners have no `login` option. To allow more hosts, such as a private package
-registry, or a [Gitea](gitea.md) server on port 443 at a public address, add them to `allowed_hosts` and run `kubernetes install` again.
+registry or a [Gitea](gitea.md) server, add them to `allowed_hosts` and run `kubernetes install`
+again. The proxy reaches them on port 443 only, and only at public addresses. For a server
+with a private address, also list its address in `private_networks`. Each entry is one narrow
+range in a private range (/24 or narrower for IPv4, /64 or narrower for IPv6), every job can reach it, and only the proxy is
+let through to it.
 
 ### Running the runner in the cluster
 

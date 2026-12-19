@@ -38,13 +38,29 @@ func PublicAddress(ip netip.Addr) bool {
 	return true
 }
 
-func ProxyHandler(allowed []string) http.Handler {
-	return proxyHandler(allowed, func(ctx context.Context, host string) ([]netip.Addr, error) {
+// ProxyHandler tunnels HTTPS to the allowed hosts. A host must resolve to
+// public addresses, or to addresses inside the operator's private networks.
+func ProxyHandler(allowed []string, networks []netip.Prefix) http.Handler {
+	return proxyHandler(allowed, networks, func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	})
 }
 
-func proxyHandler(allowed []string, lookup func(context.Context, string) ([]netip.Addr, error)) http.Handler {
+// reachable reports whether the proxy may connect to ip.
+func reachable(ip netip.Addr, networks []netip.Prefix) bool {
+	if PublicAddress(ip) {
+		return true
+	}
+	ip = ip.Unmap()
+	for _, network := range networks {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func proxyHandler(allowed []string, networks []netip.Prefix, lookup func(context.Context, string) ([]netip.Addr, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, port, err := net.SplitHostPort(r.Host)
 		if r.Method != "CONNECT" || err != nil || port != "443" {
@@ -70,7 +86,7 @@ func proxyHandler(allowed []string, lookup func(context.Context, string) ([]neti
 			return
 		}
 		for _, ip := range ips {
-			if !PublicAddress(ip) {
+			if !reachable(ip, networks) {
 				http.Error(w, "internal destination denied", http.StatusForbidden)
 				return
 			}
@@ -114,10 +130,10 @@ func proxyHandler(allowed []string, lookup func(context.Context, string) ([]neti
 	})
 }
 
-func ServeProxy(ctx context.Context, address string, allowed []string) error {
+func ServeProxy(ctx context.Context, address string, allowed []string, networks []netip.Prefix) error {
 	server := &http.Server{
 		Addr:              address,
-		Handler:           ProxyHandler(allowed),
+		Handler:           ProxyHandler(allowed, networks),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    8192,

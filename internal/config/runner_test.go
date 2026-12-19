@@ -30,6 +30,7 @@ kubernetes:
   proxy_url: http://egress-proxy:3128
   secret: agent-credentials
   allowed_hosts: [proxy.golang.org]
+  private_networks: [10.21.2.3/32, "fd00::5/128"]
 `)
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +38,7 @@ kubernetes:
 	if runner.TokenFile != filepath.Join(directory, "runner.token") || runner.DataDirectory != filepath.Join(directory, "data") || runner.Slots != 2 {
 		t.Fatalf("runner = %+v", runner)
 	}
-	if runner.Kubernetes.Kubeconfig != filepath.Join(directory, "cluster", "config") || runner.Kubernetes.Secret != "agent-credentials" || runner.Kubernetes.AllowedHosts[0] != "proxy.golang.org" {
+	if runner.Kubernetes.Kubeconfig != filepath.Join(directory, "cluster", "config") || runner.Kubernetes.Secret != "agent-credentials" || runner.Kubernetes.AllowedHosts[0] != "proxy.golang.org" || len(runner.Kubernetes.PrivateNetworks) != 2 {
 		t.Fatalf("kubernetes = %+v", runner.Kubernetes)
 	}
 	if runner.Kind() != "kubernetes" || (Runner{}).Kind() != "local" {
@@ -109,6 +110,17 @@ func TestLoadRunnerRejectsInvalidConfiguration(t *testing.T) {
 		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r:latest\n  proxy_url: http://proxy:3128\n", "kubernetes.image"},
 		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:8080\n", "kubernetes.proxy_url"},
 		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n  allowed_hosts: [\"https://bad\"]\n", "kubernetes.allowed_hosts"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n  allowed_hosts: [git.lan]\n  private_networks: [10.0.0.0/8]\n", "wider than /24"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n  allowed_hosts: [git.lan]\n  private_networks: [10.21.2.3/24]\n", "host bits set"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n  allowed_hosts: [git.lan]\n  private_networks: [169.254.169.254/32]\n", "not a private range"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n  allowed_hosts: [git.lan]\n  private_networks: [git.lan]\n", "not an address range"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n  allowed_hosts: [git.lan]\n  private_networks: [\"fd00::/48\"]\n", "wider than /64"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n  private_networks: [10.21.2.3/32]\n", "also list the servers"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n  allowed_hosts: [git.lan]\n  private_networks: [\"::ffff:10.0.0.5/128\"]\n", "not a private range"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n  allowed_hosts: [git.lan]\n  private_networks: [\"fe80::1/128\"]\n", "not a private range"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n  allowed_hosts: [git.lan]\n  private_networks: [\"64:ff9b::/96\"]\n", "not a private range"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n  allowed_hosts: [git.lan]\n  private_networks: [8.8.8.8/32]\n", "not a private range"},
+		{runnerBase + "kubernetes:\n  context: c\n  namespace: machinist\n  secret: s\n  image: ghcr.io/o/r@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  proxy_url: http://proxy:3128\n  allowed_hosts: [git.lan]\n  private_networks: [127.0.0.1/32]\n", "not a private range"},
 	} {
 		if _, _, err := loadRunnerBody(t, test.body); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Fatalf("%q: error = %v, want %q", test.body, err, test.want)

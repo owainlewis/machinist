@@ -71,3 +71,16 @@ func TestMergeHelpUsesPipelinesTerminology(t *testing.T) {
 		t.Fatalf("merge --help = %q, want updated pipelines terminology", out)
 	}
 }
+
+func TestKubernetesInstallPrintsWithoutACluster(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runner.yaml")
+	content := "control_plane: http://127.0.0.1:7331\ntoken_file: runner.token\nkubernetes:\n  context: absent\n  namespace: machinist-runners\n  secret: machinist-agent\n  image: example.test/runner@sha256:" + strings.Repeat("a", 64) + "\n  proxy_url: http://machinist-egress:3128\n  allowed_hosts: [git.example.test]\n  private_networks: [10.21.2.3/32]\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := Execute(t.Context(), []string{"kubernetes", "install", "--print", "--config=" + path}, strings.NewReader(""), &stdout, &stderr, "test")
+	if code != 0 || !strings.Contains(stdout.String(), "--allow-network=10.21.2.3/32") || !strings.Contains(stdout.String(), "cidr: 10.21.2.3/32") {
+		t.Fatalf("exit code = %d, stdout = %s, stderr = %s", code, stdout.String(), stderr.String())
+	}
+}

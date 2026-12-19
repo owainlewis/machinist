@@ -162,8 +162,8 @@ Each slice is one PR that passes `just check`.
       answers HTTP 409 to a runner that does not name it.
     - `machinist runner check` takes `--forge` and `--forge-url`.
     - Kubernetes needs the Gitea host in `allowed_hosts`. Its egress proxy allows only port
-      443 at public addresses, so a Gitea server on a private network needs a local or Docker
-      runner. Its probe still checks github.com, which stays on the default allowlist.
+      443. A Gitea server at a private address is also listed in `private_networks` (added
+      after slice 5). Its probe still checks github.com, which stays on the default allowlist.
     - At startup, a runner asks GitHub about its token's scopes only for a classic GitHub
       token. It does not know its forge yet, and a Gitea token must never reach github.com.
     - A reload that changes the forge is refused; changing forge needs a restart.

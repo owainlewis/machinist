@@ -66,7 +66,10 @@ shares an OS user with the control plane, an agent can read and change its datab
 container with no credentials proves the network is locked down before the Secret or the
 run's GitHub token enters the Pod. The token goes only to the agent container, once it starts,
 and is removed from the shared volume as soon as the run reads it. The egress proxy blocks all but listed hosts. It does not stop data leaving through
-an allowed service, such as a push to another repository on `github.com`.
+an allowed service, such as a push to another repository on `github.com`. It reaches only
+public addresses, on port 443, unless the operator lists a narrow private range in
+`private_networks`, such as a Gitea server on the LAN. Every job can then reach that range on
+port 443, through the proxy alone.
 
 **Post-completion scorers.** Scoring is off by default and runs on your trusted runner under this
 same trust model when opted in. A scorer receives untrusted original request and diff text and runs
