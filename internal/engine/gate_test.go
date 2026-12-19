@@ -809,8 +809,10 @@ printf 'Finished on runner-b.\n' > "$MACHINIST_DIR/result.md"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if final.State != tickets.StateDone {
-		t.Fatalf("final.State = %q, want %q", final.State, tickets.StateDone)
+	// The resumed run produced no pull request, so the job fails instead of
+	// ending done; the gate resume itself is what this test proves.
+	if final.State != tickets.StateFailed {
+		t.Fatalf("final.State = %q, want %q", final.State, tickets.StateFailed)
 	}
 }
 

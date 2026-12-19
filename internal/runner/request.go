@@ -110,6 +110,11 @@ type RunRequest struct {
 	// Checkpoint, skips earlier steps, and executes from this step onward.
 	ResumeFromStep string               `json:"resume_from_step,omitempty"`
 	Checkpoint     *protocol.Checkpoint `json:"checkpoint,omitempty"`
+	// SeedControlFiles are control files a person or a fixer supplied to the
+	// rerun that queued this run. Unlike Files, they are written after the
+	// checkpoint is restored, so they win over the restored versions. They only
+	// apply to a run that restores a checkpoint, that is ResumeFromStep.
+	SeedControlFiles map[string]string `json:"seed_control_files,omitempty"`
 }
 
 // RunResult is what one run produced, on either runner type.

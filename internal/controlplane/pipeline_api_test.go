@@ -231,6 +231,9 @@ func TestTicketsEndpointPipelineAliasesConflictsAndChildPipeline(t *testing.T) {
 	if err != nil || runReq == nil {
 		t.Fatalf("Assign = %+v, err = %v", runReq, err)
 	}
+	// A seeded pull request keeps the run out of the new no-op failure and
+	// lets the trigger fire, which is what this test is about.
+	f.github.SetBranchPR("machinist/"+parent.ID, 7, "OPEN", false)
 	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+runReq.RunID+"/complete", f.token, protocol.Completion{
 		State:    tickets.RunSucceeded,
 		Report:   &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Done."},

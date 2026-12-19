@@ -438,7 +438,7 @@ func TestGateDetailsValidationAndOptionalMissingFile(t *testing.T) {
 				"sub/a.txt":   "nested",
 			},
 		}
-		if err := restoreCheckpoint(t.Context(), ws, cp, nil); err != nil {
+		if err := restoreCheckpoint(t.Context(), ws, cp, nil, nil); err != nil {
 			t.Fatalf("restoreCheckpoint: %v", err)
 		}
 		if body, err := os.ReadFile(filepath.Join(ws.Control, "spec.md")); err != nil || string(body) != "safe spec\n" {

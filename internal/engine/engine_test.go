@@ -289,10 +289,10 @@ func TestReportRows(t *testing.T) {
 		{"pr ready with PR", succeed("pr_ready", "Opened"), found, tickets.StatePRReady, ""},
 		{"pr ready without PR", succeed("pr_ready", "Opened"), nil, tickets.StateFailed, "Reported a PR but none is open for this branch."},
 		{"pr ready with only a closed PR", succeed("pr_ready", "Opened"), &PR{Number: 42, Closed: true}, tickets.StateFailed, "Reported a PR but none is open for this branch."},
-		{"no change", succeed("no_change", "Nothing to do"), nil, tickets.StateDone, "Nothing to do"},
+		{"no change", succeed("no_change", "Nothing to do"), nil, tickets.StateFailed, "The run reported no change and no pull request is attached"},
 		{"no change with an open PR", succeed("no_change", "Left open: needs a decision"), found, tickets.StatePRReady, "Left open: needs a decision"},
 		{"no change with a merged PR", succeed("no_change", "Merged"), &PR{Number: 42, Merged: true}, tickets.StateDone, "Merged"},
-		{"no change with a closed PR", succeed("no_change", "Closed"), &PR{Number: 42, Closed: true}, tickets.StateDone, "Closed"},
+		{"no change with a closed PR", succeed("no_change", "Closed"), &PR{Number: 42, Closed: true}, tickets.StateFailed, "The run reported no change and no pull request is attached"},
 		{"failed report", succeed("failed", "Tests cannot run"), nil, tickets.StateFailed, "Tests cannot run"},
 		{"no report", protocol.Completion{State: tickets.RunSucceeded}, nil, tickets.StateFailed, "The run ended without a report: succeeded"},
 		{"malformed report", succeed("complete", "old"), nil, tickets.StateFailed, "The run ended without a report: report outcome"},
@@ -407,7 +407,9 @@ func TestPRLookupFailureLeavesRunActiveSoRunnerRetries(t *testing.T) {
 	if err := e.Complete(t.Context(), request.RunID, succeed("no_change", "Done")); err != nil {
 		t.Fatal(err)
 	}
-	if got := state(t, e, ticket.ID); got != tickets.StateDone {
+	// no_change without a pull request is a failure, not done: the retry
+	// mechanics are what this test is about, not the final state's politeness.
+	if got := state(t, e, ticket.ID); got != tickets.StateFailed {
 		t.Fatalf("state = %s", got)
 	}
 }
@@ -692,4 +694,95 @@ func TestAssignFailureMessagesEndWithOneFullStop(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNoOpJobCannotEndDone is the regression test for the silent-success
+// failure: three jobs ran to "done" with pr_number null after their agents
+// committed nothing (report outcome no_change, no pull request). A run that
+// produced nothing must not land in a state that looks like success.
+func TestNoOpJobCannotEndDone(t *testing.T) {
+	t.Run("no change without a pull request fails", func(t *testing.T) {
+		e := newEngine(t)
+		ticket := newTicket(t, e, "api")
+		run := assignRun(t, e)
+		if err := e.Complete(t.Context(), run.RunID, succeed(protocol.OutcomeNoChange, "The work needed no change.")); err != nil {
+			t.Fatal(err)
+		}
+		got := ticketOf(t, e, ticket.ID)
+		if got.State != tickets.StateFailed || got.PRNumber != 0 {
+			t.Fatalf("ticket = %+v", got)
+		}
+		if message := lastMessage(t, e, ticket.ID); !strings.Contains(message, "nothing landed") {
+			t.Fatalf("message = %q", message)
+		}
+	})
+	t.Run("no change with an open pull request is pr_ready", func(t *testing.T) {
+		e := newEngine(t)
+		e.FindPR = func(context.Context, string, string) (*PR, error) { return &PR{Number: 42}, nil }
+		ticket := newTicket(t, e, "api")
+		run := assignRun(t, e)
+		if err := e.Complete(t.Context(), run.RunID, succeed(protocol.OutcomeNoChange, "Left open for review.")); err != nil {
+			t.Fatal(err)
+		}
+		if got := ticketOf(t, e, ticket.ID); got.State != tickets.StatePRReady || got.PRNumber != 42 {
+			t.Fatalf("ticket = %+v", got)
+		}
+	})
+	t.Run("no change with an already-merged pull request is done", func(t *testing.T) {
+		e := newEngine(t)
+		e.FindPR = func(context.Context, string, string) (*PR, error) {
+			return &PR{Number: 42, Merged: true, ChangedAt: time.Now().UTC()}, nil
+		}
+		ticket := newTicket(t, e, "api")
+		run := assignRun(t, e)
+		if err := e.Complete(t.Context(), run.RunID, succeed(protocol.OutcomeNoChange, "Already merged.")); err != nil {
+			t.Fatal(err)
+		}
+		got := ticketOf(t, e, ticket.ID)
+		if got.State != tickets.StateDone || got.PRNumber != 42 || got.MergedAt == nil {
+			t.Fatalf("ticket = %+v", got)
+		}
+	})
+	t.Run("a pipeline that opens no pull request ends done", func(t *testing.T) {
+		e := newEngine(t)
+		e.Factory.Presets["merge-only"] = factory.Preset{Name: "merge-only", NoPullRequest: true, Steps: testPreset().Steps}
+		ticket, _, err := e.Store.CreateTicket(t.Context(), tickets.NewTicket{
+			Source: "api", Repo: "owner/repo", Title: "Title", Body: "THE REQUEST",
+			Agent: "merge-only", CreatedBy: "alice", SourceKey: "key:no-pr-" + t.Name(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		run, err := e.Assign(t.Context(), "runner-1", []string{"steps"}, nil, false)
+		if err != nil || run == nil {
+			t.Fatalf("run = %v, err = %v", run, err)
+		}
+		if err := e.Complete(t.Context(), run.RunID, succeed(protocol.OutcomeNoChange, "Merged into the task branch.")); err != nil {
+			t.Fatal(err)
+		}
+		got := ticketOf(t, e, ticket.ID)
+		if got.State != tickets.StateDone || got.PRNumber != 0 {
+			t.Fatalf("ticket = %+v", got)
+		}
+		if message := lastMessage(t, e, ticket.ID); !strings.Contains(message, "opens no pull request") {
+			t.Fatalf("message = %q", message)
+		}
+	})
+	t.Run("no change with a closed unmerged pull request fails", func(t *testing.T) {
+		e := newEngine(t)
+		e.FindPR = func(context.Context, string, string) (*PR, error) {
+			return &PR{Number: 42, Closed: true, ChangedAt: time.Now().UTC()}, nil
+		}
+		ticket := newTicket(t, e, "api")
+		run := assignRun(t, e)
+		if err := e.Complete(t.Context(), run.RunID, succeed(protocol.OutcomeNoChange, "PR was closed.")); err != nil {
+			t.Fatal(err)
+		}
+		if got := ticketOf(t, e, ticket.ID); got.State != tickets.StateFailed {
+			t.Fatalf("ticket = %+v", got)
+		}
+	})
 }

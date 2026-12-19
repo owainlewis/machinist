@@ -564,6 +564,10 @@ func TestTriggerAuthorizationRejectsForgedUnknownMismatchedAndPostGateTriggers(t
 		if req2.ResumeFromStep != "post-trigger" {
 			t.Fatalf("ResumeFromStep = %q, want post-trigger", req2.ResumeFromStep)
 		}
+		// The resumed run ends no_change, which only stays out of failed with
+		// a pull request attached — and only a non-failed transition fires
+		// step triggers. What this subtest probes is trigger authorization.
+		eng.FindPR = func(context.Context, string, string) (*engine.PR, error) { return &engine.PR{Number: 42}, nil }
 		if err := eng.Complete(ctx, req2.RunID, protocol.Completion{
 			State:  tickets.RunSucceeded,
 			Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Promoted."},

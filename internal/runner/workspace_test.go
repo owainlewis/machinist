@@ -77,6 +77,27 @@ func TestStepsShareTheWorkspaceAndSeeTheJob(t *testing.T) {
 	}
 }
 
+func TestStepsSeeTheRunEventLog(t *testing.T) {
+	request := stepsRequest(
+		Step{Name: "work", Run: `printf 'transcript'`},
+		Step{Name: "check", Run: `printf '%s' "$MACHINIST_RUN_LOG" > "$MACHINIST_DIR/log-path" && grep -q 'dHJhbnNjcmlwdA==' "$MACHINIST_RUN_LOG"`},
+	)
+	data := t.TempDir()
+	workspace := prepare(t, request)
+	result := RunSteps(t.Context(), request, workspace, data)
+	if result.State != StateSucceeded {
+		t.Fatalf("result = %+v", result)
+	}
+	want := filepath.Join(data, "runs", testRunID, "events.jsonl")
+	if _, err := os.Stat(want); err != nil {
+		t.Fatalf("event log at %s: %v", want, err)
+	}
+	got, err := os.ReadFile(filepath.Join(workspace.Control, "log-path"))
+	if err != nil || string(got) != want {
+		t.Fatalf("MACHINIST_RUN_LOG = %q, want %q, err = %v", got, want, err)
+	}
+}
+
 func TestStepsRunFactoryScriptsByNameAndReadItsPrompts(t *testing.T) {
 	request := stepsRequest(Step{Name: "greet", Run: `greet.sh world > out`})
 	request.Files = map[string]string{

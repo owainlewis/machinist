@@ -40,5 +40,8 @@ func TestAFailedCompletionIsLoggedAndRetried(t *testing.T) {
 		t.Fatalf("job = %+v", view)
 	}
 	s.github.Recover()
-	s.waitForState(t, created.ID, tickets.StateDone)
+	// The quick preset has no publish step, so the job lands nothing and ends
+	// failed under the silent-success fix; what this test proves is that the
+	// retried completion was recorded (the job left running).
+	s.waitForState(t, created.ID, tickets.StateFailed)
 }

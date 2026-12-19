@@ -439,6 +439,21 @@ func EffectiveRunsOn(preset factory.Preset, ticketRunsOn []string) []string {
 	return preset.RunsOn
 }
 
+// dependencyLanded reports whether a job's dependency has finished: done,
+// with its pull request merged when it had one. A dependency that is gone or
+// never existed does not block. Jobs are only claimed once this holds, so a
+// queued job with an unfinished dependency simply waits for a runner.
+func (e *Engine) dependencyLanded(ctx context.Context, ticket tickets.Ticket) bool {
+	if ticket.DependsOn == "" {
+		return true
+	}
+	dep, err := e.Store.Ticket(ctx, ticket.DependsOn)
+	if err != nil {
+		return true
+	}
+	return dep.State == tickets.StateDone && (dep.PRNumber == 0 || dep.PRState == tickets.PRMerged)
+}
+
 // Assign gives the oldest queued run for these harnesses and labels to a runner.
 // It returns nil when there is no work.
 //
@@ -451,6 +466,9 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 	pinned := maps.Clone(e.pinned)
 	e.mu.RUnlock()
 	accept := func(ticket tickets.Ticket) bool {
+		if !e.dependencyLanded(ctx, ticket) {
+			return false
+		}
 		cfg := current
 		if pin, ok := pinned[ticket.ID]; ok && pin.updatedAt.Equal(ticket.UpdatedAt) {
 			cfg = pin.config
@@ -566,6 +584,8 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 		GitHubToken:    token,
 		ResumeFromStep: claim.Run.ResumeFromStep,
 		Checkpoint:     checkpoint,
+		// Seeds only mean something on a run that restores a checkpoint.
+		SeedControlFiles: claim.Run.SeedControlFiles,
 	}, nil
 }
 
@@ -741,7 +761,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 				Message: fmt.Sprintf("Gate %q has no timeout and cannot pause an automated job.", gateStepName),
 			}
 		}
-		transition := decide(status, report, reason, pr)
+		transition := decide(status, report, reason, pr, e.expectsPullRequest(ticket.Agent))
 		if transition.State == tickets.StateWaiting {
 			if remainingTimeoutMillis != nil {
 				transition.RemainingTimeoutMillis = remainingTimeoutMillis
@@ -1283,9 +1303,21 @@ func (e *Engine) readReviews(ctx context.Context, runID string, number int, merg
 	return &reviews, nil
 }
 
+// expectsPullRequest says whether a job on this pipeline is meant to end in a
+// pull request. A pipeline declaring pull_request: false produces its result
+// somewhere else — a branch a person turns into a PR, or no repository change
+// at all — so having no pull request says nothing about whether it worked.
+func (e *Engine) expectsPullRequest(pipeline string) bool {
+	if e.Factory == nil {
+		return true
+	}
+	preset, ok := e.Factory.Preset(pipeline)
+	return !ok || !preset.NoPullRequest
+}
+
 // decide is the state table for the end of a run. A job ends done (with a pull
 // request or without one), waiting at a gate, or failed.
-func decide(status string, report *protocol.Report, reason string, pr *PR) tickets.Transition {
+func decide(status string, report *protocol.Report, reason string, pr *PR, expectsPR bool) tickets.Transition {
 	transition := tickets.Transition{}
 	if pr != nil {
 		transition.PRNumber = pr.Number
@@ -1337,23 +1369,37 @@ func decide(status string, report *protocol.Report, reason string, pr *PR) ticke
 			transition.Message = "Reported a PR but none is open for this branch."
 		}
 	case protocol.OutcomeNoChange:
-		// A step that opened a pull request and left it for a person reports
-		// nothing more: the open pull request is what makes the job pr_ready.
-		// The runner cannot tell what became of the pull request, so the
-		// report is labelled with what the job reached.
-		transition.State, transition.Message = tickets.StateDone, report.Summary
+		// A run that reports no change has landed nothing unless a pull
+		// request proves otherwise. An open one makes the job pr_ready: the
+		// runner cannot tell what became of the pull request, so the report
+		// is labelled with what the job reached. A merged one is the rerun
+		// case where the work already landed. With no pull request at all the
+		// job ends failed: a done job with pr_number null is the silent
+		// success that hides an agent that committed nothing.
 		if pr != nil && !pr.Closed && !pr.Merged {
-			transition.State = tickets.StatePRReady
+			transition.State, transition.Message = tickets.StatePRReady, report.Summary
 			transition.Report = protocol.OutcomePRReady + ": " + report.Summary
+			return transition
 		}
 		if pr != nil && pr.Merged {
+			transition.State, transition.Message = tickets.StateDone, report.Summary
 			transition.Report = "merged: " + report.Summary
 			at := pr.ChangedAt
 			if at.IsZero() {
 				at = time.Now()
 			}
 			transition.MergedAt = &at
+			return transition
 		}
+		// A pipeline that declares it opens no pull request has nowhere for one
+		// to come from, so its absence is not a failure.
+		if !expectsPR {
+			transition.State = tickets.StateDone
+			transition.Message = report.Summary + " This pipeline opens no pull request."
+			return transition
+		}
+		transition.State = tickets.StateFailed
+		transition.Message = "The run reported no change and no pull request is attached: nothing landed, so the job is not done. If the work was genuinely not needed, cancel the job; otherwise rerun it with a brief that names the deliverable."
 	default:
 		transition.State, transition.Message = tickets.StateFailed, report.Summary
 	}

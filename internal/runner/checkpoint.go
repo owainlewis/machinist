@@ -104,11 +104,36 @@ func captureCheckpoint(workspace Workspace, branch, baseBranch, failedStep strin
 }
 
 // restoreCheckpoint restores control files and applies any saved git commit
-// patch and uncommitted worktree diff into workspace.
-func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *protocol.Checkpoint, log *eventLog) error {
+// patch and uncommitted worktree diff into workspace, then writes seed, the
+// run's seeded control files, over the restored ones.
+func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *protocol.Checkpoint, seed map[string]string, log *eventLog) error {
 	if checkpoint == nil {
-		return nil
+		return seedControlFiles(workspace, seed)
 	}
+	if err := restoreSavedCheckpoint(ctx, workspace, checkpoint, log); err != nil {
+		return err
+	}
+	return seedControlFiles(workspace, seed)
+}
+
+// seedControlFiles writes seed into the workspace's control directory, each
+// name validated and each body within the control file size cap.
+func seedControlFiles(workspace Workspace, seed map[string]string) error {
+	for _, name := range slices.Sorted(maps.Keys(seed)) {
+		if !protocol.ValidControlFileName(name) {
+			return fmt.Errorf("invalid control file name %q", name)
+		}
+		if len(seed[name]) > maxControlFile {
+			return fmt.Errorf("%s is larger than %d bytes", name, maxControlFile)
+		}
+		if err := os.WriteFile(filepath.Join(workspace.Control, name), []byte(seed[name]), 0o600); err != nil {
+			return fmt.Errorf("write control file %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func restoreSavedCheckpoint(ctx context.Context, workspace Workspace, checkpoint *protocol.Checkpoint, log *eventLog) error {
 	restoredFiles := 0
 	for _, name := range slices.Sorted(maps.Keys(checkpoint.ControlFiles)) {
 		if !slices.Contains(protocol.CheckpointControlFiles, name) && !protocol.ValidControlFileName(name) {

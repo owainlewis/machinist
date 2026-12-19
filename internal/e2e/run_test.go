@@ -725,14 +725,15 @@ func TestARejectedPushFailsTheJob(t *testing.T) {
 	}
 }
 
-// A job whose work needed no change pushes nothing and is done without a
-// pull request.
-func TestAJobThatNeedsNoChangeIsDoneWithoutAPullRequest(t *testing.T) {
+// A job whose work needed no change pushes nothing, opens no pull request,
+// and ends FAILED: a job that produced nothing must not look like success.
+// (This test used to assert done — that was the silent-success bug.)
+func TestAJobThatNeedsNoChangeFailsWithoutAPullRequest(t *testing.T) {
 	s := startWith(t, options{claude: func(output string) string {
 		return "#!/bin/sh\n" + fakeLaterSteps(output) + "cat > /dev/null\n"
 	}})
 	ticket := s.createTicket(t)
-	s.waitForState(t, ticket.ID, tickets.StateDone)
+	s.waitForState(t, ticket.ID, tickets.StateFailed)
 	runs, err := s.store.Runs(t.Context(), ticket.ID)
 	if err != nil || len(runs) != 1 || runs[0].Report == nil || runs[0].Report.Summary != "The work needed no change." {
 		t.Fatalf("runs = %+v, err = %v", runs, err)

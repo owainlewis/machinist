@@ -273,6 +273,20 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request, tokenName stri
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// interruptRun records that the runner died mid-run: the run ends interrupted
+// and the job queues a fresh run on the engine's next tick, instead of the
+// run sitting until its lease expires.
+func (s *Server) interruptRun(w http.ResponseWriter, r *http.Request, tokenName string) {
+	if !s.ownsRun(w, r, tokenName) {
+		return
+	}
+	if _, err := s.store.InterruptRun(r.Context(), r.PathValue("id")); err != nil {
+		writeRunError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // currentAgents names the agents a running job's current step runs.
 func (s *Server) currentAgents(presetName, step, harnessName, model string) []protocol.Agent {
 	loaded := s.state().factory

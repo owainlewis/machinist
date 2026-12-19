@@ -533,11 +533,7 @@ func TestPostgresMigrationV10AddsPendingTriggersTable(t *testing.T) {
 }
 
 func TestPostgresMigrationV11AddsBaseBranchColumns(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 11 {
-		t.Fatalf("latest postgres migration = v%d, want v11", last.version)
-	}
-	joined := strings.Join(last.statements, "\n")
+	joined := strings.Join(migrationOf(t, 11).statements, "\n")
 	for _, want := range []string{
 		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS base_branch TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE automations ADD COLUMN IF NOT EXISTS base_branch TEXT NOT NULL DEFAULT ''`,
@@ -546,6 +542,30 @@ func TestPostgresMigrationV11AddsBaseBranchColumns(t *testing.T) {
 			t.Fatalf("v11 migration missing %q:\n%s", want, joined)
 		}
 	}
+}
+
+func TestPostgresMigrationV12AddsSeedControlFilesColumns(t *testing.T) {
+	joined := strings.Join(migrationOf(t, 12).statements, "\n")
+	for _, want := range []string{
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS resume_control_files TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN IF NOT EXISTS resume_control_files TEXT NOT NULL DEFAULT ''`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v12 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+// migrationOf returns the migration of version want.
+func migrationOf(t *testing.T, version int) *postgresMigration {
+	t.Helper()
+	for i := range postgresMigrations {
+		if postgresMigrations[i].version == version {
+			return &postgresMigrations[i]
+		}
+	}
+	t.Fatalf("missing postgres migration v%d", version)
+	return nil
 }
 
 func TestConcurrentAddInputDuplicateSourceKey(t *testing.T) {

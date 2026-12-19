@@ -676,6 +676,7 @@ Step names are letters, digits, hyphens and underscores, and are unique in a pip
 | `MACHINIST_JOB_ID` | The job's ID |
 | `MACHINIST_PRESET` | The pipeline's name |
 | `MACHINIST_DIR` | The control directory, outside the workspace |
+| `MACHINIST_RUN_LOG` | This run's event log (`events.jsonl`): one JSON event per line, step output in `process.output` events as base64. A step can read what earlier steps printed |
 | `MACHINIST_INPUT_<NAME>` | Value of each declared pipeline input (`<NAME>` upper-cased), such as `MACHINIST_INPUT_ENVIRONMENT` |
 | `MACHINIST_PARENT_JOB_ID` | The parent job's ID, when the job was started by a `trigger` step or `on_merge` |
 | `MACHINIST_MERGE_SHA` | The merge commit SHA landed on the base branch, when the job was started by `on_merge` |

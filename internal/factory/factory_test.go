@@ -1159,3 +1159,29 @@ steps:
 		}
 	})
 }
+
+// A pipeline that declares pull_request: false tells the engine not to read a
+// missing pull request as a failed job. Unset means one is expected.
+func TestPullRequestFlag(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"pipelines/default.yaml":    defaultPreset,
+		"pipelines/merge-only.yaml": "description: Merges into a task branch.\nextends: default\npull_request: false\n",
+		"pipelines/expects-pr.yaml": "description: Expects a pull request again.\nextends: merge-only\n",
+		"pipelines/overridden.yaml": "description: Opens one after all.\nextends: merge-only\npull_request: true\n",
+	})
+	loaded, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	for name, want := range map[string]bool{
+		"default": false, "merge-only": true, "expects-pr": true, "overridden": false,
+	} {
+		p, ok := loaded.Pipeline(name)
+		if !ok {
+			t.Fatalf("Pipeline(%s) not found", name)
+		}
+		if p.NoPullRequest != want {
+			t.Fatalf("Pipeline(%s).NoPullRequest = %v, want %v", name, p.NoPullRequest, want)
+		}
+	}
+}

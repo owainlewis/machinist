@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -118,6 +119,7 @@ func (d *Daemon) InstalledHarnesses() ([]string, bool) {
 // Run serves every slot until ctx ends. A slot polls only when it is free, so
 // the number of slots is the concurrency limit.
 func (d *Daemon) Run(ctx context.Context) error {
+	d.interruptOrphanedRuns(ctx)
 	if ctx.Err() == nil {
 		if sweeper, ok := d.executor.(orphanSweeper); ok {
 			if err := sweeper.SweepOrphans(ctx, d.log); err != nil && ctx.Err() == nil {
@@ -186,6 +188,41 @@ func sleep(ctx context.Context, duration time.Duration) {
 
 // handle runs one request. Reporting outlives ctx, so a stopping runner still
 // tells the control plane what happened.
+// orphanSweepTimeout bounds the whole leftover-run sweep at start, so a
+// control plane that is down cannot hold the runner back. Runs it cannot
+// report still resume the slow way, when their lease expires.
+const orphanSweepTimeout = 30 * time.Second
+
+// interruptOrphanedRuns tells the control plane about runs left in this
+// runner's data directory by a prior process. A run directory only survives
+// until its completion is reported, so one here means the run died mid-flight
+// and its job should queue a fresh run at once, not wait for its lease to
+// expire. A runner that restarts while the plane is up is the only process
+// that can own these runs; a live run of a live runner has no directory here.
+func (d *Daemon) interruptOrphanedRuns(ctx context.Context) {
+	entries, err := os.ReadDir(filepath.Join(d.config.DataDirectory, "runs"))
+	if err != nil {
+		return // nothing left over, or no data directory yet
+	}
+	ctx, cancel := context.WithTimeout(ctx, orphanSweepTimeout)
+	defer cancel()
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		runID := entry.Name()
+		err := d.client.Post(ctx, "/api/v1/runs/"+runID+"/interrupt", struct{}{}, nil)
+		var response *ResponseError
+		if err != nil && !(errors.As(err, &response) && response.Status == http.StatusNotFound) {
+			fmt.Fprintf(d.log, "machinist: interrupt run %s left by a prior process: %v\n", runID, err)
+			continue
+		}
+		if err := os.RemoveAll(d.runDirectory(runID)); err != nil {
+			fmt.Fprintf(d.log, "machinist: remove run %s: %v\n", runID, err)
+		}
+	}
+}
+
 func (d *Daemon) handle(ctx context.Context, request runner.RunRequest) {
 	runContext, stopRun := context.WithCancel(ctx)
 	defer stopRun()

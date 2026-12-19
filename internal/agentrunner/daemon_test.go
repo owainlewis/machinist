@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,7 @@ type fakeControlPlane struct {
 	heartbeat   func() (int, protocol.HeartbeatResponse)
 	completeErr atomic.Int64
 	completions map[string]protocol.Completion
+	interrupted []string
 	done        chan string
 	// githubToken, when set, goes with each run, as from a GitHub App.
 	githubToken string
@@ -66,6 +68,12 @@ func (f *fakeControlPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(body)
 	case strings.HasSuffix(r.URL.Path, "/events"):
 		_ = json.NewEncoder(w).Encode(protocol.RunEventPage{})
+	case strings.HasSuffix(r.URL.Path, "/interrupt"):
+		id := strings.Split(r.URL.Path, "/")[4]
+		f.mu.Lock()
+		f.interrupted = append(f.interrupted, id)
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
 	case strings.HasSuffix(r.URL.Path, "/complete"):
 		if f.completeErr.Add(-1) >= 0 {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -158,6 +166,49 @@ func TestDaemonRunsAndReportsResult(t *testing.T) {
 			t.Fatal("run directory was not removed")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestDaemonInterruptsRunsLeftByAPriorProcess(t *testing.T) {
+	plane := newFakeControlPlane()
+	server := httptest.NewServer(plane)
+	t.Cleanup(server.Close)
+	dataDir := t.TempDir()
+	for _, id := range []string{"run_left1", "run_left2"} {
+		if err := os.MkdirAll(filepath.Join(dataDir, "runs", id), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	daemon := &Daemon{
+		config:            config.Runner{DataDirectory: dataDir, Slots: 1},
+		client:            NewClient(server.URL, "runner-token"),
+		executor:          executorFunc(func(context.Context, runner.RunRequest) runner.RunResult { return runner.RunResult{} }),
+		log:               io.Discard,
+		pollInterval:      5 * time.Millisecond,
+		heartbeatInterval: 5 * time.Millisecond,
+		eventInterval:     5 * time.Millisecond,
+		retryInterval:     5 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { _ = daemon.Run(ctx) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		plane.mu.Lock()
+		got := slices.Clone(plane.interrupted)
+		plane.mu.Unlock()
+		if len(got) == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("interrupted = %v, want both leftover runs", got)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, id := range []string{"run_left1", "run_left2"} {
+		if _, err := os.Stat(filepath.Join(dataDir, "runs", id)); !os.IsNotExist(err) {
+			t.Fatalf("run directory %s was not removed: %v", id, err)
+		}
 	}
 }
 

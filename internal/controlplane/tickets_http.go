@@ -526,6 +526,8 @@ func presetStepIndex(preset factory.Preset, name string) int {
 func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id, tokenName string) (tickets.Ticket, bool) {
 	var request struct {
 		FromStep string `json:"from_step"`
+		// ControlFiles are control files, by name, the resumed run starts with.
+		ControlFiles map[string]string `json:"control_files"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -536,6 +538,14 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		}
 	}
 	fromStep := strings.TrimSpace(request.FromStep)
+	if err := validateControlFiles(request.ControlFiles); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return tickets.Ticket{}, false
+	}
+	if len(request.ControlFiles) > 0 && fromStep == "" {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("control_files need a from_step to rerun from"))
+		return tickets.Ticket{}, false
+	}
 	if fromStep == "" {
 		ticket, err := s.store.Rerun(r.Context(), id, tokenName)
 		if err != nil {
@@ -578,12 +588,27 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 			}
 		}
 	}
-	ticket, err := s.store.RerunFromStep(r.Context(), id, tokenName, fromStep)
+	ticket, err := s.store.RerunFromStep(r.Context(), id, tokenName, fromStep, request.ControlFiles)
 	if err != nil {
 		writeTicketError(w, err)
 		return tickets.Ticket{}, false
 	}
 	return ticket, true
+}
+
+// validateControlFiles reports whether every seeded control file is a safe
+// single-segment filename with a body inside the control file size cap. Any
+// invalid entry rejects the whole request.
+func validateControlFiles(files map[string]string) error {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if !protocol.ValidControlFileName(name) {
+			return fmt.Errorf("invalid control file name %q", name)
+		}
+		if len(files[name]) > protocol.MaxControlFileBytes {
+			return fmt.Errorf("control file %s is larger than %d bytes", name, protocol.MaxControlFileBytes)
+		}
+	}
+	return nil
 }
 
 func (s *Server) rerunTicket(w http.ResponseWriter, r *http.Request, tokenName string) {

@@ -28,7 +28,10 @@ func TestRerunStartsAFailedJobAgain(t *testing.T) {
 	if status, body := s.call(t, http.MethodPost, "/machinist/jobs/"+created.ID+"/rerun", nil); status != http.StatusOK {
 		t.Fatalf("rerun: status = %d: %s", status, body)
 	}
-	s.waitForState(t, created.ID, tickets.StateDone)
+	// The flaky preset produces no commits, so the rerun ends failed under
+	// the silent-success fix; what this test proves is that the rerun ran to
+	// completion and was recorded, not which end state it reached.
+	s.waitForState(t, created.ID, tickets.StateFailed)
 	if status, _ := s.call(t, http.MethodPost, "/machinist/jobs/missing/rerun", nil); status != http.StatusNotFound {
 		t.Fatalf("missing: status = %d", status)
 	}

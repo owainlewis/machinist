@@ -44,6 +44,10 @@ type RunRequest struct {
 	Harness    string            `json:"harness,omitempty"`
 	Model      string            `json:"model,omitempty"`
 	RunsOn     []string          `json:"runs_on,omitempty"`
+	// DependsOn names the job this one waits for: a job ID or the key of a
+	// run request. The job stays queued until that job is done and its pull
+	// request merged, if it had one.
+	DependsOn string `json:"depends_on,omitempty"`
 	// Origin is where the request came from: tickets.OriginWeb for the web
 	// app, and tickets.OriginAPI otherwise. The caller sets it, not the body.
 	Origin string `json:"-"`
@@ -75,6 +79,14 @@ func (i *Intake) Run(ctx context.Context, request RunRequest, by string) (ticket
 	if origin == "" {
 		origin = tickets.OriginAPI
 	}
+	dependsOn := ""
+	if ref := strings.TrimSpace(request.DependsOn); ref != "" {
+		id, err := i.dependency(ctx, ref, request.Key)
+		if err != nil {
+			return tickets.Ticket{}, false, err
+		}
+		dependsOn = id
+	}
 	return i.start(ctx, start{
 		source:     "run",
 		origin:     origin,
@@ -87,8 +99,26 @@ func (i *Intake) Run(ctx context.Context, request RunRequest, by string) (ticket
 		harness:    harnessName,
 		model:      model,
 		runsOn:     runsOn,
+		dependsOn:  dependsOn,
 		by:         by,
 	})
+}
+
+// dependency resolves a depends_on reference — a job ID or the key of a run
+// request — to the ID of the job it names. A job cannot depend on itself.
+func (i *Intake) dependency(ctx context.Context, ref, ownKey string) (string, error) {
+	if ref == ownKey {
+		return "", invalid("a job cannot depend on itself")
+	}
+	for _, key := range []string{ref, "run:" + ref} {
+		if dep, err := i.Store.TicketBySourceKey(ctx, key); err == nil {
+			return dep.ID, nil
+		}
+	}
+	if dep, err := i.Store.Ticket(ctx, ref); err == nil {
+		return dep.ID, nil
+	}
+	return "", invalid("depends_on %q does not name a job", ref)
 }
 
 // TriggerRequest starts a linked child job from a parent job's trigger step or
@@ -138,7 +168,7 @@ func (i *Intake) Trigger(ctx context.Context, request TriggerRequest) (tickets.T
 // of the original issue or message, if there is one.
 type start struct {
 	source, origin, link, key, preset, repo, baseBranch, prompt, harness, model, by string
-	parentTicketID, mergeSHA                                                        string
+	parentTicketID, mergeSHA, dependsOn                                             string
 	vars                                                                            map[string]string
 	runsOn                                                                          []string
 	// preResolved skips re-looking up the preset and resolving its vars when
@@ -212,6 +242,7 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 		Vars:           resolvedVars,
 		ParentTicketID: job.parentTicketID,
 		MergeSHA:       job.mergeSHA,
+		DependsOn:      job.dependsOn,
 		CreatedBy:      job.by,
 		SourceKey:      job.key,
 	})

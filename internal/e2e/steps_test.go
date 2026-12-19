@@ -37,7 +37,10 @@ steps:
 
 func TestStepsRunInOrderInOneWorkspace(t *testing.T) {
 	s, ticket := startSteps(t, "test -f built.txt && echo tested > tested.txt")
-	s.waitForState(t, ticket.ID, tickets.StateDone)
+	// The ship preset publishes no pull request, so the job ends failed
+	// under the silent-success fix; the order of the steps in one workspace
+	// is what this test proves.
+	s.waitForState(t, ticket.ID, tickets.StateFailed)
 
 	runs, err := s.store.Runs(t.Context(), ticket.ID)
 	if err != nil || len(runs) != 1 {

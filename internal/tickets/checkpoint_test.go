@@ -80,7 +80,7 @@ func TestCheckpointPersistAndRerunFromStep(t *testing.T) {
 	}
 
 	// Resume from review.
-	resumedTicket, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review")
+	resumedTicket, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestCheckpointPersistAndRerunFromStep(t *testing.T) {
 		t.Fatalf("resumedTicket.State = %q", resumedTicket.State)
 	}
 	// Cannot rerun while working.
-	if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review"); !errors.Is(err, ErrStillWorking) {
+	if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review", nil); !errors.Is(err, ErrStillWorking) {
 		t.Fatalf("expected ErrStillWorking, got %v", err)
 	}
 
@@ -117,7 +117,7 @@ func TestCheckpointPersistAndRerunFromStep(t *testing.T) {
 	if _, _, err := store.LatestCheckpoint(t.Context(), ticket.ID); !errors.Is(err, ErrNoCheckpoint) {
 		t.Fatalf("expected ErrNoCheckpoint after succeeded run, got %v", err)
 	}
-	if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review"); !errors.Is(err, ErrNoCheckpoint) {
+	if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review", nil); !errors.Is(err, ErrNoCheckpoint) {
 		t.Fatalf("expected ErrNoCheckpoint on RerunFromStep after succeeded run, got %v", err)
 	}
 
@@ -171,7 +171,7 @@ func setupResumedRun(t *testing.T, store *Store, sourceKey string) (Ticket, Run,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review"); err != nil {
+	if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review", nil); err != nil {
 		t.Fatal(err)
 	}
 	run2, err := store.QueueRun(t.Context(), ticket.ID, protocol.StepsHarness)
@@ -297,4 +297,72 @@ func TestResumedRunCheckpointRetentionByCompletionStatus(t *testing.T) {
 			t.Fatalf("run3 = %+v, want retained resume from review/%s", run3, run1.ID)
 		}
 	})
+}
+
+func TestRerunFromStepSeedsControlFilesOnTheResumedRun(t *testing.T) {
+	store := openStore(t)
+	ticket, _, err := store.CreateTicket(t.Context(), NewTicket{
+		Source:    "api",
+		Repo:      "owner/repo",
+		Title:     "Fix bug",
+		Body:      "Please fix it",
+		Agent:     "default",
+		CreatedBy: "alice",
+		SourceKey: "api:seed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.QueueRun(t.Context(), ticket.ID, protocol.StepsHarness); err != nil {
+		t.Fatal(err)
+	}
+	first, err := store.ClaimRun(t.Context(), "runner-1", []string{protocol.StepsHarness}, store.now().Add(60_000_000_000), nil)
+	if err != nil || first == nil {
+		t.Fatalf("claim = %+v, err = %v", first, err)
+	}
+	if _, _, err := store.CompleteRun(t.Context(), RunCompletion{
+		RunID:      first.Run.ID,
+		Status:     RunFailed,
+		FailedStep: "review",
+		Checkpoint: &protocol.Checkpoint{FailedStep: "review", HeadSHA: "abc123"},
+	}, func(Ticket, string) Transition {
+		return Transition{State: StateFailed, Message: "step review failed"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	seed := map[string]string{"plan.md": "Seeded plan.\n", "review.json": `{"verdict":"accepted"}`}
+	if _, err := store.RerunFromStep(t.Context(), ticket.ID, "alice", "review", seed); err != nil {
+		t.Fatal(err)
+	}
+	run2, err := store.QueueRun(t.Context(), ticket.ID, protocol.StepsHarness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run2.ResumeFromStep != "review" || run2.SeedControlFiles["plan.md"] != "Seeded plan.\n" || run2.SeedControlFiles["review.json"] != `{"verdict":"accepted"}` {
+		t.Fatalf("run2 = %+v", run2)
+	}
+
+	// The seeds end with the resumed run: a full rerun carries none.
+	if _, err := store.ClaimRun(t.Context(), "runner-1", []string{protocol.StepsHarness}, store.now().Add(60_000_000_000), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.CompleteRun(t.Context(), RunCompletion{
+		RunID:  run2.ID,
+		Status: RunSucceeded,
+	}, func(Ticket, string) Transition {
+		return Transition{State: StateDone, Message: "All good"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Rerun(t.Context(), ticket.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	run3, err := store.QueueRun(t.Context(), ticket.ID, protocol.StepsHarness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run3.SeedControlFiles) != 0 {
+		t.Fatalf("full rerun seeded %v, want none", run3.SeedControlFiles)
+	}
 }

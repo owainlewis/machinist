@@ -186,23 +186,26 @@ func TestWebhookOmitsLinkWithoutPublicURL(t *testing.T) {
 	}
 }
 
-func TestWebhookDoesNotNotifyForNonWaitingStates(t *testing.T) {
-	t.Run("done without PR", func(t *testing.T) {
-		spy := newWebhookSpy(t, http.StatusOK)
-		notifier := NewWebhookNotifier(spy.server.URL, "https://machinist.example.com", io.Discard)
-		e := newEngine(t)
-		e.Notify = notifier
-		newPrivateTicket(t, e, "Nothing to change")
-		run := assignRun(t, e)
-		if err := e.Complete(t.Context(), run.RunID, succeed(protocol.OutcomeNoChange, "Nothing to do")); err != nil {
-			t.Fatal(err)
-		}
-		notifier.Wait()
-		if posts := spy.snapshot(); len(posts) != 0 {
-			t.Fatalf("expected no notification for done ticket, got %+v", posts)
-		}
-	})
+// TestWebhookNotifiesWhenJobProducedNothing pins the loud half of the
+// silent-success fix: no_change without a PR is no longer done, it fails —
+// and a failed job is exactly what a webhook listener needs to hear about.
+func TestWebhookNotifiesWhenJobProducedNothing(t *testing.T) {
+	spy := newWebhookSpy(t, http.StatusOK)
+	notifier := NewWebhookNotifier(spy.server.URL, "https://machinist.example.com", io.Discard)
+	e := newEngine(t)
+	e.Notify = notifier
+	newPrivateTicket(t, e, "Nothing to change")
+	run := assignRun(t, e)
+	if err := e.Complete(t.Context(), run.RunID, succeed(protocol.OutcomeNoChange, "Nothing to do")); err != nil {
+		t.Fatal(err)
+	}
+	notifier.Wait()
+	if posts := spy.snapshot(); len(posts) != 1 || posts[0].Payload.State != tickets.StateFailed {
+		t.Fatalf("expected one failed notification, got %+v", posts)
+	}
+}
 
+func TestWebhookDoesNotNotifyForNonWaitingStates(t *testing.T) {
 	t.Run("done with already-merged PR", func(t *testing.T) {
 		spy := newWebhookSpy(t, http.StatusOK)
 		notifier := NewWebhookNotifier(spy.server.URL, "https://machinist.example.com", io.Discard)
@@ -607,10 +610,13 @@ func TestWebhookNotifiesOnWaitingGateWithoutDetails(t *testing.T) {
 			}
 		}
 
-		// Approving and finishing done does not send another webhook notification.
+		// Approving and finishing with the work already merged does not send
+		// another webhook notification. (Finishing with nothing at all would
+		// fail the job and notify — see TestWebhookNotifiesWhenJobProducedNothing.)
 		if _, err := e.Store.ApproveGate(t.Context(), ticket.ID, "alice", "ship it", "deploy"); err != nil {
 			t.Fatal(err)
 		}
+		e.FindPR = func(context.Context, string, string) (*PR, error) { return &PR{Number: 42, Merged: true}, nil }
 		run2 := assignRun(t, e)
 		if err := e.Complete(t.Context(), run2.RunID, succeed(protocol.OutcomeNoChange, "Deployed")); err != nil {
 			t.Fatal(err)

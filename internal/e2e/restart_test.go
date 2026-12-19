@@ -28,7 +28,10 @@ func TestControlPlaneRestartDoesNotDisturbARun(t *testing.T) {
 	})
 	s.restart(t)
 	writeFile(t, filepath.Join(s.output, "release"), "", 0o600)
-	s.waitForState(t, ticket.ID, tickets.StateDone)
+	// The pausing script commits nothing, so the job ends failed under the
+	// silent-success fix; the run itself still completed undisturbed, which
+	// is what this test proves.
+	s.waitForState(t, ticket.ID, tickets.StateFailed)
 	runs, err := s.store.Runs(t.Context(), ticket.ID)
 	if err != nil || len(runs) != 1 || runs[0].Status != tickets.RunSucceeded || runs[0].Report.Summary != "The work needed no change." {
 		t.Fatalf("runs = %+v, err = %v", runs, err)

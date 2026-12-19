@@ -145,6 +145,25 @@ func TestLoopChildFailureAbortsTheJob(t *testing.T) {
 	}
 }
 
+func TestLoopChildFailureSurfacesCheckpointCaptureFailure(t *testing.T) {
+	bare := initBareRemote(t)
+	result, _ := run(t, stepsRequest(
+		Step{Name: "checkout", Run: checkoutScript(bare)},
+		loopStep("review-loop", 3, LoopExhaustFail,
+			Step{Name: "bad", Run: `head -c 4194400 /dev/zero | tr '\0' a > huge.txt; exit 3`},
+		),
+	))
+	if result.State != StateFailed || result.FailedStep != "review-loop#1:bad" {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Checkpoint != nil {
+		t.Fatalf("expected no checkpoint when capture fails, got %d bytes", result.Checkpoint.SizeBytes())
+	}
+	if got := result.Stages[1].Error; !strings.Contains(got, "checkpoint capture failed") {
+		t.Fatalf("stage error does not mention the capture failure: %q", got)
+	}
+}
+
 func TestLoopStepPathsLandInTheEventLog(t *testing.T) {
 	dataDirectory := t.TempDir()
 	workspace := prepare(t, stepsRequest(

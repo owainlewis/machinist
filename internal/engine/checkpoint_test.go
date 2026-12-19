@@ -69,7 +69,7 @@ func TestEngineCheckpointAssignAndFullRerun(t *testing.T) {
 	}
 
 	// Resume from review -> Assign returns ResumeFromStep and saved Checkpoint.
-	if _, err := e.Store.RerunFromStep(t.Context(), ticket.ID, "alice", "review"); err != nil {
+	if _, err := e.Store.RerunFromStep(t.Context(), ticket.ID, "alice", "review", map[string]string{"plan.md": "Seeded plan.\n"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Tick(t.Context()); err != nil {
@@ -84,6 +84,9 @@ func TestEngineCheckpointAssignAndFullRerun(t *testing.T) {
 	}
 	if req2.Checkpoint.HeadSHA != "deadbeef" || string(req2.Checkpoint.Patch) != string(cp.Patch) || req2.Checkpoint.ControlFiles["assumptions.md"] != "Small change.\n" {
 		t.Fatalf("checkpoint mismatch: %+v", req2.Checkpoint)
+	}
+	if req2.SeedControlFiles["plan.md"] != "Seeded plan.\n" {
+		t.Fatalf("SeedControlFiles = %v", req2.SeedControlFiles)
 	}
 
 	// If runner is lost (RunInterrupted), the automatic retry still carries ResumeFromStep and Checkpoint.
@@ -115,7 +118,7 @@ func TestEngineCheckpointAssignAndFullRerun(t *testing.T) {
 	if err != nil || req4 == nil {
 		t.Fatalf("req4 = %+v, err = %v", req4, err)
 	}
-	if req4.ResumeFromStep != "" || req4.Checkpoint != nil {
+	if req4.ResumeFromStep != "" || req4.Checkpoint != nil || len(req4.SeedControlFiles) != 0 {
 		t.Fatalf("expected full rerun to clear resume state, got %+v", req4)
 	}
 }

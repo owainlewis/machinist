@@ -602,17 +602,21 @@ func TestNoChangeReplyAfterClosedOrMergedPRDoesNotReattachHistoricalPR(t *testin
 			}
 
 			got := ticketOf(t, e, ticket.ID)
-			if got.State != tickets.StateDone || got.PRNumber != 0 || got.PRState != "" || got.MergedAt != nil {
+			// A no_change reply with no attached PR fails the job rather than
+			// ending done; what matters here is that the historical PR is not
+			// reattached.
+			if got.State != tickets.StateFailed || got.PRNumber != 0 || got.PRState != "" || got.MergedAt != nil {
 				t.Fatalf("after no_change reply: %+v", got)
 			}
 			if reviewCalls != 0 {
 				t.Fatalf("reviewCalls = %d, want 0", reviewCalls)
 			}
 
-			// No duplicate FirstPR message should be emitted; only the no_change summary.
+			// No duplicate FirstPR message should be emitted; only the failure
+			// message explaining that nothing landed.
 			afterMsgs := messages(t, e, ticket.ID)
-			if len(afterMsgs) != len(beforeMsgs)+1 || afterMsgs[len(afterMsgs)-1] != "Nothing to change" {
-				t.Fatalf("messages = %q, want one new summary message after %q", afterMsgs, beforeMsgs)
+			if len(afterMsgs) != len(beforeMsgs)+1 || !strings.Contains(afterMsgs[len(afterMsgs)-1], "nothing landed") {
+				t.Fatalf("messages = %q, want one new failure message after %q", afterMsgs, beforeMsgs)
 			}
 
 			// The rerun's stored report must remain no_change (not relabelled to merged).
@@ -625,7 +629,7 @@ func TestNoChangeReplyAfterClosedOrMergedPRDoesNotReattachHistoricalPR(t *testin
 			github.calls = 0
 			checkPRs(t, e)
 			got = ticketOf(t, e, ticket.ID)
-			if got.State != tickets.StateDone || got.PRNumber != 0 || got.PRState != "" || got.MergedAt != nil {
+			if got.State != tickets.StateFailed || got.PRNumber != 0 || got.PRState != "" || got.MergedAt != nil {
 				t.Fatalf("after CheckPRs: %+v", got)
 			}
 		})
@@ -731,7 +735,8 @@ func TestRerunAfterEndedPRHandlesNewPRAndMultipleReruns(t *testing.T) {
 			t.Fatalf("after first rerun: %+v", got)
 		}
 
-		// Second rerun finishes no_change without opening a PR.
+		// Second rerun finishes no_change without opening a PR: that is a
+		// failure, not done (see TestNoOpJobCannotEndDone).
 		if _, err := e.Store.Rerun(t.Context(), ticket.ID, "alice"); err != nil {
 			t.Fatal(err)
 		}
@@ -740,7 +745,7 @@ func TestRerunAfterEndedPRHandlesNewPRAndMultipleReruns(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := ticketOf(t, e, ticket.ID)
-		if got.State != tickets.StateDone || got.PRNumber != 0 || got.PRState != "" || got.MergedAt != nil {
+		if got.State != tickets.StateFailed || got.PRNumber != 0 || got.PRState != "" || got.MergedAt != nil {
 			t.Fatalf("after second rerun: %+v", got)
 		}
 	})

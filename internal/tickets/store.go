@@ -83,10 +83,12 @@ CREATE TABLE IF NOT EXISTS tickets (
   origin TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', shipping TEXT,
   merge_gate_decision TEXT NOT NULL DEFAULT '', merge_gate_risk TEXT NOT NULL DEFAULT '', merge_gate_reason TEXT NOT NULL DEFAULT '',
   steward_retries INTEGER NOT NULL DEFAULT 0, resume_from_step TEXT NOT NULL DEFAULT '', resume_checkpoint_run TEXT NOT NULL DEFAULT '',
+  resume_control_files TEXT NOT NULL DEFAULT '',
   gate_step TEXT NOT NULL DEFAULT '', gate_message TEXT NOT NULL DEFAULT '', gate_details TEXT NOT NULL DEFAULT '',
   gate_waiting_since TEXT, gate_timeout_at TEXT, gate_decided_by TEXT NOT NULL DEFAULT '', gate_decided_at TEXT,
   gate_decision TEXT NOT NULL DEFAULT '', gate_reason TEXT NOT NULL DEFAULT '', remaining_timeout_ms BIGINT,
   parent_ticket_id TEXT NOT NULL DEFAULT '', merge_sha TEXT NOT NULL DEFAULT '',
+  depends_on TEXT NOT NULL DEFAULT '',
   seq INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_ticket_per_issue ON tickets(repo, issue_number)
   WHERE issue_number IS NOT NULL AND state IN ('working','waiting','needs_you','pr_ready');
@@ -99,7 +101,8 @@ CREATE INDEX IF NOT EXISTS ticket_entries_ticket ON ticket_entries(ticket_id, id
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL, kind TEXT NOT NULL, reviewer TEXT NOT NULL DEFAULT '', harness TEXT NOT NULL, runner TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL, lease_expires_at TEXT, tokens INTEGER, cost REAL, report TEXT, failed_step TEXT NOT NULL DEFAULT '',
-  resume_from_step TEXT NOT NULL DEFAULT '', checkpoint_run_id TEXT NOT NULL DEFAULT '', queued_at TEXT, started_at TEXT, ended_at TEXT,
+  resume_from_step TEXT NOT NULL DEFAULT '', checkpoint_run_id TEXT NOT NULL DEFAULT '', resume_control_files TEXT NOT NULL DEFAULT '',
+  queued_at TEXT, started_at TEXT, ended_at TEXT,
   cancel_requested_at TEXT, seq INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_agent_run ON runs(ticket_id) WHERE kind='agent' AND status IN ('queued','running');
 CREATE INDEX IF NOT EXISTS runs_status ON runs(status);
@@ -294,6 +297,9 @@ type Ticket struct {
 	ParentTicketID string `json:"parent_ticket_id,omitempty"`
 	// MergeSHA is the merge commit SHA passed to a child job triggered on_merge.
 	MergeSHA string `json:"merge_sha,omitempty"`
+	// DependsOn is the ID of the job this one waits for: it is only claimed
+	// once that job is done and its pull request merged, if it had one.
+	DependsOn string `json:"depends_on,omitempty"`
 }
 
 // Gate is the persisted approval-gate state and decision history on a ticket.
@@ -366,6 +372,10 @@ type Run struct {
 	ResumeFromStep string `json:"resume_from_step,omitempty"`
 	// CheckpointRunID is the earlier run whose checkpoint this run resumes from.
 	CheckpointRunID string `json:"-"`
+	// SeedControlFiles are control files supplied to the rerun that queued this
+	// run, written into the workspace after its checkpoint is restored. Kept
+	// out of JSON: file bodies are not part of the run's public record.
+	SeedControlFiles map[string]string `json:"-"`
 	// CancelRequested says someone cancelled the run while it was running.
 	// It stops at its next heartbeat and its result never moves the ticket.
 	CancelRequested bool       `json:"cancel_requested,omitempty"`
@@ -394,8 +404,10 @@ type NewTicket struct {
 	Vars           map[string]string
 	ParentTicketID string
 	MergeSHA       string
-	CreatedBy      string
-	SourceKey      string
+	// DependsOn is the ID of the job this one waits for before it may run.
+	DependsOn string
+	CreatedBy string
+	SourceKey string
 }
 
 // Input is new text for an existing ticket. SourceKey makes it idempotent.
@@ -583,6 +595,14 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = addColumns(db, "tickets", "resume_control_files TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = addColumns(db, "runs", "resume_control_files TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err = addColumns(db, "run_checkpoints", "base_ref TEXT NOT NULL DEFAULT ''", "base_sha TEXT NOT NULL DEFAULT ''"); err != nil {
 		db.Close()
 		return nil, err
@@ -617,6 +637,7 @@ func openSQLite(path string) (*Store, error) {
 	if err = addColumns(db, "tickets",
 		"parent_ticket_id TEXT NOT NULL DEFAULT ''",
 		"merge_sha TEXT NOT NULL DEFAULT ''",
+		"depends_on TEXT NOT NULL DEFAULT ''",
 	); err != nil {
 		db.Close()
 		return nil, err
@@ -761,7 +782,7 @@ func decodeVars(raw string) (map[string]string, error) {
 	return vars, nil
 }
 
-const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,'')`
+const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(depends_on,'')`
 
 type scanner interface{ Scan(...any) error }
 
@@ -771,7 +792,7 @@ func scanTicket(row scanner) (Ticket, error) {
 	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
 	var runsOn, rawVars, created, updated string
 	var gate Gate
-	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA); err != nil {
+	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.DependsOn); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Ticket{}, ErrNotFound
 		}
@@ -840,7 +861,7 @@ func (s *Store) ChildTickets(ctx context.Context, parentID string) ([]Ticket, er
 const runColumns = `id,ticket_id,kind,reviewer,harness,runner,status,tokens,cost,report,started_at,ended_at,
   EXISTS(SELECT 1 FROM run_patches WHERE run_patches.run=runs.id),
   EXISTS(SELECT 1 FROM run_checkpoints WHERE run_checkpoints.run=runs.id),
-  COALESCE(failed_step,''),COALESCE(resume_from_step,''),COALESCE(checkpoint_run_id,''),
+  COALESCE(failed_step,''),COALESCE(resume_from_step,''),COALESCE(checkpoint_run_id,''),COALESCE(resume_control_files,''),
   cancel_requested_at IS NOT NULL`
 
 func scanRun(row scanner) (Run, error) {
@@ -848,7 +869,8 @@ func scanRun(row scanner) (Run, error) {
 	var tokens sql.NullInt64
 	var cost sql.NullFloat64
 	var report, started, ended sql.NullString
-	if err := row.Scan(&run.ID, &run.TicketID, &run.Kind, &run.Reviewer, &run.Harness, &run.Runner, &run.Status, &tokens, &cost, &report, &started, &ended, &run.Patch, &run.Checkpoint, &run.FailedStep, &run.ResumeFromStep, &run.CheckpointRunID, &run.CancelRequested); err != nil {
+	var seedJSON string
+	if err := row.Scan(&run.ID, &run.TicketID, &run.Kind, &run.Reviewer, &run.Harness, &run.Runner, &run.Status, &tokens, &cost, &report, &started, &ended, &run.Patch, &run.Checkpoint, &run.FailedStep, &run.ResumeFromStep, &run.CheckpointRunID, &seedJSON, &run.CancelRequested); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Run{}, ErrNotFound
 		}
@@ -864,6 +886,11 @@ func scanRun(row scanner) (Run, error) {
 		run.Report = &protocol.Report{}
 		if err := json.Unmarshal([]byte(report.String), run.Report); err != nil {
 			return Run{}, fmt.Errorf("decode stored report: %w", err)
+		}
+	}
+	if seedJSON != "" {
+		if err := json.Unmarshal([]byte(seedJSON), &run.SeedControlFiles); err != nil {
+			return Run{}, fmt.Errorf("decode stored seed control files: %w", err)
 		}
 	}
 	run.StartedAt, run.EndedAt = parseTime(started), parseTime(ended)
@@ -1112,11 +1139,11 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 		if origin == "" {
 			origin = originOf(request.Source, request.SourceKey)
 		}
-		insertQuery := `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,created_by,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tickets))`
+		insertQuery := `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,depends_on,created_by,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tickets))`
 		if s.dialect == dialectPostgres {
-			insertQuery = `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+			insertQuery = `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,depends_on,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 		}
-		if _, err = tx.ExecContext(ctx, insertQuery, id, request.Source, origin, SourceURL(request.SourceURL), request.Repo, request.BaseBranch, nullableInt(request.IssueNumber), request.Title, StateWorking, request.Agent, request.Harness, request.Model, strings.Join(runsOn, ","), encodedVars, request.ParentTicketID, request.MergeSHA, request.CreatedBy, stamp(now), stamp(now)); err != nil {
+		if _, err = tx.ExecContext(ctx, insertQuery, id, request.Source, origin, SourceURL(request.SourceURL), request.Repo, request.BaseBranch, nullableInt(request.IssueNumber), request.Title, StateWorking, request.Agent, request.Harness, request.Model, strings.Join(runsOn, ","), encodedVars, request.ParentTicketID, request.MergeSHA, request.DependsOn, request.CreatedBy, stamp(now), stamp(now)); err != nil {
 			return err
 		}
 		if err = insertEntry(ctx, tx, id, EntryRequest, request.CreatedBy, request.Body, request.SourceKey, now); err != nil {
@@ -1197,7 +1224,7 @@ func (s *Store) AddInput(ctx context.Context, ticketID string, input Input) (Tic
 			return err
 		}
 		if ticket.State == StatePRReady {
-			if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',resume_from_step='',resume_checkpoint_run='',updated_at=? WHERE id=?`, StateWorking, stamp(now), ticketID); err != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',resume_from_step='',resume_checkpoint_run='',resume_control_files='',updated_at=? WHERE id=?`, StateWorking, stamp(now), ticketID); err != nil {
 				return err
 			}
 		} else {
@@ -1580,7 +1607,7 @@ func (s *Store) ApproveGate(ctx context.Context, ticketID, by, reason, nextStep 
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET
-			state=?,resume_from_step=?,resume_checkpoint_run=?,
+			state=?,resume_from_step=?,resume_checkpoint_run=?,resume_control_files='',
 			gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,
 			gate_decided_by=?,gate_decided_at=?,gate_decision=?,gate_reason=?,
 			updated_at=? WHERE id=?`,
@@ -1812,18 +1839,21 @@ var ErrStillWorking = errors.New("the job is still running")
 // as running. The request is logged as a comment from by, so the
 // next run sees it and the lost-runner count starts again.
 func (s *Store) Rerun(ctx context.Context, ticketID, by string) (Ticket, error) {
-	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: "Run the job again."}}, "")
+	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: "Run the job again."}}, "", nil)
 }
 
 // RerunFromStep resumes a failed job from fromStep using the checkpoint saved
-// by its latest failed run. It returns ErrNoCheckpoint when the latest run has
-// no saved checkpoint, or ErrStillWorking when a run is still active.
-func (s *Store) RerunFromStep(ctx context.Context, ticketID, by, fromStep string) (Ticket, error) {
+// by its latest failed run. seedFiles, when non-empty, are control files the
+// resumed run writes into $MACHINIST_DIR after its checkpoint is restored,
+// overwriting the restored versions. It returns ErrNoCheckpoint when the
+// latest run has no saved checkpoint, or ErrStillWorking when a run is still
+// active.
+func (s *Store) RerunFromStep(ctx context.Context, ticketID, by, fromStep string, seedFiles map[string]string) (Ticket, error) {
 	fromStep = strings.TrimSpace(fromStep)
 	if fromStep == "" {
 		return Ticket{}, ErrInvalidResumeStep
 	}
-	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: fmt.Sprintf("Retry from step %s.", fromStep)}}, fromStep)
+	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: fmt.Sprintf("Retry from step %s.", fromStep)}}, fromStep, seedFiles)
 }
 
 // Comment is one comment to add to a ticket's log. Key, when set, is unique:
@@ -1837,13 +1867,14 @@ type Comment struct {
 // branch. The new run's prompt is the whole log, so it sees them. It returns
 // ErrStillWorking while any run of the ticket is queued or running.
 func (s *Store) Reply(ctx context.Context, ticketID, by string, comments []Comment) (Ticket, error) {
-	return s.reply(ctx, ticketID, by, TouchReply, comments, "")
+	return s.reply(ctx, ticketID, by, TouchReply, comments, "", nil)
 }
 
 // reply runs a ticket again and records it as one human touch of kind. When
 // fromStep is non-empty, the next run resumes from the latest failed run's
-// saved checkpoint starting at fromStep.
-func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments []Comment, fromStep string) (Ticket, error) {
+// saved checkpoint starting at fromStep, and seedFiles are the control files
+// that run writes after restoring the checkpoint.
+func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments []Comment, fromStep string, seedFiles map[string]string) (Ticket, error) {
 	var ticket Ticket
 	err := s.inTx(ctx, func(tx querier) error {
 		var err error
@@ -1875,10 +1906,18 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 			return ErrStillWorking
 		}
 		checkpointRunID := ""
+		seedJSON := ""
 		if fromStep != "" {
 			checkpointRunID, _, err = latestCheckpoint(ctx, tx, ticketID)
 			if err != nil {
 				return err
+			}
+			if len(seedFiles) > 0 {
+				body, marshalErr := json.Marshal(seedFiles)
+				if marshalErr != nil {
+					return marshalErr
+				}
+				seedJSON = string(body)
 			}
 		}
 		now := s.now()
@@ -1895,7 +1934,7 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		// again that it started and how it ends. A pull request that merged or
 		// closed is finished with, so the new run opens and counts its own. An
 		// open one stays, so the new run keeps working on it.
-		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',steward_retries=0,resume_from_step=?,resume_checkpoint_run=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, stamp(now), ticketID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',steward_retries=0,resume_from_step=?,resume_checkpoint_run=?,resume_control_files=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, seedJSON, stamp(now), ticketID); err != nil {
 			return err
 		}
 		if ticket.MergedAt != nil || ticket.PRState == PRMerged || ticket.PRState == PRClosed {
@@ -1934,17 +1973,17 @@ func cancelQueuedRuns(ctx context.Context, q querier, ticketID string, now time.
 	return err
 }
 
-func (s *Store) queueRun(ctx context.Context, q querier, ticketID, kind, reviewer, harness, resumeFromStep, checkpointRunID string, now time.Time) (string, error) {
+func (s *Store) queueRun(ctx context.Context, q querier, ticketID, kind, reviewer, harness, resumeFromStep, checkpointRunID, seedJSON string, now time.Time) (string, error) {
 	id, err := randomHex(12)
 	if err != nil {
 		return "", err
 	}
 	id = "run_" + id
-	insertQuery := `INSERT INTO runs(id,ticket_id,kind,reviewer,harness,status,resume_from_step,checkpoint_run_id,queued_at,seq) VALUES(?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM runs))`
+	insertQuery := `INSERT INTO runs(id,ticket_id,kind,reviewer,harness,status,resume_from_step,checkpoint_run_id,resume_control_files,queued_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM runs))`
 	if s.dialect == dialectPostgres {
-		insertQuery = `INSERT INTO runs(id,ticket_id,kind,reviewer,harness,status,resume_from_step,checkpoint_run_id,queued_at) VALUES(?,?,?,?,?,?,?,?,?)`
+		insertQuery = `INSERT INTO runs(id,ticket_id,kind,reviewer,harness,status,resume_from_step,checkpoint_run_id,resume_control_files,queued_at) VALUES(?,?,?,?,?,?,?,?,?,?)`
 	}
-	_, err = q.ExecContext(ctx, insertQuery, id, ticketID, kind, reviewer, harness, RunQueued, resumeFromStep, checkpointRunID, stamp(now))
+	_, err = q.ExecContext(ctx, insertQuery, id, ticketID, kind, reviewer, harness, RunQueued, resumeFromStep, checkpointRunID, seedJSON, stamp(now))
 	return id, err
 }
 
@@ -1967,7 +2006,7 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 		shipping = nullableString(transition.Shipping)
 	}
 	if clearResume || transition.State != StateWorking {
-		if _, err := q.ExecContext(ctx, `UPDATE tickets SET state=?,pr_number=COALESCE(?,pr_number),shipping=?,resume_from_step='',resume_checkpoint_run='',updated_at=? WHERE id=?`, transition.State, nullableInt(transition.PRNumber), shipping, stamp(now), ticket.ID); err != nil {
+		if _, err := q.ExecContext(ctx, `UPDATE tickets SET state=?,pr_number=COALESCE(?,pr_number),shipping=?,resume_from_step='',resume_checkpoint_run='',resume_control_files='',updated_at=? WHERE id=?`, transition.State, nullableInt(transition.PRNumber), shipping, stamp(now), ticket.ID); err != nil {
 			return err
 		}
 	} else {
@@ -2169,11 +2208,11 @@ func (s *Store) QueueRun(ctx context.Context, ticketID, harness string) (Run, er
 		if ticket.State != StateWorking {
 			return ErrNotWorking
 		}
-		var resumeFromStep, checkpointRunID string
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(resume_from_step,''),COALESCE(resume_checkpoint_run,'') FROM tickets WHERE id=?`, ticketID).Scan(&resumeFromStep, &checkpointRunID); err != nil {
+		var resumeFromStep, checkpointRunID, seedJSON string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(resume_from_step,''),COALESCE(resume_checkpoint_run,''),COALESCE(resume_control_files,'') FROM tickets WHERE id=?`, ticketID).Scan(&resumeFromStep, &checkpointRunID, &seedJSON); err != nil {
 			return err
 		}
-		id, err := s.queueRun(ctx, tx, ticketID, RunKindAgent, "", harness, resumeFromStep, checkpointRunID, s.now())
+		id, err := s.queueRun(ctx, tx, ticketID, RunKindAgent, "", harness, resumeFromStep, checkpointRunID, seedJSON, s.now())
 		if err != nil {
 			return err
 		}
@@ -2348,6 +2387,19 @@ func (s *Store) ExpireLeases(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+// InterruptRun ends a running run as interrupted, as when its runner died
+// mid-run and reports nothing. It reports whether this call interrupted the
+// run; a run that already ended is left alone. The ticket keeps its state, so
+// the engine queues a fresh run for it on the next tick.
+func (s *Store) InterruptRun(ctx context.Context, runID string) (bool, error) {
+	result, err := s.q().ExecContext(ctx, `UPDATE runs SET status=?,ended_at=? WHERE id=? AND status=?`, RunInterrupted, stamp(s.now()), runID, RunRunning)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	return affected > 0, err
 }
 
 // CompleteRun records a run's end. For an agent run on a working ticket, decide

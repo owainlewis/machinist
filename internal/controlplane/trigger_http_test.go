@@ -199,6 +199,9 @@ func TestTriggerParentChildHTTPAndMCP(t *testing.T) {
 	if err != nil || runReq == nil {
 		t.Fatalf("Assign = %+v, err = %v", runReq, err)
 	}
+	// A run that produced nothing but a report now fails (no pull request
+	// attached); seed one so the run ends pr_ready and its trigger fires.
+	f.github.SetBranchPR("machinist/"+parentJob.ID, 7, "OPEN", false)
 	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+runReq.RunID+"/complete", f.token, protocol.Completion{
 		State:  tickets.RunSucceeded,
 		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Built."},
@@ -364,7 +367,10 @@ func TestMidRunReloadPreservesInFlightTriggerViaHTTP(t *testing.T) {
 		t.Fatalf("mid-run reload = %d %q", status, errMsg)
 	}
 
-	// Complete the in-flight run with its pre-reload trigger step.
+	// Complete the in-flight run with its pre-reload trigger step. A seeded
+	// pull request keeps the run out of the new no-op failure and lets the
+	// trigger fire.
+	rf.github.SetBranchPR("machinist/"+parent.ID, 7, "OPEN", false)
 	if resp, body := rf.call(t, http.MethodPost, "/api/v1/runs/"+runReq.RunID+"/complete", runnerToken, protocol.Completion{
 		State:  tickets.RunSucceeded,
 		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Built."},
@@ -544,6 +550,9 @@ func TestChildJobViewsEnrichedLifecycle(t *testing.T) {
 	if err != nil || parentReq == nil {
 		t.Fatalf("Assign parent = %+v, err = %v", parentReq, err)
 	}
+	// A seeded pull request keeps the parent run out of the new no-op
+	// failure so its trigger fires and the child exists to be enriched.
+	f.github.SetBranchPR("machinist/"+parentJob.ID, 7, "OPEN", false)
 	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+parentReq.RunID+"/complete", f.token, protocol.Completion{
 		State:    tickets.RunSucceeded,
 		Report:   &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Built."},
@@ -645,6 +654,9 @@ func TestChildJobViewsEnrichedLifecycle(t *testing.T) {
 	if err != nil || childReq2 == nil {
 		t.Fatalf("Assign child run 2 = %+v, err = %v", childReq2, err)
 	}
+	// The child's finishing run needs a landed pull request too, or it ends
+	// failed instead of done (the child view shows pr_ready as needs_you).
+	f.github.SetBranchPR("machinist/"+child.ID, 8, "MERGED", false)
 	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+childReq2.RunID+"/complete", deployToken2, protocol.Completion{
 		State:  tickets.RunSucceeded,
 		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Promoted to production."},
@@ -728,6 +740,9 @@ func TestChildJobViewsDeniedGateAndFailureSummary(t *testing.T) {
 	if err != nil || parentReq == nil {
 		t.Fatalf("Assign parent = %+v, err = %v", parentReq, err)
 	}
+	// A seeded pull request keeps the parent out of the new no-op failure so
+	// its two triggers fire.
+	f.github.SetBranchPR("machinist/"+parentJob.ID, 7, "OPEN", false)
 	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+parentReq.RunID+"/complete", f.token, protocol.Completion{
 		State:  tickets.RunSucceeded,
 		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Triggered children."},
@@ -1045,6 +1060,9 @@ steps:
 	if err := json.Unmarshal(body, &runReq); err != nil {
 		t.Fatal(err)
 	}
+	// A seeded pull request keeps the run out of the new no-op failure and
+	// lets the trigger fire.
+	rf.github.SetBranchPR("machinist/"+parent.ID, 7, "OPEN", false)
 	if resp, body := rf.call(t, http.MethodPost, "/api/v1/runs/"+runReq.RunID+"/complete", runnerToken, protocol.Completion{
 		State:  tickets.RunSucceeded,
 		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Done."},

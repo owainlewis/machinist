@@ -93,6 +93,20 @@ func TestCreateTicketIsIdempotentBySourceKey(t *testing.T) {
 	}
 }
 
+func TestTicketKeepsItsDependsOn(t *testing.T) {
+	store := openStore(t)
+	dep := createTicket(t, store, "dep:1")
+	req := request("run:child")
+	req.DependsOn = dep.ID
+	ticket, created, err := store.CreateTicket(t.Context(), req)
+	if err != nil || !created {
+		t.Fatalf("created = %v, err = %v", created, err)
+	}
+	if got := reload(t, store, ticket.ID); got.DependsOn != dep.ID {
+		t.Fatalf("DependsOn = %q, want %q", got.DependsOn, dep.ID)
+	}
+}
+
 func TestOneActiveTicketPerIssueAndAcknowledgement(t *testing.T) {
 	store := openStore(t)
 	withIssue := request("api:1")
@@ -470,6 +484,34 @@ func TestLeasesRenewExpireAndAskRunnersToStop(t *testing.T) {
 	}
 	if _, err := store.RenewLease(t.Context(), "run_unknown", now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown run: %v", err)
+	}
+}
+
+func TestInterruptRunEndsARunningRunOnlyOnce(t *testing.T) {
+	store := openStore(t)
+	ticket := createTicket(t, store, "api:1")
+	claim := claimRun(t, store, ticket)
+	interrupted, err := store.InterruptRun(t.Context(), claim.Run.ID)
+	if err != nil || !interrupted {
+		t.Fatalf("InterruptRun = (%v, %v), want (true, nil)", interrupted, err)
+	}
+	if run, _ := store.Run(t.Context(), claim.Run.ID); run.Status != RunInterrupted {
+		t.Fatalf("status = %s, want %s", run.Status, RunInterrupted)
+	}
+	if interrupted, err := store.InterruptRun(t.Context(), claim.Run.ID); err != nil || interrupted {
+		t.Fatalf("second InterruptRun = (%v, %v), want (false, nil)", interrupted, err)
+	}
+	if _, err := store.InterruptRun(t.Context(), "run_unknown"); err != nil {
+		t.Fatalf("unknown run: %v", err)
+	}
+	// An ended run is left alone.
+	ticket2 := createTicket(t, store, "api:2")
+	claim2 := claimRun(t, store, ticket2)
+	if _, _, err := store.CompleteRun(t.Context(), RunCompletion{RunID: claim2.Run.ID, Status: RunSucceeded}, completeTo(StateDone)); err != nil {
+		t.Fatal(err)
+	}
+	if interrupted, err := store.InterruptRun(t.Context(), claim2.Run.ID); err != nil || interrupted {
+		t.Fatalf("InterruptRun on ended run = (%v, %v), want (false, nil)", interrupted, err)
 	}
 }
 
@@ -1687,7 +1729,7 @@ func TestIssueContentionOnRerunAndReplyReturnsErrStillWorking(t *testing.T) {
 				}
 				assertUnchanged(t, "Rerun")
 
-				if _, err := store.RerunFromStep(ctx, first.ID, "alice", "review"); !errors.Is(err, ErrStillWorking) {
+				if _, err := store.RerunFromStep(ctx, first.ID, "alice", "review", nil); !errors.Is(err, ErrStillWorking) {
 					t.Fatalf("Store.RerunFromStep error = %v, want ErrStillWorking", err)
 				}
 				assertUnchanged(t, "RerunFromStep")
@@ -1706,7 +1748,7 @@ func TestIssueContentionOnRerunAndReplyReturnsErrStillWorking(t *testing.T) {
 					t.Fatal(err)
 				}
 				if endedState == StateFailed {
-					resumed, err := store.RerunFromStep(ctx, first.ID, "alice", "review")
+					resumed, err := store.RerunFromStep(ctx, first.ID, "alice", "review", nil)
 					if err != nil || resumed.State != StateWorking {
 						t.Fatalf("RerunFromStep after contention cleared = (%+v, %v)", resumed, err)
 					}

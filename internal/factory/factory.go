@@ -138,7 +138,12 @@ type Preset struct {
 	// OnMerge lists downstream presets started automatically once a job's pull
 	// request merges.
 	OnMerge []TriggerSpec
-	Steps   []runner.Step
+	// NoPullRequest says a job on this pipeline is not meant to end in a pull
+	// request: it merges into a branch a person turns into one, or it changes no
+	// repository at all. A run reporting no change then ends done, because the
+	// absence of a pull request is not evidence the run did nothing.
+	NoPullRequest bool
+	Steps         []runner.Step
 
 	// inheritedNonEmpty records optional inputs on this preset that are
 	// inherited (directly or across a chained trigger/on_merge graph) to
@@ -596,6 +601,7 @@ type rawPreset struct {
 	inputs      map[string]Input
 	onMerge     []TriggerSpec
 	hasOnMerge  bool
+	pullRequest *bool
 	steps       []rawStep
 }
 
@@ -949,8 +955,9 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 			Description string  `yaml:"description"`
 			Default     *string `yaml:"default"`
 		} `yaml:"inputs"`
-		OnMerge yaml.Node     `yaml:"on_merge"`
-		Steps   []rawStepYAML `yaml:"steps"`
+		OnMerge     yaml.Node     `yaml:"on_merge"`
+		PullRequest *bool         `yaml:"pull_request"`
+		Steps       []rawStepYAML `yaml:"steps"`
 	}
 	if err := config.DecodeStrict(name, []byte(body), &settings); err != nil {
 		return rawPreset{}, err
@@ -1007,6 +1014,7 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		model:       strings.TrimSpace(settings.Model),
 		runsOn:      runsOn,
 		hasRunsOn:   hasRunsOn,
+		pullRequest: settings.PullRequest,
 		inputs:      inputs,
 		onMerge:     onMerge,
 		hasOnMerge:  hasOnMerge,
@@ -1262,10 +1270,14 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			inputs:      cloneInputs(base.inputs),
 			onMerge:     cloneTriggerSpecs(base.onMerge),
 			hasOnMerge:  base.hasOnMerge,
+			pullRequest: base.pullRequest,
 			steps:       append([]rawStep(nil), base.steps...),
 		}
 		if current.description != "" {
 			merged.description = current.description
+		}
+		if current.pullRequest != nil {
+			merged.pullRequest = current.pullRequest
 		}
 		if current.timeout > 0 {
 			merged.timeout = current.timeout
@@ -1505,7 +1517,10 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			RunsOn:      slices.Clone(done.runsOn),
 			Inputs:      cloneInputs(done.inputs),
 			OnMerge:     cloneTriggerSpecs(done.onMerge),
-			Steps:       steps,
+			// Unset means a pull request is expected, which is the zero value of
+			// the inverted field.
+			NoPullRequest: done.pullRequest != nil && !*done.pullRequest,
+			Steps:         steps,
 		}
 	}
 	if err := validateTriggers(presets, names); err != nil {

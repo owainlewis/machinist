@@ -118,7 +118,7 @@ func runLoopStep(ctx context.Context, request RunRequest, step Step, index int, 
 				continue
 			}
 			if resume != nil && !restored && iteration == resume.iteration && childIdx == resume.childIdx {
-				if restoreErr := restoreCheckpoint(ctx, workspace, resume.checkpoint, log); restoreErr != nil {
+				if restoreErr := restoreCheckpoint(ctx, workspace, resume.checkpoint, request.SeedControlFiles, log); restoreErr != nil {
 					out.stopped = true
 					out.state = StateFailed
 					out.failedStep = step.Name
@@ -204,21 +204,23 @@ func (out *loopOutcome) runActionChild(ctx context.Context, request RunRequest, 
 	if said := stderr.String(); said != "" && result.State == StateFailed {
 		entry.Error = strings.TrimPrefix(entry.Error+": "+said, ": ")
 	}
-	out.entries = append(out.entries, entry)
-	out.stopped = true
-	out.state = result.State
-	out.failedStep = childStep.Name
-	out.errorText = fmt.Sprintf("step %s: %s", childStep.Name, entry.Error)
 	if result.State == StateFailed || result.State == StateTimedOut {
 		if summary, readErr := readControlFile(workspace.Control, "result.md"); readErr == nil && summary != "" && summary != beforeResult {
 			out.report = &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: summary, FailedStep: childStep.Name}
 		}
 		if canCheckpointStep(request.Steps, index) {
-			if cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, childStep.Name); cpErr == nil {
+			if cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, childStep.Name); cpErr != nil {
+				entry.Error = strings.TrimPrefix(entry.Error+"; checkpoint capture failed: "+cpErr.Error(), "; ")
+			} else {
 				out.checkpoint = cp
 			}
 		}
 	}
+	out.entries = append(out.entries, entry)
+	out.stopped = true
+	out.state = result.State
+	out.failedStep = childStep.Name
+	out.errorText = fmt.Sprintf("step %s: %s", childStep.Name, entry.Error)
 	return true
 }
 

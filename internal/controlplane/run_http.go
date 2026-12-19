@@ -41,10 +41,12 @@ type job struct {
 	State      string            `json:"state"`
 	// Gate holds the active approval gate while waiting, or the most recent
 	// gate decision metadata once decided.
-	Gate     *tickets.Gate  `json:"gate,omitempty"`
-	ParentID string         `json:"parent_id,omitempty"`
-	Children []childJobView `json:"children,omitempty"`
-	PRNumber int            `json:"pr_number,omitempty"`
+	Gate     *tickets.Gate `json:"gate,omitempty"`
+	ParentID string        `json:"parent_id,omitempty"`
+	// DependsOn is the job this one waits for before a runner may claim it.
+	DependsOn string         `json:"depends_on,omitempty"`
+	Children  []childJobView `json:"children,omitempty"`
+	PRNumber  int            `json:"pr_number,omitempty"`
 	// PRState is open, merged or closed, once the job has a pull request.
 	PRState string `json:"pr_state,omitempty"`
 	// MergeGateDecision, MergeGateRisk and MergeGateReason are the merge
@@ -116,6 +118,7 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 		State:             jobState(ticket, runs),
 		Gate:              ticket.Gate,
 		ParentID:          ticket.ParentTicketID,
+		DependsOn:         ticket.DependsOn,
 		PRNumber:          ticket.PRNumber,
 		PRState:           ticket.PRState,
 		MergeGateDecision: ticket.MergeGateDecision,

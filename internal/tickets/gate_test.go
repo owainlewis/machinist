@@ -284,7 +284,7 @@ func TestCancelAndGuardsWhileWaiting(t *testing.T) {
 	if _, err := store.Rerun(ctx, ticket.ID, "alice"); !errors.Is(err, ErrStillWorking) {
 		t.Fatalf("Rerun while waiting = %v, want ErrStillWorking", err)
 	}
-	if _, err := store.RerunFromStep(ctx, ticket.ID, "alice", "implement"); !errors.Is(err, ErrStillWorking) {
+	if _, err := store.RerunFromStep(ctx, ticket.ID, "alice", "implement", nil); !errors.Is(err, ErrStillWorking) {
 		t.Fatalf("RerunFromStep while waiting = %v, want ErrStillWorking", err)
 	}
 	if _, err := store.Reply(ctx, ticket.ID, "alice", []Comment{{Body: "hello"}}); !errors.Is(err, ErrStillWorking) {
