@@ -1,46 +1,51 @@
 package ship
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/owainlewis/machinist/internal/forge"
+	"github.com/owainlewis/machinist/internal/forge/forgetest"
 
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
-// stepGH answers the merge step's gh calls.
-type stepGH struct {
-	state    string // "" means there is no pull request
-	head     string // defaults to "sha1"
-	comments []prComment
-	calls    []string
+// step is the forge the merge step sees: o/r with pull request #7 on
+// machinist/t_1, unless it has none.
+type step struct {
+	*forgetest.Forge
+	pr *forgetest.PR
 }
 
-func (f *stepGH) run(_ context.Context, args ...string) ([]byte, string, error) {
-	f.calls = append(f.calls, strings.Join(args, " "))
-	if f.state == "" {
-		return nil, "no pull requests found for branch \"machinist/t_1\"", errors.New("exit status 1")
+// newStep makes the forge. An empty state means the branch has no pull
+// request, and an empty head is sha1.
+func newStep(state forge.PRState, head string, comments ...forge.Comment) *step {
+	fake := forgetest.New()
+	if state == "" {
+		return &step{Forge: fake}
 	}
-	if len(args) >= 4 && args[0] == "pr" && args[1] == "comment" && args[3] == "--body" && len(args) >= 5 {
-		f.comments = append(f.comments, prComment{Body: args[4]})
-		return nil, "", nil
-	}
-	head := f.head
 	if head == "" {
 		head = "sha1"
 	}
-	body, err := json.Marshal(pullRequest{
-		Number:     7,
-		URL:        "https://github.com/o/r/pull/7",
-		State:      f.state,
-		HeadRefOid: head,
-		Comments:   f.comments,
-	})
-	return body, "", err
+	return &step{Forge: fake, pr: fake.AddPR(forgetest.PR{Number: 7, Head: "machinist/t_1", State: state, SHA: head, Comments: comments})}
+}
+
+// wrote lists the forge calls that change something.
+func (s *step) wrote() []string {
+	var writes []string
+	for _, call := range s.Calls {
+		switch call {
+		case "FindPR", "PullRequest", "Comments", "Labels":
+		default:
+			writes = append(writes, call)
+		}
+	}
+	return writes
 }
 
 func control(t *testing.T, review string) string {
@@ -80,8 +85,8 @@ const accepted = `{"verdict":"accepted","summary":"Fine.","findings":[]}`
 
 func TestMergeHandsAnAcceptedChangeToTheControlPlaneAndEnds(t *testing.T) {
 	directory := control(t, accepted)
-	gh := &stepGH{state: "OPEN"}
-	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh.run}); err != nil {
+	gh := newStep(forge.PROpen, "")
+	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, Forge: gh, Repository: "o/r"}); err != nil {
 		t.Fatal(err)
 	}
 	if request := handedOver(t, directory); request == nil || *request != (protocol.Ship{Verdict: Accepted, Head: "sha1"}) {
@@ -91,8 +96,8 @@ func TestMergeHandsAnAcceptedChangeToTheControlPlaneAndEnds(t *testing.T) {
 		t.Fatalf("result.md = %q", result)
 	}
 	// The step looks at the pull request once: it never waits on checks.
-	if len(gh.calls) != 1 || !strings.HasPrefix(gh.calls[0], "pr view machinist/t_1") {
-		t.Fatalf("calls = %q", gh.calls)
+	if writes := gh.wrote(); len(writes) != 0 {
+		t.Fatalf("the step changed the pull request: %q", writes)
 	}
 }
 
@@ -111,8 +116,8 @@ func TestMergeSaysWhyAPullRequestStaysOpenAndStillHandsItOver(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			directory := control(t, test.review)
-			gh := &stepGH{state: "OPEN"}
-			if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: test.autoMerge, GH: gh.run}); err != nil {
+			gh := newStep(forge.PROpen, "")
+			if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: test.autoMerge, Forge: gh, Repository: "o/r"}); err != nil {
 				t.Fatal(err)
 			}
 			// The control plane still watches its checks, so a failed one fails the job.
@@ -129,8 +134,8 @@ func TestMergeSaysWhyAPullRequestStaysOpenAndStillHandsItOver(t *testing.T) {
 
 func TestMergeWithoutReviewNeedsTheFlag(t *testing.T) {
 	directory := control(t, "")
-	gh := &stepGH{state: "OPEN"}
-	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, WithoutReview: true, GH: gh.run}); err != nil {
+	gh := newStep(forge.PROpen, "")
+	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, WithoutReview: true, Forge: gh, Repository: "o/r"}); err != nil {
 		t.Fatal(err)
 	}
 	request := handedOver(t, directory)
@@ -141,8 +146,8 @@ func TestMergeWithoutReviewNeedsTheFlag(t *testing.T) {
 
 func TestMergeDoesNothingWithoutAPullRequest(t *testing.T) {
 	directory := control(t, accepted)
-	gh := &stepGH{}
-	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh.run}); err != nil {
+	gh := newStep("", "")
+	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, Forge: gh, Repository: "o/r"}); err != nil {
 		t.Fatal(err)
 	}
 	if request := handedOver(t, directory); request != nil {
@@ -157,8 +162,8 @@ func TestMergeRecordsAPullRequestAPersonAlreadySettled(t *testing.T) {
 	for state, want := range map[string]string{"MERGED": "Merged: ", "CLOSED": "Closed without merging: "} {
 		t.Run(state, func(t *testing.T) {
 			directory := control(t, accepted)
-			gh := &stepGH{state: state}
-			if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh.run}); err != nil {
+			gh := newStep(forge.PRState(state), "")
+			if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, Forge: gh, Repository: "o/r"}); err != nil {
 				t.Fatal(err)
 			}
 			if request := handedOver(t, directory); request != nil {
@@ -171,12 +176,11 @@ func TestMergeRecordsAPullRequestAPersonAlreadySettled(t *testing.T) {
 	}
 }
 
-func TestMergeFailsWhenGitHubCannotBeRead(t *testing.T) {
+func TestMergeFailsWhenTheForgeCannotBeRead(t *testing.T) {
 	directory := control(t, accepted)
-	gh := func(context.Context, ...string) ([]byte, string, error) {
-		return nil, "HTTP 502: Bad Gateway", errors.New("exit status 1")
-	}
-	err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh})
+	gh := newStep(forge.PROpen, "")
+	gh.Fail["FindPR"] = errors.New("HTTP 502: Bad Gateway")
+	err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, Forge: gh, Repository: "o/r"})
 	if err == nil || !strings.Contains(err.Error(), "Bad Gateway") {
 		t.Fatalf("err = %v", err)
 	}
@@ -202,5 +206,31 @@ func TestBlockerNeedsAutoMergeAndAnAcceptedReview(t *testing.T) {
 		if got := Blocker(test.autoMerge, test.request); got != test.want {
 			t.Errorf("Blocker(%v, %+v) = %q, want %q", test.autoMerge, test.request, got, test.want)
 		}
+	}
+}
+
+// The comment and labels are best effort: when the forge refuses them, the
+// step says so and still hands the pull request over.
+func TestMergeHandsOverWhenCommentsAndLabelsFail(t *testing.T) {
+	for _, failing := range []string{"Comments", "PostComment", "Labels", "AddLabel"} {
+		t.Run(failing, func(t *testing.T) {
+			directory := control(t, accepted)
+			writeGate(t, directory, `{"decision":"approve","risk":"low","reason":"Safe."}`)
+			gh := newStep(forge.PROpen, "")
+			gh.Fail[failing] = errors.New("HTTP 502: Bad Gateway")
+			var log strings.Builder
+			if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, RequireGate: true, Forge: gh, Repository: "o/r", Log: &log}); err != nil {
+				t.Fatal(err)
+			}
+			if request := handedOver(t, directory); request == nil || request.MergeGateDecision != GateApprove {
+				t.Fatalf("ship.json = %+v", request)
+			}
+			if !strings.Contains(log.String(), "Bad Gateway") {
+				t.Fatalf("log = %q", log.String())
+			}
+			if failing == "Labels" && !slices.Equal(gh.pr.Labels, []string{"merge-gate:auto-merge"}) {
+				t.Fatalf("labels = %q, want the outcome added anyway", gh.pr.Labels)
+			}
+		})
 	}
 }

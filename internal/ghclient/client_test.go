@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -436,5 +437,60 @@ func TestCommitReadsParentsAndFilePatches(t *testing.T) {
 	}
 	if _, err := client.Commit(t.Context(), "owner/repo", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); !IsNotFound(err) {
 		t.Fatalf("missing commit error = %v, want NotFound", err)
+	}
+}
+
+func TestPullRequestWritesThroughGH(t *testing.T) {
+	github := fakegh.Install(t, "bot")
+	client := New()
+	ctx := t.Context()
+
+	number, err := client.CreatePR(ctx, "owner/repo", "machinist/t_1", "release", "Add caching", "Why.")
+	if err != nil || number != 7 {
+		t.Fatalf("number = %d, err = %v", number, err)
+	}
+	if body := github.PRBody(7); body != "Why." {
+		t.Fatalf("body = %q", body)
+	}
+	if calls := github.Calls(); !strings.Contains(calls[len(calls)-1], "--head machinist/t_1") || !strings.Contains(calls[len(calls)-1], "--base release") {
+		t.Fatalf("create call = %q", calls[len(calls)-1])
+	}
+	if err := client.EditPR(ctx, "owner/repo", 7, "Add caching, again", "Better."); err != nil {
+		t.Fatal(err)
+	}
+	if github.PRTitle(7) != "Add caching, again" || github.PRBody(7) != "Better." {
+		t.Fatalf("title = %q, body = %q", github.PRTitle(7), github.PRBody(7))
+	}
+
+	// A label the repository lacks is created, then added.
+	if err := client.AddLabel(ctx, "owner/repo", 7, "merge-gate:tripwire", "b60205", "Held by tripwire"); err != nil {
+		t.Fatal(err)
+	}
+	calls := github.Calls()
+	if !strings.Contains(strings.Join(calls, "\n"), "label create --repo owner/repo --color b60205 --description Held by tripwire --force -- merge-gate:tripwire") {
+		t.Fatalf("calls = %q", calls)
+	}
+	if err := client.AddLabel(ctx, "owner/repo", 7, "bug", "d73a4a", "Bug"); err != nil {
+		t.Fatal(err)
+	}
+	if labels, err := client.Labels(ctx, "owner/repo", 7); err != nil || !slices.Equal(labels, []string{"merge-gate:tripwire", "bug"}) {
+		t.Fatalf("labels = %q, err = %v", labels, err)
+	}
+	if err := client.RemoveLabel(ctx, "owner/repo", 7, "merge-gate:tripwire"); err != nil {
+		t.Fatal(err)
+	}
+	if labels, err := client.Labels(ctx, "owner/repo", 7); err != nil || !slices.Equal(labels, []string{"bug"}) {
+		t.Fatalf("labels = %q, err = %v", labels, err)
+	}
+	if comments, err := client.Comments(ctx, "owner/repo", 7); err != nil || len(comments) != 0 {
+		t.Fatalf("comments = %+v, err = %v", comments, err)
+	}
+}
+
+func TestCreatePRNeedsAnAddress(t *testing.T) {
+	github := fakegh.Install(t, "bot")
+	github.FailOn("pr create", "a pull request for branch \"machinist/t_1\" into branch \"main\" already exists")
+	if _, err := New().CreatePR(t.Context(), "owner/repo", "machinist/t_1", "", "T", "B"); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("err = %v", err)
 	}
 }

@@ -2,10 +2,12 @@ package ship
 
 import (
 	"context"
-	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/owainlewis/machinist/internal/forge"
 )
 
 func TestCheckTripwireCleanChangePasses(t *testing.T) {
@@ -334,63 +336,31 @@ func TestGateLabelAndAutoCreateFallback(t *testing.T) {
 		}
 	}
 
-	// Verify Merge creates missing label and retries pr edit.
+	// Merge labels the pull request with the outcome, with the label's color
+	// and description so the forge can create it.
 	dir := control(t, accepted)
 	writeGate(t, dir, `{"decision":"human_review","risk":"high","reason":"Tripwire: modifies workflow file .github/workflows/ci.yml","tripwire":true}`)
-	var calls []string
-	editAttempts := 0
-	gh := func(_ context.Context, args ...string) ([]byte, string, error) {
-		joined := strings.Join(args, " ")
-		calls = append(calls, joined)
-		if args[0] == "pr" && args[1] == "view" {
-			return []byte(`{"number":7,"url":"https://github.com/o/r/pull/7","state":"OPEN","headRefOid":"sha1"}`), "", nil
-		}
-		if args[0] == "pr" && args[1] == "edit" {
-			editAttempts++
-			if editAttempts == 1 {
-				return nil, "label not found", errors.New("exit status 1")
-			}
-		}
-		return nil, "", nil
-	}
-	if err := Merge(t.Context(), MergeOptions{Control: dir, Branch: "machinist/t_1", AutoMerge: true, RequireGate: true, GH: gh}); err != nil {
+	gh := newStep(forge.PROpen, "")
+	if err := Merge(t.Context(), MergeOptions{Control: dir, Branch: "machinist/t_1", AutoMerge: true, RequireGate: true, Forge: gh, Repository: "o/r"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 5 {
-		t.Fatalf("expected 5 gh calls (view, comment, edit fail, label create, edit retry), got %q", calls)
+	if len(gh.pr.Comments) != 1 || !strings.Contains(gh.pr.Comments[0].Body, "Human review required (tripwire)") {
+		t.Fatalf("expected tripwire heading in comment: %+v", gh.pr.Comments)
 	}
-	if !strings.Contains(calls[1], "Human review required (tripwire)") {
-		t.Fatalf("expected tripwire heading in comment: %q", calls[1])
-	}
-	if !strings.HasPrefix(calls[3], "label create merge-gate:tripwire ") {
-		t.Fatalf("expected label create fallback, got %q", calls[3])
-	}
-	if calls[4] != "pr edit 7 --add-label merge-gate:tripwire" {
-		t.Fatalf("expected retry pr edit, got %q", calls[4])
+	if label := gh.RepoLabel["merge-gate:tripwire"]; !slices.Equal(gh.pr.Labels, []string{"merge-gate:tripwire"}) || label.Color != "b60205" || label.Description == "" {
+		t.Fatalf("labels = %q, label = %+v", gh.pr.Labels, label)
 	}
 }
 
 func TestMergeRemovesStaleOutcomeLabelsOnRerun(t *testing.T) {
 	dir := control(t, accepted)
 	writeGate(t, dir, `{"decision":"human_review","risk":"high","reason":"Tripwire: modifies workflow file .github/workflows/ci.yml","tripwire":true}`)
-	var calls []string
-	gh := func(_ context.Context, args ...string) ([]byte, string, error) {
-		calls = append(calls, strings.Join(args, " "))
-		if args[0] == "pr" && args[1] == "view" {
-			return []byte(`{"number":7,"url":"https://github.com/o/r/pull/7","state":"OPEN","headRefOid":"sha2","labels":[{"name":"merge-gate:auto-merge"},{"name":"bug"}]}`), "", nil
-		}
-		return nil, "", nil
-	}
-	if err := Merge(t.Context(), MergeOptions{Control: dir, Branch: "machinist/t_1", AutoMerge: true, RequireGate: true, GH: gh}); err != nil {
+	gh := newStep(forge.PROpen, "sha2")
+	gh.pr.Labels = []string{"merge-gate:auto-merge", "bug"}
+	if err := Merge(t.Context(), MergeOptions{Control: dir, Branch: "machinist/t_1", AutoMerge: true, RequireGate: true, Forge: gh, Repository: "o/r"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 4 {
-		t.Fatalf("expected 4 gh calls (view, comment, add-label, remove-label), got %q", calls)
-	}
-	if calls[2] != "pr edit 7 --add-label merge-gate:tripwire" {
-		t.Fatalf("expected add-label call, got %q", calls[2])
-	}
-	if calls[3] != "pr edit 7 --remove-label merge-gate:auto-merge" {
-		t.Fatalf("expected stale label removal (keeping unrelated 'bug' label), got %q", calls[3])
+	if !slices.Equal(gh.pr.Labels, []string{"bug", "merge-gate:tripwire"}) {
+		t.Fatalf("labels = %q, want the stale outcome replaced and bug kept", gh.pr.Labels)
 	}
 }

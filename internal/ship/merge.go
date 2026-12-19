@@ -7,15 +7,11 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"strconv"
 	"strings"
 
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
-
-// GH runs gh with these arguments and returns what it printed on stdout and
-// stderr.
-type GH func(ctx context.Context, args ...string) (stdout []byte, stderr string, err error)
 
 // MergeOptions configures the merge step.
 type MergeOptions struct {
@@ -33,8 +29,11 @@ type MergeOptions struct {
 	// false, a missing merge-gate.json is ignored for presets without a gate,
 	// while a present merge-gate.json is always validated and enforced.
 	RequireGate bool
-	GH          GH
-	Log         io.Writer
+	// Forge is where the pull request lives, and Repository is its
+	// owner/name there.
+	Forge      forge.Forge
+	Repository string
+	Log        io.Writer
 }
 
 // Merge hands the job's pull request to the control plane, which waits for its
@@ -59,15 +58,15 @@ func Merge(ctx context.Context, options MergeOptions) error {
 		return nil
 	}
 	switch pr.State {
-	case "MERGED":
+	case forge.PRMerged:
 		fmt.Fprintf(options.Log, "Pull request #%d is already merged\n", pr.Number)
 		return writeResult(options.Control, "Merged: "+pr.URL)
-	case "CLOSED":
+	case forge.PRClosed:
 		fmt.Fprintf(options.Log, "Pull request #%d was closed without merging\n", pr.Number)
 		return writeResult(options.Control, "Closed without merging: "+pr.URL)
 	}
 	request, gate, hasGate := shipRequest(options)
-	request.Head = pr.HeadRefOid
+	request.Head = pr.Head
 	body, err := json.Marshal(request)
 	if err != nil {
 		return err
@@ -77,10 +76,15 @@ func Merge(ctx context.Context, options MergeOptions) error {
 	}
 	reason := Blocker(options.AutoMerge, request)
 	if hasGate {
-		comment := FormatGateComment(gate, pr.HeadRefOid, reason == "", reason)
-		if shouldCommentGate(pr.Comments, comment, pr.HeadRefOid) {
-			if _, stderr, err := options.GH(ctx, "pr", "comment", strconv.Itoa(pr.Number), "--body", comment); err != nil {
-				fmt.Fprintf(options.Log, "Could not post merge gate comment on pull request #%d: %s\n", pr.Number, firstLine(stderr, err))
+		comment := FormatGateComment(gate, pr.Head, reason == "", reason)
+		comments, err := options.Forge.Comments(ctx, options.Repository, pr.Number)
+		if err != nil {
+			// Without the comments, a duplicate is better than no verdict.
+			fmt.Fprintf(options.Log, "Could not read the comments on pull request #%d: %s\n", pr.Number, forge.Answer(err))
+		}
+		if shouldCommentGate(comments, comment, pr.Head) {
+			if err := options.Forge.PostComment(ctx, options.Repository, pr.Number, comment); err != nil {
+				fmt.Fprintf(options.Log, "Could not post merge gate comment on pull request #%d: %s\n", pr.Number, forge.Answer(err))
 			}
 		} else {
 			fmt.Fprintf(options.Log, "Pull request #%d already has a merge gate comment for this outcome; skipping duplicate comment\n", pr.Number)
@@ -167,37 +171,20 @@ func Blocker(autoMerge bool, request protocol.Ship) string {
 	}
 }
 
-type pullRequestLabel struct {
-	Name string `json:"name"`
-}
-
-type pullRequest struct {
-	Number     int                `json:"number"`
-	URL        string             `json:"url"`
-	State      string             `json:"state"`
-	HeadRefOid string             `json:"headRefOid"`
-	Comments   []prComment        `json:"comments"`
-	Labels     []pullRequestLabel `json:"labels"`
-}
-
 // findPR finds the pull request on the job's branch, in whatever state.
-func findPR(ctx context.Context, options MergeOptions) (pullRequest, bool, error) {
-	var pr pullRequest
-	stdout, stderr, err := options.GH(ctx, "pr", "view", options.Branch, "--json", "number,url,state,headRefOid,comments,labels")
+func findPR(ctx context.Context, options MergeOptions) (forge.PullRequest, bool, error) {
+	found, err := options.Forge.FindPR(ctx, options.Repository, options.Branch)
 	if err != nil {
-		if strings.Contains(stderr, "no pull requests found") {
-			return pr, false, nil
-		}
-		return pr, false, fmt.Errorf("find the pull request: %s", firstLine(stderr, err))
+		return forge.PullRequest{}, false, fmt.Errorf("find the pull request: %s", forge.Answer(err))
 	}
-	if err := json.Unmarshal(stdout, &pr); err != nil {
-		return pr, false, fmt.Errorf("read the pull request: %w", err)
+	if found == nil {
+		return forge.PullRequest{}, false, nil
+	}
+	pr, err := options.Forge.PullRequest(ctx, options.Repository, found.Number)
+	if err != nil {
+		return forge.PullRequest{}, false, fmt.Errorf("read the pull request: %s", forge.Answer(err))
 	}
 	return pr, true, nil
-}
-
-func writeResult(control, text string) error {
-	return writeControlFileAtomic(filepath.Join(control, "result.md"), []byte(text+"\n"))
 }
 
 func firstLine(stderr string, err error) string {
@@ -207,33 +194,38 @@ func firstLine(stderr string, err error) string {
 	return err.Error()
 }
 
+func writeResult(control, text string) error {
+	return writeControlFileAtomic(filepath.Join(control, "result.md"), []byte(text+"\n"))
+}
+
 // applyGateLabel attaches the current merge-gate outcome label to the pull
 // request on a best-effort basis, creating the label if it does not yet exist
 // and removing any stale merge-gate outcome labels from earlier runs.
-func applyGateLabel(ctx context.Context, options MergeOptions, pr pullRequest, gate Gate, willAutoMerge bool) {
-	label, color, desc := GateLabel(gate, willAutoMerge, options.AutoMerge)
-	num := strconv.Itoa(pr.Number)
+func applyGateLabel(ctx context.Context, options MergeOptions, pr forge.PullRequest, gate Gate, willAutoMerge bool) {
+	name, color, description := GateLabel(gate, willAutoMerge, options.AutoMerge)
+	labels, err := options.Forge.Labels(ctx, options.Repository, pr.Number)
+	if err != nil {
+		// Adding a label it already has does no harm; only the stale ones
+		// stay until the next run.
+		fmt.Fprintf(options.Log, "Could not read the labels on pull request #%d: %s\n", pr.Number, forge.Answer(err))
+	}
 	var hasTarget bool
 	var stale []string
-	for _, existing := range pr.Labels {
-		if existing.Name == label {
+	for _, existing := range labels {
+		if existing == name {
 			hasTarget = true
-		} else if isGateLabel(existing.Name) {
-			stale = append(stale, existing.Name)
+		} else if isGateLabel(existing) {
+			stale = append(stale, existing)
 		}
 	}
 	if !hasTarget {
-		if _, _, err := options.GH(ctx, "pr", "edit", num, "--add-label", label); err != nil {
-			if _, stderr, createErr := options.GH(ctx, "label", "create", label, "--color", color, "--description", desc, "--force"); createErr != nil {
-				fmt.Fprintf(options.Log, "Could not create merge gate label %q: %s\n", label, firstLine(stderr, createErr))
-			} else if _, stderr, retryErr := options.GH(ctx, "pr", "edit", num, "--add-label", label); retryErr != nil {
-				fmt.Fprintf(options.Log, "Could not label pull request #%d with %q: %s\n", pr.Number, label, firstLine(stderr, retryErr))
-			}
+		if err := options.Forge.AddLabel(ctx, options.Repository, pr.Number, forge.Label{Name: name, Color: color, Description: description}); err != nil {
+			fmt.Fprintf(options.Log, "Could not label pull request #%d with %q: %s\n", pr.Number, name, forge.Answer(err))
 		}
 	}
 	for _, old := range stale {
-		if _, stderr, err := options.GH(ctx, "pr", "edit", num, "--remove-label", old); err != nil {
-			fmt.Fprintf(options.Log, "Could not remove stale merge gate label %q from pull request #%d: %s\n", old, pr.Number, firstLine(stderr, err))
+		if err := options.Forge.RemoveLabel(ctx, options.Repository, pr.Number, old); err != nil {
+			fmt.Fprintf(options.Log, "Could not remove stale merge gate label %q from pull request #%d: %s\n", old, pr.Number, forge.Answer(err))
 		}
 	}
 }

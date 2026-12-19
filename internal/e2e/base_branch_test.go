@@ -40,12 +40,8 @@ case "$*" in
 *"Your step is to open the pull request"*)
   cat > /dev/null
   echo "## Summary" > "$MACHINIST_DIR/body.md"
-  if [ -n "${MACHINIST_BASE_BRANCH:-}" ]; then
-    gh pr create --head "$MACHINIST_BRANCH" --base "$MACHINIST_BASE_BRANCH" --title "Targeted change" --body-file "$MACHINIST_DIR/body.md" > /dev/null
-  else
-    gh pr create --head "$MACHINIST_BRANCH" --title "Targeted change" --body-file "$MACHINIST_DIR/body.md" > /dev/null
-  fi
-  echo "Opened: $(gh pr view "$MACHINIST_BRANCH")" > "$MACHINIST_DIR/result.md"
+  url=$(machinist pr open --title "Targeted change" --body-file "$MACHINIST_DIR/body.md")
+  echo "Opened: $url" > "$MACHINIST_DIR/result.md"
   exit 0;;
 *"Your step is to judge whether this change is safe to auto-merge"*)
   cat > /dev/null
@@ -143,7 +139,7 @@ func TestEndToEndCustomBaseBranchCheckoutPublishMergeGateAndRerun(t *testing.T) 
 		t.Fatalf("merge-gate prompt missing expected policy/diff instructions:\n%s", mergeGateArgs)
 	}
 
-	// Verify gh pr create passed --base feature/batch.
+	// Verify machinist pr open targeted feature/batch.
 	calls := s.github.Calls()
 	if !slices.ContainsFunc(calls, func(line string) bool {
 		return strings.Contains(line, "pr create") && strings.Contains(line, "--base feature/batch")

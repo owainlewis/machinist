@@ -90,6 +90,7 @@ func newRootCommand(options *commandOptions) *cobra.Command {
 		newAgentCommand(options),
 		newAgentLogCommand(options),
 		newPushCommand(options),
+		newPRCommand(options),
 		newMergeCommand(options),
 		newVerdictCommand(options),
 		newGateCommand(options),

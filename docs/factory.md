@@ -581,13 +581,18 @@ When you opt into a separate review step (see [`cross-model-review.yaml`](../exa
 it is worth most from a different model family than the one that wrote the change. If Codex or agy
 is on your runners, set `harness: codex` or `harness: agy` on the `review` step or in `agents/review.md`.
 
+The `publish` agent opens the pull request with `machinist pr open --title <title> --body-file <file>`,
+which targets `$MACHINIST_BASE_BRANCH` (or the default branch), updates the branch's open pull request
+instead when there is one, and prints its address. `machinist pr label <name>` labels it. Neither
+needs `gh`, so a pipeline that uses them works on any forge Machinist supports.
+
 The last step, `machinist merge`, is code, not an agent. The default pipeline runs
 `machinist merge --without-review --require-gate`. It reads `review.json` (when present) and
 `merge-gate.json`, posts the merge gate judgment as a comment on the pull request, hands the
 pull request to the control plane and ends at once, so the run is over and its runner slot is
 free while CI runs. The result says whether the pull request will merge or stays open, and
 why. The job is `pr_ready` while the control plane watches the checks, about once a minute.
-It merges the pull request with `gh pr merge` when all of these hold, and otherwise leaves it
+It merges the pull request when all of these hold, and otherwise leaves it
 open for a person:
 
 - `github.auto_merge` is on. The control plane checks its own setting, whatever a step says.
@@ -649,7 +654,7 @@ The default pipeline runs a read-only `merge-gate` step (`scripts/merge-gate.sh`
 - **Default policy:** `prompts/merge-policy.md` approves normal, reversible engineering work (features, UI updates, bug fixes, refactors, tests, documentation) and requires human review for high-blast-radius or hard-to-revert changes (database migrations/schema changes, auth/session/token/secrets logic, billing or breaking public APIs, CI/deployment/dependency upgrades, or weakening tests/safety checks).
 - **Per-repository override (security invariant):** Commit `.machinist/merge-policy.md` to a repository's default branch to override `prompts/merge-policy.md` for that repository. The agent **always** reads it from the repository's default branch via `git show origin/HEAD:.machinist/merge-policy.md` — never from the working tree, the PR branch, or a custom target `base_branch` (`$MACHINIST_BASE_REF`) — so neither a pull request nor a target feature branch can weaken its own merge policy. See [Merge policies](merge-policies.md) for copy-paste starter policies (`conservative`, `balanced`, `fast-startup`, `strict-fintech`).
 - **Credential isolation & deterministic tripwire:** `scripts/merge-gate.sh` unsets `GH_TOKEN` and `GITHUB_TOKEN` before running the judge agent, skips branches with no commits or unaccepted reviews, and runs `machinist gate --tripwire` so plain Go code forces `human_review` (`high` risk) for workflow files (`.github/workflows/`), merge-policy edits, SQL migrations, or newly skipped tests — regardless of what the model returned.
-- **PR comments, outcome labels & observe mode:** `machinist merge` posts the Merge Gate judgment as a comment on the pull request via `gh pr comment` and applies an outcome label (`merge-gate:auto-merge`, `merge-gate:human-review`, `merge-gate:tripwire`, or `merge-gate:observe`). Setting `github.auto_merge: false` acts as **observe mode**: the gate still evaluates every pull request and comments its judgment without merging anything.
+- **PR comments, outcome labels & observe mode:** `machinist merge` posts the Merge Gate judgment as a comment on the pull request and applies an outcome label (`merge-gate:auto-merge`, `merge-gate:human-review`, `merge-gate:tripwire`, or `merge-gate:observe`). Setting `github.auto_merge: false` acts as **observe mode**: the gate still evaluates every pull request and comments its judgment without merging anything.
 - **Opting out:** In a custom pipeline without a `merge-gate` step, use `machinist merge --without-review` (or `machinist merge` if you include a `review` step), without `--require-gate`.
 
 `machinist push` pushes the job's branch. When GitHub rejects the push, for example because
@@ -724,6 +729,7 @@ Step names are letters, digits, hyphens and underscores, and are unique in a pip
 | `MACHINIST_HARNESS` | Effective harness override for the step, when set by the pipeline, step or job; read by `machinist agent` |
 | `MACHINIST_MODEL` | Effective model override for the step, when set by the pipeline, step or job; read by `machinist agent` |
 | `MACHINIST_AUTO_MERGE` | `"true"` or `"false"`, from `github.auto_merge` in `config.yaml` |
+| `MACHINIST_FORGE_KIND`, `MACHINIST_FORGE_URL` | The forge the job's repository is on, such as `github` and `https://github.com`. Clone `$MACHINIST_FORGE_URL/$MACHINIST_REPO.git` |
 | `GH_TOKEN` | The runner's GitHub token, for `gh` and `git` |
 | `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | The bot's name and email |
 

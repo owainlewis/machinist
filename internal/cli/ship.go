@@ -34,13 +34,18 @@ func newMergeCommand(options *commandOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			repositories, repository, err := stepForge()
+			if err != nil {
+				return err
+			}
 			return ship.Merge(command.Context(), ship.MergeOptions{
 				Control:       control,
 				Branch:        os.Getenv("MACHINIST_BRANCH"),
 				AutoMerge:     os.Getenv("MACHINIST_AUTO_MERGE") == "true",
 				WithoutReview: withoutReview,
 				RequireGate:   requireGate,
-				GH:            runGH,
+				Forge:         repositories,
+				Repository:    repository,
 				Log:           options.stdout,
 			})
 		},
@@ -161,12 +166,4 @@ func runGit(ctx context.Context, stdout io.Writer, args ...string) (string, erro
 	command.Stderr = &stderr
 	err := command.Run()
 	return stderr.String(), err
-}
-
-func runGH(ctx context.Context, args ...string) ([]byte, string, error) {
-	var stdout, stderr bytes.Buffer
-	command := exec.CommandContext(ctx, "gh", args...)
-	command.Stdout, command.Stderr = &stdout, &stderr
-	err := command.Run()
-	return stdout.Bytes(), stderr.String(), err
 }

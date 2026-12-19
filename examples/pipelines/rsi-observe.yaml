@@ -32,8 +32,7 @@ steps:
     run: |
       base_ref="${MACHINIST_BASE_REF:-origin/HEAD}"
       if [ "$(git rev-list --count "$base_ref..HEAD")" -gt 0 ]; then
-        gh label create RSI --color 0E8A16 --description "Recursive self-improvement" 2>/dev/null || true
-        gh pr edit "$MACHINIST_BRANCH" --add-label RSI
+        machinist pr label RSI --color 0E8A16 --description "Recursive self-improvement"
       fi
 
   - name: merge

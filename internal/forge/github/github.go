@@ -137,3 +137,35 @@ func (f Forge) Commit(ctx context.Context, repository, sha string) (forge.Commit
 	}
 	return commit, nil
 }
+
+func (f Forge) Comments(ctx context.Context, repository string, number int) ([]forge.Comment, error) {
+	found, err := f.client.Comments(ctx, repository, number)
+	if err != nil {
+		return nil, err
+	}
+	comments := make([]forge.Comment, len(found))
+	for i, comment := range found {
+		comments[i] = forge.Comment{Body: comment.Body, Hidden: comment.IsMinimized}
+	}
+	return comments, nil
+}
+
+func (f Forge) Labels(ctx context.Context, repository string, number int) ([]string, error) {
+	return f.client.Labels(ctx, repository, number)
+}
+
+func (f Forge) AddLabel(ctx context.Context, repository string, number int, label forge.Label) error {
+	return f.client.AddLabel(ctx, repository, number, label.Name, label.Color, label.Description)
+}
+
+func (f Forge) RemoveLabel(ctx context.Context, repository string, number int, name string) error {
+	return f.client.RemoveLabel(ctx, repository, number, name)
+}
+
+func (f Forge) OpenPR(ctx context.Context, repository string, pr forge.NewPR) (int, error) {
+	return f.client.CreatePR(ctx, repository, pr.Head, pr.Base, pr.Title, pr.Body)
+}
+
+func (f Forge) EditPR(ctx context.Context, repository string, number int, title, body string) error {
+	return f.client.EditPR(ctx, repository, number, title, body)
+}

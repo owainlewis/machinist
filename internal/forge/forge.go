@@ -38,6 +38,43 @@ type Forge interface {
 	RepositoryAccess(ctx context.Context, repository string) (Access, error)
 	// Commit reads a commit's parents and file patches by full SHA.
 	Commit(ctx context.Context, repository, sha string) (Commit, error)
+	// Comments lists a pull request's comments, oldest first.
+	Comments(ctx context.Context, repository string, number int) ([]Comment, error)
+	// Labels lists the names of a pull request's labels.
+	Labels(ctx context.Context, repository string, number int) ([]string, error)
+	// AddLabel puts a label on a pull request, creating it in the repository
+	// first when it does not exist.
+	AddLabel(ctx context.Context, repository string, number int, label Label) error
+	// RemoveLabel takes a label off a pull request.
+	RemoveLabel(ctx context.Context, repository string, number int, name string) error
+	// OpenPR opens a ready pull request and returns its number.
+	OpenPR(ctx context.Context, repository string, pr NewPR) (int, error)
+	// EditPR replaces a pull request's title and body.
+	EditPR(ctx context.Context, repository string, number int, title, body string) error
+}
+
+// Comment is one comment on a pull request.
+type Comment struct {
+	Body string
+	// Hidden is a comment someone collapsed as outdated or off-topic.
+	Hidden bool
+}
+
+// Label is a label a pull request can carry. Color is six hex digits with
+// no #.
+type Label struct {
+	Name        string
+	Color       string
+	Description string
+}
+
+// NewPR is a pull request to open from Head into Base, or into the default
+// branch when Base is empty.
+type NewPR struct {
+	Head  string
+	Base  string
+	Title string
+	Body  string
 }
 
 // PRState is whether a pull request is open, closed or merged.

@@ -720,3 +720,108 @@ func (c *Client) Commit(ctx context.Context, repository, sha string) (Commit, er
 	}
 	return commit, nil
 }
+
+// Comment is one comment on a pull request.
+type Comment struct {
+	Body        string `json:"body"`
+	IsMinimized bool   `json:"isMinimized"`
+}
+
+// Comments lists a pull request's comments, oldest first.
+func (c *Client) Comments(ctx context.Context, repository string, number int) ([]Comment, error) {
+	if err := validRepository(repository); err != nil {
+		return nil, err
+	}
+	output, err := c.run(ctx, repository, "read comments", nil, "pr", "view", strconv.Itoa(number), "--repo", repository, "--json", "comments")
+	if err != nil {
+		return nil, err
+	}
+	var pr struct {
+		Comments []Comment `json:"comments"`
+	}
+	return pr.Comments, decode("read comments", output, &pr)
+}
+
+// Labels lists the names of a pull request's labels.
+func (c *Client) Labels(ctx context.Context, repository string, number int) ([]string, error) {
+	if err := validRepository(repository); err != nil {
+		return nil, err
+	}
+	output, err := c.run(ctx, repository, "read labels", nil, "pr", "view", strconv.Itoa(number), "--repo", repository, "--json", "labels")
+	if err != nil {
+		return nil, err
+	}
+	var pr struct {
+		Labels []struct {
+			Name string `json:"name"`
+		} `json:"labels"`
+	}
+	if err := decode("read labels", output, &pr); err != nil {
+		return nil, err
+	}
+	names := make([]string, len(pr.Labels))
+	for i, label := range pr.Labels {
+		names[i] = label.Name
+	}
+	return names, nil
+}
+
+// AddLabel puts a label on a pull request. When that fails, as it does for a
+// label the repository does not have, it creates or updates the label and
+// tries once more.
+func (c *Client) AddLabel(ctx context.Context, repository string, number int, name, color, description string) error {
+	if err := validRepository(repository); err != nil {
+		return err
+	}
+	if _, err := c.run(ctx, repository, "add label", nil, "pr", "edit", strconv.Itoa(number), "--repo", repository, "--add-label", name); err == nil {
+		return nil
+	}
+	if _, err := c.run(ctx, repository, "create label", nil, "label", "create", "--repo", repository, "--color", color, "--description", description, "--force", "--", name); err != nil {
+		return err
+	}
+	_, err := c.run(ctx, repository, "add label", nil, "pr", "edit", strconv.Itoa(number), "--repo", repository, "--add-label", name)
+	return err
+}
+
+// RemoveLabel takes a label off a pull request.
+func (c *Client) RemoveLabel(ctx context.Context, repository string, number int, name string) error {
+	if err := validRepository(repository); err != nil {
+		return err
+	}
+	_, err := c.run(ctx, repository, "remove label", nil, "pr", "edit", strconv.Itoa(number), "--repo", repository, "--remove-label", name)
+	return err
+}
+
+// CreatePR opens a ready pull request from head into base, or into the
+// default branch when base is empty, and returns its number.
+func (c *Client) CreatePR(ctx context.Context, repository, head, base, title, body string) (int, error) {
+	if err := validRepository(repository); err != nil {
+		return 0, err
+	}
+	args := []string{"pr", "create", "--repo", repository, "--head", head, "--title", title, "--body", body}
+	if base != "" {
+		args = append(args, "--base", base)
+	}
+	output, err := c.run(ctx, repository, "create pull request", nil, args...)
+	if err != nil {
+		return 0, err
+	}
+	address := strings.TrimSpace(string(output))
+	if line := strings.LastIndex(address, "\n"); line >= 0 {
+		address = strings.TrimSpace(address[line+1:])
+	}
+	number, convErr := strconv.Atoi(address[strings.LastIndex(address, "/")+1:])
+	if convErr != nil || number <= 0 {
+		return 0, &Error{Kind: ErrorMalformed, Operation: "create pull request", Detail: "gh printed no pull request address"}
+	}
+	return number, nil
+}
+
+// EditPR replaces a pull request's title and body.
+func (c *Client) EditPR(ctx context.Context, repository string, number int, title, body string) error {
+	if err := validRepository(repository); err != nil {
+		return err
+	}
+	_, err := c.run(ctx, repository, "edit pull request", nil, "pr", "edit", strconv.Itoa(number), "--repo", repository, "--title", title, "--body", body)
+	return err
+}

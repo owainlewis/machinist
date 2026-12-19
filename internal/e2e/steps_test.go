@@ -17,7 +17,7 @@ func startSteps(t *testing.T, test string) (*system, tickets.Ticket) {
 		preset := fmt.Sprintf(`description: Test.
 steps:
   - name: checkout
-    run: gh repo clone "$MACHINIST_REPO" . -- --quiet
+    run: git clone --quiet "$MACHINIST_FORGE_URL/$MACHINIST_REPO.git" .
   - name: build
     run: echo built > built.txt
   - name: test

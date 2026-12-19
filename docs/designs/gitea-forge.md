@@ -108,9 +108,13 @@ Each slice is one PR that passes `just check`.
   - The control plane refuses `forge.kind: gitea` at startup until slice 5 wires it.
   - *Accept:* tests show git credentials answer only for the configured host and repository,
     and a Gitea site yields Gitea links in the engine, tracker, MCP, `/api/v1/me` and the UI.
-- [ ] **3. `machinist pr open`, and `machinist merge` on `forge`.**
+- [x] **3. `machinist pr open`, and `machinist merge` on `forge`.**
   - Update `checkout.sh` (`git clone`), `agents/publish.md` and the RSI pipelines.
   - *Accept:* e2e passes on the GitHub fake with no `gh` call from the factory.
+  - Done: `forge.Forge` gained comments, labels and open/edit pull request. Steps build their
+    forge from `MACHINIST_FORGE_KIND`/`URL` and refuse Gitea until slice 5. `machinist pr label`
+    replaces `gh pr edit --add-label` in the RSI pipeline. `internal/forge/forgetest` is an
+    in-memory forge for tests.
 - [ ] **4. Gitea client.**
   - Add `internal/forge/gitea` with an `httptest` fake. Shared contract tests run against both
     implementations.

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -40,6 +41,14 @@ case "$1 $2" in
   esac
   if [ -z "$number" ]; then echo "no pull requests found for branch \"$3\"" >&2; exit 1; fi
   case "$*" in
+  *"--json comments") echo '{"comments":[]}';;
+  *"--json labels")
+    printf '{"labels":['
+    sep=
+    if [ -f "$dir/labels-$number" ]; then
+      while IFS= read -r label; do printf '%%s{"name":"%%s"}' "$sep" "$label"; sep=,; done < "$dir/labels-$number"
+    fi
+    echo ']}';;
   *--json*)
     state=$(sed -n 's/.*"number":'"$number"',"state":"\([A-Z]*\)".*/\1/p' "$file")
     merge_sha=$(sed -n 's/.*"mergeCommit":{"oid":"\([^"]*\)"}.*/\1/p' "$file")
@@ -59,11 +68,39 @@ case "$1 $2" in
 "pr create")
   number=$(cat "$dir/next-pr")
   echo $((number + 1)) > "$dir/next-pr"
-  while [ $# -gt 0 ]; do if [ "$1" = --body-file ]; then cp "$2" "$dir/pr-body-$number"; fi; shift; done
-  branch=$(git branch --show-current)
+  branch=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --body-file) cp "$2" "$dir/pr-body-$number";;
+    --body) printf '%%s' "$2" > "$dir/pr-body-$number";;
+    --head) branch=$2;;
+    esac
+    shift
+  done
+  if [ -z "$branch" ]; then branch=$(git branch --show-current); fi
   printf '[{"number":%%s,"state":"OPEN","isCrossRepository":false}]' "$number" > "$dir/prlist-$(printf %%s "$branch" | tr / _)"
   cp "$dir/open-pr" "$dir/pr-$number"
   echo "https://github.com/owner/repo/pull/$number"
+  exit 0;;
+"pr edit")
+  number=$3
+  shift 3
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --add-label)
+      if [ ! -f "$dir/label-$2" ]; then echo "could not add label: '$2' not found" >&2; exit 1; fi
+      printf '%%s\n' "$2" >> "$dir/labels-$number";;
+    --remove-label)
+      if [ -f "$dir/labels-$number" ]; then grep -vxF "$2" "$dir/labels-$number" > "$dir/labels-$number.tmp" || true; mv "$dir/labels-$number.tmp" "$dir/labels-$number"; fi;;
+    --body) printf '%%s' "$2" > "$dir/pr-body-$number";;
+    --title) printf '%%s' "$2" > "$dir/pr-title-$number";;
+    esac
+    shift
+  done
+  exit 0;;
+"label create")
+  for name do :; done
+  : > "$dir/label-$name"
   exit 0;;
 "pr checks")
   if [ "$(cat "$dir/checks" 2>/dev/null)" = none ]; then echo "no checks reported on the 'machinist/t_1' branch" >&2; exit 1; fi
@@ -82,12 +119,6 @@ case "$1 $2" in
   for list in "$dir"/prlist-*; do
     [ -f "$list" ] && sed -i.bak "s/\"number\":$number,\"state\":\"OPEN\"/\"number\":$number,\"state\":\"MERGED\",\"mergedAt\":\"2026-01-02T03:04:05Z\",\"mergeCommit\":{\"oid\":\"$merge_sha\"}/" "$list" && rm -f "$list.bak"
   done
-  exit 0;;
-"pr comment")
-  number=$3
-  body=
-  while [ $# -gt 0 ]; do if [ "$1" = --body ]; then body=$2; fi; shift; done
-  printf '%%s\t%%s\n' "$number" "$body" >> "$dir/pr-comments"
   exit 0;;
 esac
 include=
@@ -141,6 +172,22 @@ case "$method $endpoint" in
 esac
 `
 
+// gitScript is git, except that a clone of a github.com address clones the
+// remote SetRemote set, the way a clone of the real repository would.
+const gitScript = `#!/bin/sh
+dir=%q
+real=%q
+if [ "$1" = clone ] && [ -f "$dir/remote" ]; then
+  remote=$(cat "$dir/remote")
+  for arg do
+    shift
+    case "$arg" in https://github.com/*) arg=$remote;; esac
+    set -- "$@" "$arg"
+  done
+fi
+exec "$real" "$@"
+`
+
 // Post is a comment the code under test posted.
 type Post struct {
 	Number int
@@ -160,6 +207,11 @@ func Install(t testing.TB, login string) *GitHub {
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "gh"), fmt.Appendf(nil, script, dir), 0o700); err != nil {
 		t.Fatal(err)
+	}
+	if realGit, err := exec.LookPath("git"); err == nil {
+		if err := os.WriteFile(filepath.Join(bin, "git"), fmt.Appendf(nil, gitScript, dir, realGit), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	github := &GitHub{t: t, dir: dir}
@@ -298,11 +350,18 @@ func (g *GitHub) Recover() {
 	}
 }
 
-// SetRemote makes gh repo clone clone this Git remote.
+// SetRemote makes gh repo clone, and git clone of any github.com address,
+// clone this Git remote.
 func (g *GitHub) SetRemote(remote string) {
 	g.t.Helper()
 	g.writeText("remote", remote)
 }
+
+// Labels returns the labels on a pull request, in the order they were added.
+func (g *GitHub) Labels(number int) []string { return lines(g.read("labels-" + strconv.Itoa(number))) }
+
+// PRTitle is the title a pull request was last given with gh pr edit.
+func (g *GitHub) PRTitle(number int) string { return g.read("pr-title-" + strconv.Itoa(number)) }
 
 // Calls returns each gh command line so far.
 func (g *GitHub) Calls() []string { return lines(g.read("calls")) }
@@ -342,9 +401,6 @@ func (g *GitHub) SetNoChecks() {
 
 // Merged returns the PRs that were merged.
 func (g *GitHub) Merged() []string { return lines(g.read("merged")) }
-
-// PRComments returns the comments agents posted with gh pr comment.
-func (g *GitHub) PRComments() []string { return lines(g.read("pr-comments")) }
 
 // PRBody is the body a step gave pr create for a pull request.
 func (g *GitHub) PRBody(number int) string { return g.read("pr-body-" + strconv.Itoa(number)) }

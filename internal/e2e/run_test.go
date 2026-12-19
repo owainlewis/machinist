@@ -130,9 +130,8 @@ func fakeLaterSteps(output string) string {
 *"Your step is to open the pull request"*)
   cat > /dev/null
   { echo "## Summary"; echo; echo "Uses Postgres."; echo; echo "## Assumptions"; echo; cat "$MACHINIST_DIR/assumptions.md"; } > "$MACHINIST_DIR/body.md"
-  gh pr create --head "$MACHINIST_BRANCH" --title "Use Postgres" --body-file "$MACHINIST_DIR/body.md" > /dev/null
-  gh pr view "$MACHINIST_BRANCH" > /dev/null
-  echo "Opened: $(gh pr view "$MACHINIST_BRANCH")" > "$MACHINIST_DIR/result.md"
+  url=$(machinist pr open --title "Use Postgres" --body-file "$MACHINIST_DIR/body.md")
+  echo "Opened: $url" > "$MACHINIST_DIR/result.md"
   exit 0;;
 *"Your step is to judge whether this change is safe to auto-merge"*)
   cat > /dev/null
@@ -816,7 +815,10 @@ func TestMergeGateCommentsAndHoldsHighRiskPullRequest(t *testing.T) {
 	if merged := s.github.Merged(); len(merged) != 0 {
 		t.Fatalf("high-risk PR must not auto-merge, merged = %v", merged)
 	}
-	comments := strings.Join(s.github.PRComments(), "\n")
+	var comments string
+	for _, post := range s.github.Posted() {
+		comments += post.Body + "\n"
+	}
 	if !strings.Contains(comments, "Human review required") || !strings.Contains(comments, "destructive SQL database migration") {
 		t.Fatalf("expected merge gate judgment comment on PR, got %q", comments)
 	}
