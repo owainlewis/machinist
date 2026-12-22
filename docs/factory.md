@@ -605,11 +605,17 @@ open for a person:
   leaves the pull request open for a person.
 
 When the merge step hands over a pull request whose `review.json` verdict is `accepted`, the
-control plane sets the commit status `machinist/review` (success) on exactly the head the step
-saw. Runs cannot set statuses themselves; their token only reads them. Make
-`machinist/review` a required status check in branch protection and a commit pushed after
-the review, by anyone, cannot merge until a review accepts it, also when auto-merge is off and
-a person merges.
+control plane sets the commit status `machinist/review` (success) on the head the step saw,
+only when it is the commit `scripts/review.sh` or `scripts/revise.sh` recorded in
+`reviewed-head` before reviewing. Custom review scripts must record it the same way, or no
+status is set. Run tokens cannot set statuses; the control plane's token needs **Commit
+statuses: Read and write**, and without it jobs run as before with no status.
+
+Make `machinist/review` a required status check in branch protection and an unreviewed commit
+cannot merge, also when a person merges. This includes the commit made by the control plane's
+own branch update, so such a pull request then waits for a new review. The verdict and the
+recorded commit are written inside the run, so this guards against commits nobody reviewed,
+not against a malicious step.
 
 The merge names the head commit whose checks passed, so GitHub refuses any other. A branch
 that fell behind its base is updated, up to three times, and every check must pass again on

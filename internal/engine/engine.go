@@ -807,7 +807,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		}
 		if transition.State == tickets.StatePRReady && completion.Ship != nil {
 			transition.Shipping = e.startWatch(*completion.Ship)
-			if completion.Ship.Verdict == ship.Accepted && completion.Ship.Head != "" && pr != nil {
+			if completion.Ship.Verdict == ship.Accepted && completion.Ship.Head != "" && completion.Ship.ReviewedHead == completion.Ship.Head && pr != nil {
 				reviewedRepo, reviewedPR, reviewedHead = ticket.Repo, pr.Number, completion.Ship.Head
 			}
 		}

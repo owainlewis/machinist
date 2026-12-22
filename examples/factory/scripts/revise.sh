@@ -6,5 +6,6 @@ set -e
 [ "$(machinist verdict)" = revision_needed ] || exit 0
 machinist agent revise
 mv "$MACHINIST_DIR/review.json" "$MACHINIST_DIR/first-review.json"
+git rev-parse HEAD > "$MACHINIST_DIR/reviewed-head"
 machinist agent review
 machinist verdict

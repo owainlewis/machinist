@@ -14,6 +14,9 @@ import (
 // ReviewFile is the file the review step writes in the control directory.
 const ReviewFile = "review.json"
 
+// ReviewedHeadFile holds the commit the review looked at.
+const ReviewedHeadFile = "reviewed-head"
+
 const maxReviewFileBytes = 64 << 10
 
 // The verdicts a review can give.
