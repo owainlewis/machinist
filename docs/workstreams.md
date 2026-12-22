@@ -10,8 +10,9 @@ runs no pipeline and makes no changes to GitHub. No workstream exists by default
 Keep the definition in the reviewed `config.yaml` beside the factory files.
 Choose a repository explicitly listed in `github.repositories`. Use a GitHub App
 with read access to issues, pull requests, commits and checks or a dedicated
-fine-grained token for that repository. The control plane uses its existing
-GitHub credentials. Only metadata is queried.
+fine-grained token for that repository. For a [GitHub App](github-app.md) each scan requests a fresh installation token
+scoped to one repository with read access only. A configured `GH_TOKEN` keeps its
+existing permissions. Only metadata is queried.
 
 ```yaml
 workstreams:
@@ -38,10 +39,10 @@ Use the same operator authentication as for jobs. Read access permits
 `GET /api/v1/workstreams` and `GET /api/v1/workstreams/{name}`. The list shows
 last success, next due time, errors and counts from the last successful scan.
 The detail includes all current items and the most recent 50 history events.
-Read `revision` before sending an action.
+Read the current `revision` and `sequence` before each action.
 
 An admin or full operator can send `POST /api/v1/workstreams/{name}/resume`,
-`/pause` or `/scan` with a JSON body containing the exact current `revision`.
+`/pause` or `/scan` with a JSON body containing the current `revision` and numeric `sequence`.
 Success returns 204. A stale revision, invalid transition or duplicate request
 returns 409. Resume makes a check due at the next scheduler poll. Scan brings
 the next check forward. Pause invalidates outstanding scans. Removing a

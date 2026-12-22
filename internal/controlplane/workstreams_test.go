@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -22,7 +23,7 @@ func TestWorkstreamAccessAndScheduler(t *testing.T) {
 	w := config.Workstream{Name: "maintain", Repo: "owner/repo", Objective: "Resolve bugs", Mode: "observe", Every: time.Hour}
 	s.config.Workstreams = []config.Workstream{w}
 	s.config.GitHub.Repositories = []string{w.Repo}
-	if err := s.prepareWorkstreams(ctx, s.config.Workstreams); err != nil {
+	if err := s.startObservation(ctx); err != nil {
 		t.Fatal(err)
 	}
 	calls := 0
@@ -56,7 +57,7 @@ func TestWorkstreamAccessAndScheduler(t *testing.T) {
 		}
 		return data
 	}
-	body := map[string]string{"revision": w.Revision()}
+	body := map[string]any{"revision": w.Revision(), "sequence": 0}
 	call(http.MethodGet, "", read, nil, 200)
 	call(http.MethodGet, "/maintain", runner, nil, 403)
 	call(http.MethodGet, "/unknown", read, nil, 404)
@@ -81,9 +82,16 @@ func TestWorkstreamAccessAndScheduler(t *testing.T) {
 	if err := json.Unmarshal(data, &view); err != nil || calls != 2 || !view.Stale || view.PRs != 1 || view.LastError != "GitHub rate limit reached" || strings.Contains(string(data), "private details") {
 		t.Fatalf("failed scan: %s, %v", data, err)
 	}
+	body["sequence"] = view.Sequence
 	call(http.MethodPost, "/maintain/scan", f.token, body, 204)
 	s.schedule.Observe(ctx)
+	if err := json.Unmarshal(call(http.MethodGet, "/maintain", read, nil, 200), &view); err != nil {
+		t.Fatal(err)
+	}
+	body["sequence"] = view.Sequence
 	call(http.MethodPost, "/maintain/pause", f.token, body, 204)
+	body["sequence"] = 0
+	call(http.MethodPost, "/maintain/resume", f.token, body, 409)
 	now = now.Add(24 * time.Hour)
 	s.schedule.Observe(ctx)
 	if calls != 3 {
@@ -93,4 +101,61 @@ func TestWorkstreamAccessAndScheduler(t *testing.T) {
 	if err != nil || page.Total != 0 {
 		t.Fatalf("observation created a job: %d, %v", page.Total, err)
 	}
+}
+
+func TestWorkstreamStandbyPauseAndReplay(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	s := f.server
+	w := config.Workstream{Name: "maintain", Repo: "owner/repo", Objective: "Triage", Mode: "observe", Every: time.Hour}
+	defs := []config.Workstream{w}
+	s.config.Workstreams = defs
+	if err := s.startObservation(ctx); err != nil {
+		t.Fatal(err)
+	}
+	control := func(action string, seq int, want int) {
+		t.Helper()
+		response, _ := f.call(t, "POST", "/api/v1/workstreams/maintain/"+action, f.token, map[string]any{"revision": w.Revision(), "sequence": seq})
+		if response.StatusCode != want {
+			t.Fatalf("%s returned %d", action, response.StatusCode)
+		}
+	}
+	control("resume", 0, 204)
+	started, stopped := make(chan struct{}), make(chan struct{})
+	s.observeQueue = func(read context.Context, _ string) ([]ghclient.QueueItem, error) {
+		close(started)
+		<-read.Done()
+		close(stopped)
+		return nil, read.Err()
+	}
+	testCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); s.observeDue(testCtx) }()
+	select {
+	case <-started:
+	case <-testCtx.Done():
+		t.Fatal("scan did not start")
+	}
+	if _, err := New(testConfig(), f.store, testFactory(), "standby", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := f.store.Workstream(ctx, w, false); err != nil || !v.Scanning || v.Paused {
+		t.Fatalf("standby disrupted leader: %+v %v", v, err)
+	}
+	control("pause", 1, 204)
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("paused observer still running")
+	}
+	<-done
+	control("resume", 0, 409)
+	if err := s.store.ConfigureWorkstreams(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.ConfigureWorkstreams(ctx, defs); err != nil {
+		t.Fatal(err)
+	}
+	control("resume", 2, 409)
 }

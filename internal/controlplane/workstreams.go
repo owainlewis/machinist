@@ -2,25 +2,81 @@ package controlplane
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/ghclient"
+	"github.com/owainlewis/machinist/internal/githubapp"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
-func (s *Server) prepareWorkstreams(ctx context.Context, defs []config.Workstream) error {
-	if s.store == nil {
-		if len(defs) > 0 {
-			return errors.New("workstreams require persistent storage")
-		}
+func (s *Server) runSchedule(ctx context.Context) {
+	defer func() {
+		s.reloadMu.Lock()
+		s.schedulerActive = false
+		s.reloadMu.Unlock()
+	}()
+	s.schedule.Run(ctx)
+}
+
+// The scheduler runs only while holding the leadership lease. Serialize its
+// first reconciliation with reload, and retry transient errors on the next tick.
+func (s *Server) startObservation(ctx context.Context) error {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+	if s.schedulerActive {
 		return nil
 	}
-	return s.store.ConfigureWorkstreams(ctx, defs)
+	if err := s.store.ConfigureWorkstreams(ctx, s.state().config.Workstreams); err != nil {
+		return err
+	}
+	s.schedulerActive = true
+	return nil
+}
+
+func (s *Server) stopScan(name string) {
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	if cancel := s.scans[name]; cancel != nil {
+		cancel()
+	}
+}
+
+func (s *Server) readQueue(ctx context.Context, w config.Workstream, claim string) ([]ghclient.QueueItem, error) {
+	if err := s.store.CheckScan(ctx, w, claim); err != nil {
+		return nil, err
+	}
+	if s.observeQueue != nil {
+		return s.observeQueue(ctx, w.Repo)
+	}
+	app, _ := s.state().app.(*githubapp.App)
+	token := os.Getenv(config.GitHubTokenEnv)
+	if app != nil {
+		var err error
+		token, err = app.ObservationToken(ctx, w.Repo)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if token == "" {
+		return nil, errors.New("no configured GitHub credentials")
+	}
+	client := ghclient.New().WithToken(func(ctx context.Context, repo string) (string, error) {
+		if repo != w.Repo {
+			return "", tickets.ErrStreamChanged
+		}
+		if err := s.store.CheckScan(ctx, w, claim); err != nil {
+			return "", err
+		}
+		return token, nil
+	})
+	return client.OpenQueue(ctx, w.Repo)
 }
 
 func (s *Server) streamDefinition(name string) (config.Workstream, bool) {
@@ -35,6 +91,12 @@ func (s *Server) streamDefinition(name string) (config.Workstream, bool) {
 // The existing leader scheduler coalesces ticks. Limit simultaneous repository
 // reads and let expired claims be reclaimed after a leader transition.
 func (s *Server) observeDue(ctx context.Context) {
+	if err := s.startObservation(ctx); err != nil {
+		if ctx.Err() == nil {
+			fmt.Fprintf(s.log, "machinist: configure workstreams: %v\n", err)
+		}
+		return
+	}
 	defs := s.state().config.Workstreams
 	if len(defs) == 0 {
 		return
@@ -71,8 +133,14 @@ func (s *Server) observeOne(ctx context.Context, w config.Workstream) error {
 		return err
 	}
 	read, cancel := context.WithTimeout(ctx, tickets.ScanTimeout-10*time.Second)
-	defer cancel()
-	items, err := s.observeQueue(read, w.Repo)
+	s.scanMu.Lock()
+	if s.scans == nil {
+		s.scans = make(map[string]context.CancelFunc)
+	}
+	s.scans[w.Name] = cancel
+	s.scanMu.Unlock()
+	defer func() { cancel(); s.scanMu.Lock(); delete(s.scans, w.Name); s.scanMu.Unlock() }()
+	items, err := s.readQueue(read, w, token)
 	failure := ""
 	// Do not persist raw gh errors, provider responses or authentication details.
 	switch {
@@ -94,6 +162,10 @@ func (s *Server) listWorkstreams(w http.ResponseWriter, r *http.Request, _ strin
 	result := make([]tickets.Workstream, 0, len(defs))
 	for _, def := range defs {
 		view, err := s.store.Workstream(r.Context(), def, false)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusServiceUnavailable, errors.New("waiting for the active scheduler to load workstreams"))
+			return
+		}
 		if err != nil {
 			writeTicketError(w, err)
 			return
@@ -110,6 +182,10 @@ func (s *Server) readWorkstream(w http.ResponseWriter, r *http.Request, _ string
 		return
 	}
 	view, err := s.store.Workstream(r.Context(), def, true)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusServiceUnavailable, errors.New("waiting for the active scheduler to load this workstream"))
+		return
+	}
 	if err != nil {
 		writeTicketError(w, err)
 		return
@@ -126,15 +202,16 @@ func (s *Server) controlWorkstream(w http.ResponseWriter, r *http.Request, actor
 	}
 	var body struct {
 		Revision string `json:"revision"`
+		Sequence *int64 `json:"sequence"`
 	}
 	if !decodeJSON(w, r, maxRequestBytes, &body) {
 		return
 	}
-	if body.Revision != def.Revision() {
+	if body.Sequence == nil || body.Revision != def.Revision() {
 		writeError(w, http.StatusConflict, tickets.ErrStreamChanged)
 		return
 	}
-	err := s.store.ControlWorkstream(r.Context(), def, action)
+	err := s.store.ControlWorkstream(r.Context(), def, action, *body.Sequence)
 	if errors.Is(err, tickets.ErrStreamChanged) {
 		writeError(w, http.StatusConflict, err)
 		return
@@ -142,6 +219,9 @@ func (s *Server) controlWorkstream(w http.ResponseWriter, r *http.Request, actor
 	if err != nil {
 		writeTicketError(w, err)
 		return
+	}
+	if action == "pause" {
+		s.stopScan(def.Name)
 	}
 	id, name := s.actorInfo(r, actor)
 	s.audit(r, "workstream."+action, id, name, def.Name, "succeeded")

@@ -34,7 +34,7 @@ func TestWorkstreamObservation(t *testing.T) {
 	}
 	must(s.ConfigureWorkstreams(ctx, []config.Workstream{w}))
 	claim(false)
-	must(s.ControlWorkstream(ctx, w, "resume"))
+	must(s.ControlWorkstream(ctx, w, "resume", view().Sequence))
 	token := claim(true)
 	claim(false)
 	items := []ghclient.QueueItem{{Kind: "pr", Number: 1, Title: "Test", Head: "a", Checks: "PENDING", UpdatedAt: now}, {Kind: "issue", Number: 2, Title: "Bug", UpdatedAt: now}}
@@ -55,7 +55,7 @@ func TestWorkstreamObservation(t *testing.T) {
 	if v := view(); !v.Stale || !v.LastSuccess.Equal(last) || len(v.Items) != 2 || v.History[0].Kind != "incomplete" {
 		t.Fatalf("failure: %+v", v)
 	}
-	must(s.ControlWorkstream(ctx, w, "scan"))
+	must(s.ControlWorkstream(ctx, w, "scan", view().Sequence))
 	old := claim(true)
 	now = now.Add(ScanTimeout)
 	token = claim(true)
@@ -69,11 +69,11 @@ func TestWorkstreamObservation(t *testing.T) {
 	}
 	now = now.Add(time.Hour)
 	token = claim(true)
-	must(s.ControlWorkstream(ctx, w, "pause"))
+	must(s.ControlWorkstream(ctx, w, "pause", view().Sequence))
 	if err := s.FinishScan(ctx, w, token, nil, ""); !errors.Is(err, ErrStreamChanged) {
 		t.Fatalf("pause failed: %v", err)
 	}
-	must(s.ControlWorkstream(ctx, w, "resume"))
+	must(s.ControlWorkstream(ctx, w, "resume", view().Sequence))
 	token = claim(true)
 	must(s.ConfigureWorkstreams(ctx, nil))
 	if err := s.FinishScan(ctx, w, token, nil, ""); !errors.Is(err, ErrStreamChanged) {
@@ -81,7 +81,7 @@ func TestWorkstreamObservation(t *testing.T) {
 	}
 	must(s.ConfigureWorkstreams(ctx, []config.Workstream{w}))
 	claim(false)
-	must(s.ControlWorkstream(ctx, w, "resume"))
+	must(s.ControlWorkstream(ctx, w, "resume", view().Sequence))
 	w.Objective = "Resolve incidents"
 	must(s.ConfigureWorkstreams(ctx, []config.Workstream{w}))
 	if v := view(); !v.Paused || len(v.Items) != 1 || v.History[0].Objective != w.Objective {
@@ -100,7 +100,7 @@ func TestWorkstreamConcurrentClaim(t *testing.T) {
 	if err := s.ConfigureWorkstreams(ctx, []config.Workstream{w}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ControlWorkstream(ctx, w, "resume"); err != nil {
+	if err := s.ControlWorkstream(ctx, w, "resume", 0); err != nil {
 		t.Fatal(err)
 	}
 	results := make(chan bool, 8)

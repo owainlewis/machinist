@@ -46,17 +46,20 @@ const (
 
 // Server is the one control plane of a deployment. It never starts an agent.
 type Server struct {
-	mu           sync.RWMutex
-	reloadMu     sync.Mutex
-	config       config.Config
-	store        *tickets.Store
-	engine       *engine.Engine
-	client       *ghclient.Client
-	intake       *sources.Intake
-	schedule     *sources.Schedule
-	observeQueue func(context.Context, string) ([]ghclient.QueueItem, error)
-	version      string
-	log          io.Writer
+	mu              sync.RWMutex
+	reloadMu        sync.Mutex
+	config          config.Config
+	store           *tickets.Store
+	engine          *engine.Engine
+	client          *ghclient.Client
+	intake          *sources.Intake
+	schedule        *sources.Schedule
+	observeQueue    func(context.Context, string) ([]ghclient.QueueItem, error)
+	scanMu          sync.Mutex
+	scans           map[string]context.CancelFunc
+	schedulerActive bool // protected by reloadMu
+	version         string
+	log             io.Writer
 	// linear takes work from Linear, when it is on.
 	linear        *sources.Poller
 	linearChanged chan struct{}
@@ -262,7 +265,6 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		client:              client,
 		intake:              intake,
 		schedule:            schedule,
-		observeQueue:        client.OpenQueue,
 		version:             version,
 		presets:             presetViews(loaded),
 		factory:             loaded,
@@ -294,8 +296,10 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 			fmt.Fprintf(log, "machinist: warning: active legacy role-less token(s) exist and will be rejected on this public deployment; replace them with typed operator or --runner tokens\n")
 		}
 	}
-	if err := server.prepareWorkstreams(context.Background(), machinistConfig.Workstreams); err != nil {
-		return nil, err
+	if store != nil {
+		if err := store.ValidateBindings(context.Background(), machinistConfig.Workstreams); err != nil {
+			return nil, err
+		}
 	}
 	schedule.Observe = server.observeDue
 	return server, nil

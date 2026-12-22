@@ -40,6 +40,7 @@ type StreamEvent struct {
 	Unchanged int           `json:"unchanged,omitempty"`
 }
 type Workstream struct {
+	Sequence int64 `json:"sequence"`
 	config.Workstream
 	RevisionID  string        `json:"revision"`
 	Paused      bool          `json:"paused"`
@@ -125,7 +126,7 @@ func (s *Store) ConfigureWorkstreams(ctx context.Context, defs []config.Workstre
 
 // ControlWorkstream invalidates outstanding claims on pause. A manual check
 // advances the next due time and is coalesced by the same scheduler.
-func (s *Store) ControlWorkstream(ctx context.Context, w config.Workstream, action string) error {
+func (s *Store) ControlWorkstream(ctx context.Context, w config.Workstream, action string, sequence int64) error {
 	now := s.now()
 	var query string
 	var args []any
@@ -142,7 +143,7 @@ func (s *Store) ControlWorkstream(ctx context.Context, w config.Workstream, acti
 		return ErrStreamChanged
 	}
 	return s.inTx(ctx, func(q querier) error {
-		result, err := q.ExecContext(ctx, "UPDATE workstreams SET "+query+" AND name=? AND revision=?", append(args, w.Name, w.Revision())...)
+		result, err := q.ExecContext(ctx, "UPDATE workstreams SET "+query+" AND name=? AND revision=? AND sequence=?", append(args, w.Name, w.Revision(), sequence)...)
 		if err != nil {
 			return err
 		}
@@ -272,6 +273,7 @@ func (s *Store) Workstream(ctx context.Context, w config.Workstream, detail bool
 	if err != nil {
 		return view, err
 	}
+	view.Sequence = sequence
 	view.Paused = paused != 0
 	view.NextDue, view.LastSuccess = parseTime(next), parseTime(last)
 	now := s.now()
@@ -301,4 +303,33 @@ func (s *Store) Workstream(ctx context.Context, w config.Workstream, detail bool
 		view.History = append(view.History, event)
 	}
 	return view, rows.Err()
+}
+
+// ValidateBindings is safe on standby processes. Only the active scheduler
+// reconciles definitions with the durable state.
+func (s *Store) ValidateBindings(ctx context.Context, defs []config.Workstream) error {
+	for _, w := range defs {
+		var repo string
+		err := s.q().QueryRowContext(ctx, "SELECT repo FROM workstreams WHERE name=?", w.Name).Scan(&repo)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if repo != w.Repo {
+			return fmt.Errorf("workstreams.%s: cannot change repository", w.Name)
+		}
+	}
+	return nil
+}
+
+// CheckScan fences subsequent pages even when another replica receives pause.
+func (s *Store) CheckScan(ctx context.Context, w config.Workstream, claim string) error {
+	var valid int
+	err := s.q().QueryRowContext(ctx, "SELECT 1 FROM workstreams WHERE name=? AND revision=? AND paused=0 AND claim=? AND expires>?", w.Name, w.Revision(), claim, stamp(s.now())).Scan(&valid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrStreamChanged
+	}
+	return err
 }

@@ -132,8 +132,20 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	linearChanged := linearPollerChanged(prev.config, prev.linear != nil, effectiveConfig, nextLinear != nil)
 	githubIssuesChanged := githubIssuesPollerChanged(prev.config, prev.appKeyHash, prev.githubIssues != nil, effectiveConfig, nextAppKeyHash, nextGitHubIssues != nil)
 
-	if err := s.prepareWorkstreams(ctx, effectiveConfig.Workstreams); err != nil {
-		return ReloadResult{}, invalidReload(err)
+	if s.store != nil {
+		if err := s.store.ValidateBindings(ctx, effectiveConfig.Workstreams); err != nil {
+			return ReloadResult{}, invalidReload(err)
+		}
+		if s.schedulerActive {
+			if err := s.store.ConfigureWorkstreams(ctx, effectiveConfig.Workstreams); err != nil {
+				return ReloadResult{}, invalidReload(err)
+			}
+			for _, old := range prev.config.Workstreams {
+				if !slices.Contains(effectiveConfig.Workstreams, old) {
+					s.stopScan(old.Name)
+				}
+			}
+		}
 	}
 	var tokens engine.TokenMinter
 	var identity engine.IdentityFinder
