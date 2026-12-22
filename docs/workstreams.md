@@ -9,9 +9,9 @@ runs no pipeline and makes no changes to GitHub. No workstream exists by default
 
 Keep the definition in the reviewed `config.yaml` beside the factory files.
 Choose a repository explicitly listed in `github.repositories`. Use a GitHub App
-with read access to issues, pull requests, commits and checks or a dedicated
+with read access to issues, pull requests, contents, commit statuses and checks or a dedicated
 fine-grained token for that repository. For a [GitHub App](github-app.md) each scan requests a fresh installation token
-scoped to one repository with read access only. A configured `GH_TOKEN` keeps its
+scoped to one repository with read access only. A configured `GH_TOKEN` or `GITHUB_TOKEN` keeps its
 existing permissions. Only metadata is queried.
 
 ```yaml

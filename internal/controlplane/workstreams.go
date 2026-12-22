@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,7 +57,10 @@ func (s *Server) readQueue(ctx context.Context, w config.Workstream, claim strin
 		return s.observeQueue(ctx, w.Repo)
 	}
 	app, _ := s.state().app.(*githubapp.App)
-	token := os.Getenv(config.GitHubTokenEnv)
+	token := strings.TrimSpace(os.Getenv(config.GitHubTokenEnv))
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+	}
 	if app != nil {
 		var err error
 		token, err = app.ObservationToken(ctx, w.Repo)

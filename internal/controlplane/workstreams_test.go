@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -158,4 +160,34 @@ func TestWorkstreamStandbyPauseAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	control("resume", 2, 409)
+}
+
+func TestWorkstreamGitHubTokenFallback(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	w := config.Workstream{Name: "maintain", Repo: "owner/repo", Objective: "Triage", Mode: "observe", Every: time.Hour}
+	if err := f.store.ConfigureWorkstreams(ctx, []config.Workstream{w}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.ControlWorkstream(ctx, w, "resume", 0); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := f.store.ClaimScan(ctx, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := t.TempDir()
+	t.Setenv("PATH", path)
+	t.Setenv("GH_TOKEN", " ")
+	t.Setenv("GITHUB_TOKEN", " test-observer ")
+	script := `#!/bin/sh
+test "$GH_TOKEN" = test-observer || exit 1
+echo '{"data":{"repository":{"queue":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}}}'
+`
+	if err := os.WriteFile(filepath.Join(path, "gh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.server.readQueue(ctx, w, claim); err != nil {
+		t.Fatal(err)
+	}
 }
