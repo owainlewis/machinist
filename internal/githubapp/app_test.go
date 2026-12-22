@@ -291,3 +291,31 @@ func TestCommunityRepositoryToken(t *testing.T) {
 		t.Fatalf("repositories = %s", repos)
 	}
 }
+
+// actions write is asked for only after the operator opts in, never for the
+// control plane's own token, and a refusal is reported instead of hidden.
+func TestAllowWorkflowRerunsIsOptIn(t *testing.T) {
+	level := func(fake *fakeGitHub) any {
+		permissions, _ := fake.tokenRequests[len(fake.tokenRequests)-1]["permissions"].(map[string]any)
+		return permissions["actions"]
+	}
+	app, fake := newApp(t)
+	if _, err := app.Token(t.Context(), "owner/repo"); err != nil || level(fake) == "write" {
+		t.Fatalf("by default: actions = %v, err = %v", level(fake), err)
+	}
+	app.AllowWorkflowReruns()
+	if _, err := app.Token(t.Context(), "owner/repo"); err != nil || level(fake) != "write" {
+		t.Fatalf("opted in: actions = %v, err = %v", level(fake), err)
+	}
+	if _, err := app.CachedToken(t.Context(), "owner/repo"); err != nil || level(fake) == "write" {
+		t.Fatalf("control plane: actions = %v, err = %v", level(fake), err)
+	}
+	fake.tokenStatus = http.StatusUnprocessableEntity
+	before := len(fake.tokenRequests)
+	if _, err := app.Token(t.Context(), "owner/repo"); err == nil || len(fake.tokenRequests) != before+1 {
+		t.Fatalf("refused: err = %v after %d requests", err, len(fake.tokenRequests)-before)
+	}
+	if Permissions["actions"] == "write" {
+		t.Fatal("the default permissions changed")
+	}
+}
