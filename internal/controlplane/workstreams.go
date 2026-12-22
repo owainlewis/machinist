@@ -13,7 +13,6 @@ import (
 
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/ghclient"
-	"github.com/owainlewis/machinist/internal/githubapp"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -49,6 +48,8 @@ func (s *Server) stopScan(name string) {
 	}
 }
 
+var errObservationAuth = errors.New("GitHub observation credentials unavailable")
+
 func (s *Server) readQueue(ctx context.Context, w config.Workstream, claim string) ([]ghclient.QueueItem, error) {
 	if err := s.store.CheckScan(ctx, w, claim); err != nil {
 		return nil, err
@@ -56,20 +57,30 @@ func (s *Server) readQueue(ctx context.Context, w config.Workstream, claim strin
 	if s.observeQueue != nil {
 		return s.observeQueue(ctx, w.Repo)
 	}
-	app, _ := s.state().app.(*githubapp.App)
-	token := strings.TrimSpace(os.Getenv(config.GitHubTokenEnv))
-	if token == "" {
-		token = strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
-	}
-	if app != nil {
+	var token string
+	if configured := s.state().app; configured != nil {
+		app, ok := configured.(interface {
+			ObservationToken(context.Context, string) (string, error)
+		})
+		if !ok {
+			return nil, errObservationAuth
+		}
 		var err error
 		token, err = app.ObservationToken(ctx, w.Repo)
 		if err != nil {
-			return nil, err
+			if ghclient.IsRateLimit(err) {
+				return nil, err
+			}
+			return nil, errObservationAuth
+		}
+	} else {
+		token = strings.TrimSpace(os.Getenv(config.GitHubTokenEnv))
+		if token == "" {
+			token = strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
 		}
 	}
 	if token == "" {
-		return nil, errors.New("no configured GitHub credentials")
+		return nil, errObservationAuth
 	}
 	client := ghclient.New().WithToken(func(ctx context.Context, repo string) (string, error) {
 		if repo != w.Repo {
@@ -144,19 +155,39 @@ func (s *Server) observeOne(ctx context.Context, w config.Workstream) error {
 	s.scans[w.Name] = cancel
 	s.scanMu.Unlock()
 	defer func() { cancel(); s.scanMu.Lock(); delete(s.scans, w.Name); s.scanMu.Unlock() }()
+	if active, ok := s.streamDefinition(w.Name); !ok || active != w {
+		return tickets.ErrStreamChanged
+	}
 	items, err := s.readQueue(read, w, token)
+	if errors.Is(read.Err(), context.Canceled) {
+		return tickets.ErrStreamChanged
+	}
+	var ghErr *ghclient.Error
+	errors.As(err, &ghErr)
 	failure := ""
 	// Do not persist raw gh errors, provider responses or authentication details.
 	switch {
+	case errors.Is(err, errObservationAuth) || (ghErr != nil && ghErr.Kind == ghclient.ErrorAuth):
+		failure = "GitHub authentication failed. Check repository access and App permissions"
+	case errors.Is(err, context.DeadlineExceeded) || (ghErr != nil && ghErr.Kind == ghclient.ErrorTimeout):
+		failure = "GitHub read timed out. Check connectivity and queue size"
 	case ghclient.IsRateLimit(err):
 		failure = "GitHub rate limit reached"
 	case errors.Is(err, ghclient.ErrIncompleteQueue):
 		failure = "Incomplete GitHub queue"
 	case err != nil:
-		failure = "GitHub queue unavailable"
+		failure = "GitHub queue unavailable. Check gh and repository access"
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if failure != "" {
+		fmt.Fprintf(s.log, "machinist: workstream %s: %s. Will retry on schedule\n", w.Name, failure)
+	}
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+	if active, ok := s.streamDefinition(w.Name); !ok || active != w {
+		return tickets.ErrStreamChanged
 	}
 	return s.store.FinishScan(ctx, w, token, items, failure)
 }

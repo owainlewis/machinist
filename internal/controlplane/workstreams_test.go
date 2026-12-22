@@ -1,8 +1,10 @@
 package controlplane
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -28,6 +30,8 @@ func TestWorkstreamAccessAndScheduler(t *testing.T) {
 	if err := s.startObservation(ctx); err != nil {
 		t.Fatal(err)
 	}
+	var log bytes.Buffer
+	s.log = &log
 	calls := 0
 	s.observeQueue = func(_ context.Context, repo string) ([]ghclient.QueueItem, error) {
 		if repo != w.Repo {
@@ -81,6 +85,9 @@ func TestWorkstreamAccessAndScheduler(t *testing.T) {
 	s.schedule.Observe(ctx)
 	data := call(http.MethodGet, "/maintain", read, nil, 200)
 	var view tickets.Workstream
+	if !strings.Contains(log.String(), "rate limit") || strings.Contains(log.String(), "private details") {
+		t.Fatal("expected a scrubbed log of the rate limit")
+	}
 	if err := json.Unmarshal(data, &view); err != nil || calls != 2 || !view.Stale || view.PRs != 1 || view.LastError != "GitHub rate limit reached" || strings.Contains(string(data), "private details") {
 		t.Fatalf("failed scan: %s, %v", data, err)
 	}
@@ -189,5 +196,47 @@ echo '{"data":{"repository":{"queue":{"totalCount":0,"pageInfo":{"hasNextPage":f
 	}
 	if _, err := f.server.readQueue(ctx, w, claim); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWorkstreamReloadFollowsLeadership(t *testing.T) {
+	f := newReloadFixture(t)
+	ctx := t.Context()
+	s := f.server
+	base, err := os.ReadFile(f.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, f.configPath, string(base)+"\nworkstreams:\n  - name: maintain\n    repo: owner/alpha\n    every: 1h\n    mode: observe\n    objective: Triage\n")
+	if _, err := s.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w := s.state().config.Workstreams[0]
+	if _, err := s.store.Workstream(ctx, w, false); err == nil {
+		t.Fatal("standby applied definitions")
+	}
+	s.observeDue(ctx)
+	if err := s.store.ControlWorkstream(ctx, w, "resume", 0); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.store.ClaimScan(ctx, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.app = fakeApp{}
+	t.Setenv("GH_TOKEN", "not-a-fallback")
+	if _, err := s.readQueue(ctx, w, claim); !errors.Is(err, errObservationAuth) {
+		t.Fatalf("non-minting app: %v", err)
+	}
+	writeFile(t, f.configPath, string(base))
+	if _, err := s.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.CheckScan(ctx, w, claim); err != nil {
+		t.Fatal("HTTP reload retired a claim without leadership")
+	}
+	s.observeDue(ctx)
+	if err := s.store.CheckScan(ctx, w, claim); !errors.Is(err, tickets.ErrStreamChanged) {
+		t.Fatalf("active scheduler did not retire claim: %v", err)
 	}
 }

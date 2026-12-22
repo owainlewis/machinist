@@ -136,16 +136,7 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 		if err := s.store.ValidateBindings(ctx, effectiveConfig.Workstreams); err != nil {
 			return ReloadResult{}, invalidReload(err)
 		}
-		if s.schedulerActive {
-			if err := s.store.ConfigureWorkstreams(ctx, effectiveConfig.Workstreams); err != nil {
-				return ReloadResult{}, invalidReload(err)
-			}
-			for _, old := range prev.config.Workstreams {
-				if !slices.Contains(effectiveConfig.Workstreams, old) {
-					s.stopScan(old.Name)
-				}
-			}
-		}
+
 	}
 	var tokens engine.TokenMinter
 	var identity engine.IdentityFinder
@@ -196,6 +187,16 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	}
 	s.githubCache.clear()
 	s.mu.Unlock()
+	// Only the leader scheduler may reconcile persistent definitions. A reload
+	// may arrive on a standby or while the old leader is draining.
+	if !slices.Equal(prev.config.Workstreams, effectiveConfig.Workstreams) {
+		s.schedulerActive = false
+		for _, old := range prev.config.Workstreams {
+			if !slices.Contains(effectiveConfig.Workstreams, old) {
+				s.stopScan(old.Name)
+			}
+		}
+	}
 
 	if linearChanged {
 		s.notifyLinear()
