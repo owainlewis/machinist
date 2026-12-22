@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { boardDoneLimit, boardOf, failureReason, filterJobs, formatDuration, isFinished, isWaitingForCI, linkParts, listPageSize, jobState, mergeGate, mergeGateDecision, mergeGateRisk, newestFirst, noPullRequest, orderSources, paginationOf, prChip, prLink, prState, prSummary, normalizeRepos, quickCounts, repoFilterLabel, reposOf, runningJobs, runningTickets, sourceLabel, sourceLink, sourceLinkText, sourcesOf, stateLabels, ticketsPath } from "./jobs.js";
+import { boardDoneLimit, boardOf, failureReason, filterJobs, formatDuration, isFinished, isWaitingForCI, linkParts, listPageSize, jobState, mergeGate, mergeGateDecision, mergeGateRisk, newestFirst, noPullRequest, orderSources, paginationOf, prChip, prLink, prState, prSummary, normalizeRepos, quickCounts, repoFilterLabel, reposOf, reviewReason, runningJobs, runningTickets, sourceLabel, sourceLink, sourceLinkText, sourcesOf, stateLabels, ticketsPath } from "./jobs.js";
 
 test("ticket states read as the UI's job states, keeping waiting and pr_ready distinct from done", () => {
   assert.equal(jobState({ state: "working" }), "queued");
@@ -301,4 +301,10 @@ test("merge gate helpers normalize risk levels, decisions, and absent verdicts",
   });
   assert.equal(mergeGate({}), null);
   assert.equal(mergeGate({ merge_gate_decision: "", merge_gate_risk: "  ", merge_gate_reason: "  " }), null);
+});
+
+test("a cleared watch never turns an approval into a blocker", () => {
+  const pr = { state: "pr_ready", merge_gate_decision: "approve", merge_gate_reason: "Safe to merge" };
+  assert.equal(reviewReason(pr), "Review pull request");
+  assert.equal(reviewReason({ ...pr, shipping: '{"hold":"auto-merge is off"}' }), "auto-merge is off");
 });

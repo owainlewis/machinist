@@ -81,7 +81,7 @@ written:
 
 1. `spec` runs `factory/agents/spec.md` to write `$MACHINIST_DIR/spec.md`.
 2. `approve-spec` checkpoints the workspace, frees the runner slot, and moves the job to
-   `Waiting` (in the Board's **Review** column with a `Gate` badge).
+   `Waiting` (in the Board's **Needs you** column with a `Gate` badge).
 
 A reviewer reads `spec.md` in the job's **Gate** panel and clicks **Approve** (or calls
 `POST /machinist/jobs/{id}/approve`) to resume at `implement`, or **Deny** to cancel. Time spent

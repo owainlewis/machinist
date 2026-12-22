@@ -288,7 +288,7 @@ test("Board cards and List rows show Low, Medium, and High merge-gate risk badge
   assert.equal(rowByTitle("Legacy PR without merge gate").querySelector(".job-risk .risk-badge"), null);
 });
 
-test("Board places auto-merging PRs waiting on CI in Running with Waiting for CI status, not Review", { timeout: 30000 }, async context => {
+test("Board separates automated verification from PR review", { timeout: 30000 }, async context => {
   const { dom, cleanup } = setupDOM("board");
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
   const { createRoot } = await import("react-dom/client");
@@ -311,6 +311,8 @@ test("Board places auto-merging PRs waiting on CI in Running with Waiting for CI
       ...makeTicket(2, { state: "pr_ready", source: "linear", minutesAgo: 2 }),
       title: "Held PR needing review",
       pr_number: 202,
+      merge_gate_decision: "approve",
+      merge_gate_reason: "Safe to merge",
       pr_state: "open",
       shipping: '{"hold":"merge gate requires human review"}',
     },
@@ -323,6 +325,7 @@ test("Board places auto-merging PRs waiting on CI in Running with Waiting for CI
   const reviewTitles = [...document.querySelectorAll('[aria-labelledby="board-needs_you"] .board-card-title')].map(el => el.textContent);
   assert.deepEqual(runningTitles, []);
   assert.deepEqual(reviewTitles, ["Held PR needing review"]);
+  assert.equal(document.querySelector("#board-needs_you + ul .board-wait").textContent, "merge gate requires human review");
 
   const ciCard = document.querySelector('[aria-labelledby="board-verifying"] .board-card[data-state="waiting_for_ci"]');
   assert.ok(ciCard, "expected waiting_for_ci card in Verifying column");
@@ -357,6 +360,8 @@ test("Board places waiting gate jobs in Needs you with a Gate badge and includes
       ...makeTicket(2, { state: "pr_ready", source: "linear", minutesAgo: 2 }),
       title: "Open PR needing review",
       pr_number: 301,
+      merge_gate_decision: "human_review",
+      merge_gate_reason: "Review the schema change",
       pr_state: "open",
     },
     {
@@ -374,6 +379,7 @@ test("Board places waiting gate jobs in Needs you with a Gate badge and includes
 
   const gateCard = document.querySelector('[aria-labelledby="board-needs_you"] .board-card[data-state="waiting"]');
   assert.ok(gateCard, "expected waiting card in Review column");
+  assert.equal(document.querySelector('[data-state="needs_you"] .board-wait').textContent, "Review the schema change");
   const gateBadge = gateCard.querySelector(".board-card-foot .gate-badge");
   assert.ok(gateBadge, "expected Gate badge in waiting card footer");
   assert.equal(gateBadge.textContent, "Gate");

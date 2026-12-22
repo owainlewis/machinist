@@ -14,14 +14,25 @@ export const stateLabels = {
 // auto-merge rather than held for human review. A JSON-encoded ship.Watch with
 // an empty or absent hold means Machinist will merge once checks pass.
 export function isWaitingForCI(ticket) {
-  if (ticket?.state !== "pr_ready" || typeof ticket.shipping !== "string" || !ticket.shipping) return false;
+  const watch = shippingWatch(ticket);
+  return Boolean(watch && !watch.hold);
+}
+
+function shippingWatch(ticket) {
+  if (ticket?.state !== "pr_ready" || typeof ticket.shipping !== "string" || !ticket.shipping) return null;
   try {
     const parsed = JSON.parse(ticket.shipping);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-    return !parsed.hold;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function reviewReason(ticket) {
+  const hold = shippingWatch(ticket)?.hold;
+  if (typeof hold === "string" && hold.trim()) return hold;
+  if (ticket.merge_gate_decision === "human_review" && ticket.merge_gate_reason) return ticket.merge_gate_reason;
+  return "Review pull request";
 }
 
 // jobState maps a ticket to its UI state. A working job is running once a

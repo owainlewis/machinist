@@ -17,10 +17,10 @@ The UI has five top-level sections:
 
 - **Dashboard:** counts (including waiting approval gates), rates, tokens, and cost from
   `GET /api/v1/stats`.
-- **Jobs:** a 4-column board (**Queued**, **Running**, **Review**, **Done**) and a paginated
-  list. Auto-merging pull requests waiting on CI stay in **Running** as `Waiting for CI`; jobs
+- **Jobs:** the default board (**Queued**, **Running**, **Verifying**, **Needs you**, **Done**)
+  and a paginated list. Auto-merging pull requests waiting on CI appear in **Verifying**. Jobs
   paused at an approval gate (`waiting`, with a `Gate` badge) and pull requests waiting for a
-  person (`Needs you`) appear in **Review**. Board cards display each job's pipeline badge.
+  person (`Needs you`) appear in **Needs you**. Board cards display each job's pipeline badge.
 - **Automations:** saved and scheduled jobs from the database or `factory/automations/`, with
   optional cron schedules, pipeline `vars`, `runs_on`, and harness or model overrides.
 - **Runners:** online runners, their labels and harnesses, busy slots, and queue wait times.

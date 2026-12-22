@@ -9,7 +9,7 @@ import { State, relativeTime, useNow } from "./display.jsx";
 import {
   boardColumns, boardDoneLimit, boardOf, filterJobs, formatDuration, jobState, listPageSize,
   mergeGateRisk, newestFirst, normalizeRepos, orderSources, paginationOf, quickCounts, quickFilters,
-  repoFilterLabel, reposOf, runningJobs, sourceLabel, sourcesOf, ticketsPath,
+  repoFilterLabel, reposOf, reviewReason, runningJobs, sourceLabel, sourcesOf, ticketsPath,
 } from "./jobs.js";
 import { PRChip } from "./pr-chip.jsx";
 import { RetryAction } from "./retry-job.jsx";
@@ -111,7 +111,7 @@ function JobCard({ ticket, state, showState, progress, now, canRetry = false }) 
     {state === "running" && progress?.runner && <span className="board-card-action" title={progress.runner}>{progress.runner}</span>}
     {state === "running" && progress && (progress.step || progress.action) && <NowDoing job={progress} now={now} />}
     {isGate && <span className="board-wait">{ticket.gate?.message || "Approval required"}</span>}
-    {state === "needs_you" && <span className="board-wait">{ticket.merge_gate_reason || "Review pull request"}</span>}
+    {state === "needs_you" && <span className="board-wait">{reviewReason(ticket)}</span>}
     {hasFooter && <div className="board-card-foot">
       {showState && <State value={state} />}
       {isGate && <GateBadge ticket={ticket} />}
