@@ -1987,7 +1987,15 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		if by != fixerActor {
 			resetFixerAttempts = "fixer_attempts=0,"
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',steward_retries=0,`+resetFixerAttempts+`resume_from_step=?,resume_checkpoint_run=?,resume_control_files=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, seedJSON, stamp(now), ticketID); err != nil {
+		// While the pull request is still open the rerun keeps working on it,
+		// so its ship record — the watch that auto-merges it and the merge-gate
+		// verdict — stays; wiping it leaves an open mergeable pull request with
+		// nobody watching it, which is why a rerun never auto-merged.
+		shipReset := "pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',steward_retries=0,"
+		if ticket.PRNumber > 0 && ticket.PRState == PROpen {
+			shipReset = "steward_retries=0,"
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,`+shipReset+resetFixerAttempts+`resume_from_step=?,resume_checkpoint_run=?,resume_control_files=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, seedJSON, stamp(now), ticketID); err != nil {
 			return err
 		}
 		if ticket.MergedAt != nil || ticket.PRState == PRMerged || ticket.PRState == PRClosed {

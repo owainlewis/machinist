@@ -694,9 +694,10 @@ func TestMCPRerunJobAndGetStats(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// rerun_job starts a new queued attempt and clears stale merge_gate.
+	// rerun_job starts a new queued attempt and keeps the ship record on the
+	// still-open pull request, so auto-merge keeps watching it.
 	rerun := decodeMCPToolJSON[mcpJobDetail](t, f.mcpTool(t, runToken, "rerun_job", map[string]any{"job_id": started.ID}))
-	if rerun.ID != started.ID || rerun.State != JobQueued || rerun.MergeGate != nil {
+	if rerun.ID != started.ID || rerun.State != JobQueued || rerun.MergeGate == nil || rerun.MergeGate.Decision != "human_review" {
 		t.Fatalf("rerun = %+v", rerun)
 	}
 
