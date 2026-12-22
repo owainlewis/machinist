@@ -44,7 +44,9 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
     }
     return Response.json(path.endsWith("/maintain") ? stream : { workstreams: [stream] });
   };
-  const render = (role, name) => act(async () => root.render(React.createElement(Page, { key: name || "home", role, name })));
+  let signedOut = 0;
+  const onSignedOut = () => signedOut++;
+  const render = (role, name) => act(async () => root.render(React.createElement(Page, { key: name || "home", role, name, onSignedOut })));
   const button = text => [...document.querySelectorAll("button")].find(b => b.textContent === text);
   await render("viewer");
   assert.equal(document.querySelector(".stream-index a").hash, "#/workstreams/maintain");
@@ -62,4 +64,36 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
   assert.equal(document.querySelector(".stream-subject a").href, "https://github.com/org/demo/pull/4");
   await act(async () => button("History").click());
   assert.match(document.body.textContent, /1 unchanged/);
+
+  const fetchOK = globalThis.fetch;
+  globalThis.fetch = async (path, options) => options.method === "POST"
+    ? Response.json({ error: "Definition changed" }, { status: 409 })
+    : fetchOK(path, options);
+  await act(async () => button("Pause").click());
+  assert.match(document.querySelector('[role="alert"]').textContent, /Definition changed/);
+  assert.equal(button("Pause").disabled, false);
+
+  globalThis.fetch = async (path, options) => options.method === "POST"
+    ? fetchOK(path, options) : Response.json({ error: "Unavailable" }, { status: 503 });
+  await act(async () => button("Check now").click());
+  assert.equal(calls.at(-1)[0], "/api/v1/workstreams/maintain/scan");
+  assert.match(document.body.textContent, /Unavailable/);
+  assert.equal(button("Pause").disabled, true);
+  globalThis.fetch = fetchOK;
+  await act(async () => button("Retry").click());
+  assert.equal(button("Pause").disabled, false);
+
+  globalThis.fetch = async () => Response.json({ workstreams: null });
+  await render("viewer");
+  assert.match(document.body.textContent, /An administrator/);
+  await render("admin");
+  assert.match(document.body.textContent, /config.yaml/);
+  globalThis.fetch = async () => Response.json({ ...stream, revision: undefined, open_prs: undefined, history: [{}] });
+  await render("admin", "maintain");
+  assert.doesNotMatch(document.body.textContent, /NaN/);
+  assert.equal(button("Pause").disabled, true);
+  await act(async () => button("History").click());
+  globalThis.fetch = async () => new Response(null, { status: 401 });
+  await render("admin");
+  assert.equal(signedOut, 1);
 });

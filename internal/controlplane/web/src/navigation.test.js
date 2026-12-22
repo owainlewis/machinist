@@ -104,10 +104,10 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   assert.equal(document.querySelector("h1").textContent, "Jobs");
   const finder = document.querySelector(".job-finder");
   // jsdom has no native modal focus management.
-  await act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "K", ctrlKey: true, shiftKey: true })));
-  assert.ok(!finder.open);
   finder.showModal = () => { finder.open = true; };
   finder.close = () => { finder.open = false; finder.dispatchEvent(new window.Event("close")); };
+  await act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "K", ctrlKey: true, shiftKey: true })));
+  assert.ok(!finder.open);
   await act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "k", ctrlKey: true })));
   assert.ok(finder.open);
   await type(".job-finder input", "older");

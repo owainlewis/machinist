@@ -81,7 +81,7 @@ function Timeline({ stream }) {
         </details>}
         {!!event.removed?.length && <p>Left the queue {event.removed.map(n => "#" + n).join(", ")}</p>}
       </>}
-      <code title={event.revision}>{event.revision.slice(0, 8)}</code>
+      <code title={event.revision}>{event.revision?.slice(0, 8)}</code>
     </li>)}
   </ol>;
 }
@@ -89,9 +89,8 @@ function Timeline({ stream }) {
 function Detail({ stream, admin, act, busy }) {
   const [tab, setTab] = useState("queue");
   const s = stream;
-  const count = s.open_prs + s.open_issues;
+  const count = s.open_prs == null || s.open_issues == null ? null : s.open_prs + s.open_issues;
   const minutes = s.every_ns / 60e9;
-  const due = s.next_due && new Date(s.next_due).getTime() <= Date.now();
   const items = (s.items || []).filter(item => tab === "queue" || tab === item.kind);
   const tabs = [["queue", "Queue", count], ["pr", "PRs", s.open_prs], ["issue", "Issues", s.open_issues], ["history", "History"]];
   return <>
@@ -99,8 +98,8 @@ function Detail({ stream, admin, act, busy }) {
     <header className="page-head">
       <div className="page-head-title"><h1>{s.name}</h1><Health stream={s} /></div>
       {admin && <div className="page-actions">
-        {!s.paused && <Button size="sm" variant="outline" disabled={busy || s.scanning || due} onClick={() => act("scan")}>
-          <RefreshCw size={14} aria-hidden="true" />{s.scanning ? "Scanning" : due ? "Check queued" : "Check now"}
+        {!s.paused && <Button size="sm" variant="outline" disabled={busy || s.scanning} onClick={() => act("scan")}>
+          <RefreshCw size={14} aria-hidden="true" />{s.scanning ? "Scanning" : "Check now"}
         </Button>}
         <Button size="sm" variant={s.paused ? "default" : "outline"} disabled={busy} onClick={() => act(s.paused ? "resume" : "pause")}>
           {s.paused ? <><Play size={14} aria-hidden="true" />Resume</> : <><Pause size={14} aria-hidden="true" />Pause</>}
@@ -108,13 +107,13 @@ function Detail({ stream, admin, act, busy }) {
       </div>}
     </header>
     <section className="stream-brief">
-      <div><strong>Project Maintainer</strong> · {s.repo} · <code title={s.revision}>{s.revision.slice(0, 8)}</code></div>
+      <div><strong>Project Maintainer</strong> · {s.repo} · <code title={s.revision}>{s.revision?.slice(0, 8)}</code></div>
       <p>{s.objective}</p>
       <dl>
         <div><dt>Permission</dt><dd>Observe only</dd></div>
         <div><dt>Check every</dt><dd>{minutes % 60 === 0 ? minutes / 60 + "h" : minutes + "m"}</dd></div>
         <div><dt>Last success</dt><dd><Stamp value={s.last_success} /></dd></div>
-        <div><dt>Next check</dt><dd>{s.paused ? "Paused" : s.scanning ? "In progress" : due ? "Queued" : s.next_due ? new Date(s.next_due).toLocaleString() : "Pending"}</dd></div>
+        <div><dt>Next check</dt><dd>{s.paused ? "Paused" : s.scanning ? "In progress" : s.next_due ? new Date(s.next_due).toLocaleString() : "Pending"}</dd></div>
       </dl>
     </section>
     {(s.last_error || (s.stale && s.last_success)) && <p className="stream-warning" role="status">
@@ -137,9 +136,11 @@ export default function WorkstreamsPage({ name, role, onSignedOut }) {
   const [failure, setFailure] = useState("");
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [posting, setPosting] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const retry = () => setRefresh(n => n + 1);
   useEffect(() => {
+    if (posting) return;
     const controller = new AbortController();
     const { signal } = controller;
     let timer;
@@ -154,25 +155,26 @@ export default function WorkstreamsPage({ name, role, onSignedOut }) {
         if (err instanceof SignedOutError) { onSignedOut(); return; }
         setFailure(err.message);
       }
+      setBusy(false);
       if (!signal.aborted) timer = setTimeout(poll, 15000);
     }
     poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [path, refresh, onSignedOut]);
+  }, [path, refresh, posting, onSignedOut]);
 
   async function act(action) {
     if (busy || failure || role !== "admin") return;
     setBusy(true);
+    setPosting(true);
     setActionError("");
     try {
       await api(path + "/" + action, { method: "POST", body: { revision: data.revision, sequence: data.sequence } });
     } catch (err) {
-      if (err instanceof SignedOutError) onSignedOut();
-      else setActionError(err.message);
-    } finally {
-      setBusy(false);
-      retry();
+      if (err instanceof SignedOutError) { onSignedOut(); return; }
+      setActionError(err.message);
     }
+    setPosting(false);
+    retry();
   }
 
   return <div className="page streams">
@@ -180,7 +182,7 @@ export default function WorkstreamsPage({ name, role, onSignedOut }) {
     {!data && !failure && <div role="status" className="skeleton skeleton-page-title"><span className="sr-only">Loading workstreams</span></div>}
     {!data && name && failure && <a href="#/workstreams">Back to Workstreams</a>}
     {data && (name
-      ? <Detail stream={data} admin={role === "admin"} act={act} busy={busy || Boolean(failure)} />
-      : <Overview streams={data.workstreams} admin={role === "admin"} />)}
+      ? <Detail stream={data} admin={role === "admin"} act={act} busy={busy || Boolean(failure) || !data.revision || data.sequence == null} />
+      : <Overview streams={data.workstreams || []} admin={role === "admin"} />)}
   </div>;
 }
