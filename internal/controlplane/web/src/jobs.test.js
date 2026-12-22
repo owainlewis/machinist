@@ -306,5 +306,6 @@ test("merge gate helpers normalize risk levels, decisions, and absent verdicts",
 test("a cleared watch never turns an approval into a blocker", () => {
   const pr = { state: "pr_ready", merge_gate_decision: "approve", merge_gate_reason: "Safe to merge" };
   assert.equal(reviewReason(pr), "Review pull request");
+  assert.equal(reviewReason({ ...pr, merge_gate_decision: "human_review", merge_gate_reason: "  " }), "Review pull request");
   assert.equal(reviewReason({ ...pr, shipping: '{"hold":"auto-merge is off"}' }), "auto-merge is off");
 });

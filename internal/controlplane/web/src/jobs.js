@@ -31,7 +31,7 @@ function shippingWatch(ticket) {
 export function reviewReason(ticket) {
   const hold = shippingWatch(ticket)?.hold;
   if (typeof hold === "string" && hold.trim()) return hold;
-  if (ticket.merge_gate_decision === "human_review" && ticket.merge_gate_reason) return ticket.merge_gate_reason;
+  if (ticket.merge_gate_decision === "human_review" && ticket.merge_gate_reason?.trim()) return ticket.merge_gate_reason.trim();
   return "Review pull request";
 }
 

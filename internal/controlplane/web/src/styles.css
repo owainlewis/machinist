@@ -1093,3 +1093,8 @@ span.retry-as-new { display: inline-flex; }
 }
 
 
+
+@media (max-width: 767px) {
+  .app-sidebar nav .nav-item { min-width: 0; font-size: clamp(9px, 2.65vw, 11px); }
+  .app-sidebar .sidebar-foot .nav-dot { display: block; position: absolute; top: 4px; right: 4px; }
+}

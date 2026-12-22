@@ -13,7 +13,7 @@ export function JobSearch({ onSignedOut }) {
 
   useEffect(() => {
     function shortcut(event) {
-      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.defaultPrevented || event.shiftKey || event.isComposing || event.repeat) return;
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || event.altKey) return;
       if (!dialog.current.open && hasOpenDialog()) return;
       event.preventDefault();

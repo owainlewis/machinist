@@ -1,6 +1,6 @@
 import { defaultSettingsPage, settingsPages, visibleSettingsPages } from "./settings.js";
 
-const pages = new Set(["dashboard", "jobs", "automations", "new", "runners"]);
+const pages = new Set(["dashboard", "workstreams", "jobs", "automations", "new", "runners"]);
 const settingsPageNames = new Set(settingsPages.map(([page]) => page));
 const legacySettingsPages = new Map([
   ["presets", "factory"],
@@ -17,6 +17,12 @@ export function routeFromHash(hash, role = "admin") {
     return retryID ? { view: "new", jobID: "", retryID } : { view: "new", jobID: "" };
   }
   const value = withQuery || "jobs";
+  if (value.startsWith("workstreams/")) {
+    const page = value.slice("workstreams/".length);
+    return /^[a-z][a-z0-9_-]{0,62}$/.test(page)
+      ? { view: "workstreams", page, jobID: "" }
+      : { view: "workstreams", jobID: "" };
+  }
   if (value.startsWith("jobs/") && value.slice(5)) {
     try {
       return { view: "job", jobID: decodeURIComponent(value.slice(5)) };

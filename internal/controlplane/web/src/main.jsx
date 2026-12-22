@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { CalendarClock, ChartColumn, LoaderCircle, LogOut, Rows3, Server, Settings2 } from "lucide-react";
+import { CalendarClock, ChartColumn, Layers, LoaderCircle, LogOut, Rows3, Server, Settings2 } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
 import { RouteErrorBoundary } from "@/components/ui/route-error-boundary";
 import { cn } from "@/lib/utils";
@@ -14,6 +14,7 @@ import { SignIn } from "./sign-in.jsx";
 import { JobSearch } from "./job-search.jsx";
 import "./styles.css";
 
+const WorkstreamsPage = lazy(() => import("./workstreams-page.jsx"));
 const AutomationsPage = lazy(() => import("./automations-view.jsx").then(m => ({ default: m.AutomationsPage })));
 const DashboardPage = lazy(() => import("./dashboard-page.jsx").then(m => ({ default: m.DashboardPage })));
 const JobPage = lazy(() => import("./job-page.jsx").then(m => ({ default: m.JobPage })));
@@ -25,7 +26,7 @@ const SettingsPage = lazy(() => import("./settings-page.jsx").then(m => ({ defau
 const pollMillis = 2000;
 const emptyStatus = { runners: [], queue: null };
 const defaultAuthStatus = { methods: [], token_signin_enabled: true };
-const navigation = [["jobs", Rows3, "Jobs"], ["dashboard", ChartColumn, "Dashboard"], ["automations", CalendarClock, "Automations"], ["runners", Server, "Runners"], ["settings", Settings2, "Settings"]];
+const navigation = [["jobs", Rows3, "Jobs"], ["workstreams", Layers, "Workstreams"], ["dashboard", ChartColumn, "Dashboard"], ["automations", CalendarClock, "Automations"], ["runners", Server, "Runners"]];
 
 // followRedirect moves an old address, such as #/setup, to where it lives now,
 // in place, so Back does not return to it. It returns the hash to show.
@@ -234,9 +235,13 @@ function App() {
       <Brand />
       <JobSearch onSignedOut={signedOut} />
       <nav className="primary-nav" aria-label="Primary">
-        {navigation.map(([page, Icon, label]) => <a key={page} href={page === "settings" ? settingsHref(defaultSettingsPage(role)) : `#/${page}`} aria-current={active === page ? "page" : undefined} className={cn("nav-item", active === page && "nav-item-active")}><Icon aria-hidden="true" /><span>{label}</span>{page === "settings" && isAdmin && settingsNeedAttention(setup) && <span className="nav-dot" aria-label="Settings need attention" />}</a>)}
+        {navigation.map(([page, Icon, label]) => <a key={page} href={`#/${page}`} aria-current={active === page ? "page" : undefined} className={cn("nav-item", active === page && "nav-item-active")}><Icon aria-hidden="true" /><span>{label}</span></a>)}
       </nav>
       <div className="sidebar-foot">
+        <a className={cn("nav-item", active === "settings" && "nav-item-active")} href={settingsHref(defaultSettingsPage(role))} aria-current={active === "settings" ? "page" : undefined} aria-label="Settings">
+          <Settings2 aria-hidden="true" /><span>Settings</span>
+          {isAdmin && settingsNeedAttention(setup) && <span className="nav-dot" aria-label="Settings need attention" />}
+        </a>
         {handle && <a className="sidebar-user" href={settingsHref("account")}>
           {user?.avatar_url && <img className="sidebar-avatar" src={user.avatar_url} alt="" width="20" height="20" />}
           <span className="sidebar-user-name">{handle}</span>
@@ -251,6 +256,7 @@ function App() {
     <main className="app-main">
       <RouteErrorBoundary resetKey={`${route.view}:${route.jobID || route.page || ""}`}>
         <Suspense fallback={<PageRouteSkeleton />}>
+          {route.view === "workstreams" && <WorkstreamsPage key={route.page || "index"} name={route.page} role={role} onSignedOut={signedOut} />}
           {route.view === "jobs" && <JobsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
           {route.view === "automations" && <AutomationsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
           {route.view === "new" && role !== "viewer" && <NewJobPage key={route.retryID || "new"} role={role} retryID={route.retryID} onSignedOut={signedOut} />}

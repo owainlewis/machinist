@@ -101,6 +101,8 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   assert.equal(document.querySelector("h1").textContent, "Jobs");
   const finder = document.querySelector(".job-finder");
   // jsdom has no native modal focus management.
+  await act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "K", ctrlKey: true, shiftKey: true })));
+  assert.ok(!finder.open);
   finder.showModal = () => { finder.open = true; };
   finder.close = () => { finder.open = false; finder.dispatchEvent(new window.Event("close")); };
   await act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "k", ctrlKey: true })));
@@ -109,7 +111,8 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   await eventually(() => assert.deepEqual([...finder.querySelectorAll("a")].map(a => a.hash), ["#/jobs/t_old"]));
   await act(async () => finder.querySelector("button").click());
   assert.equal(finder.open, false);
-  assert.deepEqual([...document.querySelectorAll("nav a")].map(link => link.textContent), ["Jobs", "Dashboard", "Automations", "Runners", "Settings"]);
+  assert.deepEqual([...document.querySelectorAll("nav a")].map(link => link.textContent), ["Jobs", "Workstreams", "Dashboard", "Automations", "Runners"]);
+  assert.ok(document.querySelector('.sidebar-foot a[aria-label="Settings"]'));
   assert.deepEqual([...document.querySelectorAll(".range button")].map(btn => btn.textContent), ["Board", "List"]);
   assert.deepEqual([...document.querySelectorAll(".board-column-head")].map(head => head.textContent), ["Queued0", "Running0", "Verifying0", "Needs you0", "Done2"]);
   await act(async () => [...document.querySelectorAll(".range button")].find(button => button.textContent === "List").click());

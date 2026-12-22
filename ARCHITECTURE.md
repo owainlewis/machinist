@@ -13,7 +13,7 @@ PostgreSQL (`DATABASE_URL`). It never runs a step. Runners dial out to the contr
 runner behind a firewall needs no inbound route. On Cloud Run, a database `leader_leases` table
 ensures only one control-plane revision runs periodic background loops during rolling deploys.
 
-The UI has five top-level sections:
+The UI has six top-level sections:
 
 - **Dashboard:** counts (including waiting approval gates), rates, tokens, and cost from
   `GET /api/v1/stats`.
@@ -21,6 +21,7 @@ The UI has five top-level sections:
   and a paginated list. Auto-merging pull requests waiting on CI appear in **Verifying**. Jobs
   paused at an approval gate (`waiting`, with a `Gate` badge) and pull requests waiting for a
   person (`Needs you`) appear in **Needs you**. Board cards display each job's pipeline badge.
+- **Workstreams:** ongoing responsibilities, objectives, scan health and decisions for each connected repository with a configured maintainer.
 - **Automations:** saved and scheduled jobs from the database or `factory/automations/`, with
   optional cron schedules, pipeline `vars`, `runs_on`, and harness or model overrides.
 - **Runners:** online runners, their labels and harnesses, busy slots, and queue wait times.
