@@ -28,6 +28,13 @@ It cannot change workflow files, settings, secrets, branch protection, or any ot
 repository. A push that changes `.github/workflows/` is refused, because the app has no
 Workflows permission.
 
+Set `github.app.edit_workflows: true` to let runs push changes to `.github/workflows/`. Run
+tokens then ask for **Workflows: Read and write**, for their one repository only. An edited
+workflow runs in CI and can read the secrets its trigger exposes, and can change checks that
+branch protection relies on, so require human review for these changes. Grant the permission
+on the app and accept it on the installation first, or every job fails with the `422` below.
+It is off by default.
+
 The control plane's own GitHub calls, such as finding a job's pull request and posting
 comments, use tokens from the same app with the same permissions. It reuses each one until
 ten minutes before it expires.

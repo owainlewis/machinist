@@ -202,6 +202,8 @@ func (g GitHub) StewardRetryLimit() int {
 type GitHubApp struct {
 	ID             int64  `yaml:"id"`
 	PrivateKeyFile string `yaml:"private_key_file"`
+	// EditWorkflows lets a run push changes to .github/workflows (Workflows: write). Off unless set.
+	EditWorkflows bool `yaml:"edit_workflows"`
 }
 
 // Linear starts jobs from issues assigned to the Machinist app, by asking

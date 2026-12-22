@@ -349,7 +349,7 @@ func diffGitHubApp(prev *config.GitHubApp, prevHash [32]byte, next *config.GitHu
 		return "github.app: enabled"
 	case prev != nil && next == nil:
 		return "github.app: disabled"
-	case prev.ID != next.ID || prev.PrivateKeyFile != next.PrivateKeyFile || prevHash != nextHash:
+	case prev.ID != next.ID || prev.PrivateKeyFile != next.PrivateKeyFile || prev.EditWorkflows != next.EditWorkflows || prevHash != nextHash:
 		return "github.app: updated"
 	default:
 		return ""
