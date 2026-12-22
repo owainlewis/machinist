@@ -43,7 +43,8 @@ and which decisions still need a person.
   only at explicit gates between steps.
 - Use revocable identities and narrow credentials. Keep model keys on runners and
   GitHub App keys on the control plane. Scope installation tokens to one repository.
-  Respect branch protection, required reviews and the team's choice to disable merging.
+  Respect the team's choice to disable merging. On repositories accepting outside
+  PRs, automatic merging requires branch protection with human review.
 
 ## Boundaries
 

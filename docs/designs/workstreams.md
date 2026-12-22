@@ -145,6 +145,20 @@ It can never override them.
 | Merge eligible changes | Require auto-merge enabled, default-branch [merge policy](../merge-policies.md), low-risk approval, all required reviews and checks, no unresolved required feedback and a matching head at merge. Verify the result on GitHub. | A changed head invalidates the evidence. A missing verdict, a tripwire or branch protection blocks the merge. |
 | Resolve issues | Verify the original failure is fixed on the target branch, recheck the issue and record the fix and test before authorised closure. | If the regression still fails or new evidence contradicts the fix, keep the issue open. Avoid automatic closing keywords that would skip verification. |
 
+**Protection applies to the entire repository.** On repositories accepting outside
+PRs, require verified branch protection with human review before any automatic
+merge, including on a Machinist branch. If protection, required approval or the
+repository's exposure cannot be verified, hold the merge. Record a merge after
+human approval separately from a fully autonomous merge.
+
+**Only one path may close an issue.** Today the [tracker poller](../../internal/sources/tracker.go)
+calls `Tracker.Finish` on merge. Preserve that behaviour for standalone tracker
+jobs. For issues owned by a workstream, suppress that path and route every tracker
+write through the workstream's action policy. A merge queues verification. Only
+the verified closure action may call `Finish`. Claim issue ownership atomically
+with intake so a simultaneous tracker poll cannot start a second job. If a standalone
+job already owns the issue, observe it without adopting it or claiming its result.
+
 **Observe mode must be enforceable.** Disabling auto-merge alone still permits other
 writes. Use read-only source access and a runner isolated from write credentials,
 personal logins and writable host checkouts. Pass bounded evidence instead of secrets.
@@ -237,7 +251,11 @@ storage backends with a fake clock, fake source, runners and deterministic decis
    verified merge, and a reproduced bug through filing, fix and closure. Change the
    head, revoke permission, pause before merge and crash after an external write.
    Verify stale actions stop, existing effects are reconciled and a denied gate stays
-   denied. Confirm a viewer, runner or foreman cannot expand authority.
+   denied. With tracker polling enabled, a merged fix that still reproduces leaves
+   the managed issue open while a standalone tracker job retains its existing
+   behaviour. On a repository accepting outside PRs, hold a green low-risk PR
+   if branch protection or human review is missing or unverifiable. Confirm a
+   viewer, runner or foreman cannot expand authority.
 4. **Prove sustained operation.** Replay months of activity over many repositories.
    Include a noisy repository, a finite migration, human merges, reverts and reopened
    issues. Check fairness, completion, attribution and quality metrics against known
