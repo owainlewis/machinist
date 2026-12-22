@@ -1,42 +1,53 @@
 # Vision
 
-Machinist is a job runner for coding agents. Think of a CI job where each step runs a coding
-agent headless on a machine you control. Teams assign work from one place, see every run step
-by step, and get pull requests instead of steering interactive sessions.
+Machinist is infrastructure for autonomous agents. Give it a responsibility, define what
+good work looks like and set limits on what it may do. It should keep working day and
+night, across hundreds of jobs, without anyone having to start or supervise each one.
 
-## Core principles
+Our first test is operating software. A team should be able to put a maintainer on
+every repository it owns. While the team is away, agents triage issues, reproduce and
+file bugs, repair failing changes, merge eligible pull requests and verify fixes before
+closing issues. In the morning the team can see what changed, what proved it worked
+and which decisions still need a person.
 
-- **One place for the team.** A single control plane tracks every queued, running, waiting,
-  and finished job across repositories.
-- **Any trigger.** Start jobs from the web app, a schedule, GitHub Issues, Linear, MCP, or
-  the HTTP API. Every caller uses its own revocable token.
-- **Any agent.** Machinist is not a coding agent. Small adapters run existing headless CLIs
-  such as Claude Code, Codex, Antigravity, or Pi.
-- **Any host.** Runners are lightweight daemons on a laptop, Linux VM, Docker container, or
-  Kubernetes cluster. Runners poll outbound for work, so they need no open inbound ports.
-- **Headless runs.** Steps do not pause mid-step to ask questions. An agent completes the work,
-  lists its assumptions in the pull request, and pauses only at explicit approval gates between
-  steps.
-- **Narrow credentials.** Each run gets a short-lived GitHub token scoped to its own
-  repository. Model keys stay on runners, and branch protection remains the real enforcement
-  boundary.
+## Autonomy and quality
+
+- **Own the outcome.** A [workstream](docs/designs/workstreams.md) carries one
+  responsibility over time. A migration ends when its acceptance checks pass.
+  Repository maintenance continues for as long as the team wants it. Either can span
+  months, survive restarts and pass between agents.
+- **Act on evidence.** Check what changed before starting work. Reuse an existing
+  job when the problem is already being handled. Leave a healthy queue alone.
+- **Finish within policy.** Routine work should go from discovery through verification
+  without human intervention. Require evidence for the exact change being shipped.
+  Stop when authority, evidence or budget runs out. A person decides exceptions
+  and changes the rules.
+- **Make work visible.** One board shows what is queued, running, being verified or
+  waiting for a person. Keep the decisions and results behind every card. Measure
+  autonomous outcomes alongside regressions, reverts and reopened issues.
+- **Keep the core useful beyond software.** A workstream could also keep a research
+  catalogue current. The source, permitted actions and proof of success change.
+  The same jobs, runners and history should serve both.
 
 ## Design rules
 
-- **Configuration lives in git.** Pipelines, agents, prompts, scripts, and merge policies are
-  plain files reviewed and changed through pull requests.
-- **Straight-line pipelines.** Steps run in order in one workspace and stop on the first
-  failure. There are no loops, branches, or parallel graphs inside a pipeline; approval gates
-  and downstream job triggers handle handoffs between runs.
-- **Jobs ship themselves.** By default, a job implements the change, opens a pull request,
-  scores risk against your merge policy, and merges once checks pass. Teams that want a person
-  to merge every change turn auto-merge off.
-- **Minimal defaults.** Ship one working default pipeline and let each team define the jobs
-  it actually runs.
-- **Simple over clever.** Fewer settings, fewer abstractions, short docs.
+- One control plane owns job state. Runners on machines the team controls pull work
+  over outbound connections, report progress and release capacity between runs.
+  Closing the web app must never stop the factory.
+- Use existing headless harnesses such as Claude Code, Codex, Antigravity and Pi.
+  Prefer a script for a known check. Use an agent when a decision needs judgement.
+- Keep standalone jobs and automations useful. The web app, schedules, trackers,
+  MCP and the HTTP API all feed the same queue.
+- Keep pipelines, prompts, scripts and policies in Git. Steps run in order in one
+  workspace and stop on failure. Repeat work between jobs. Pause for human approval
+  only at explicit gates between steps.
+- Use revocable identities and narrow credentials. Keep model keys on runners and
+  GitHub App keys on the control plane. Scope installation tokens to one repository.
+  Respect branch protection, required reviews and the team's choice to disable merging.
 
-## Out of scope
+## Boundaries
 
-- Building a coding agent.
-- A visual workflow editor or general-purpose workflow engine.
-- Replacing your issue tracker or code host.
+Machinist coordinates existing agents. Building a coding agent, replacing issue
+trackers or code hosts, and building a visual editor or general-purpose workflow
+engine are outside its scope. Keep one working default pipeline and add machinery
+only when a real responsibility demands it.

@@ -36,6 +36,7 @@ See [Machinist terminology](../TERMINOLOGY.md) for the names used across the app
 | --- | --- |
 | [Development](development.md) | Build, test and contribute |
 | [Vision](../VISION.md) | See what Machinist is for and the design principles behind it |
+| [Workstreams](designs/workstreams.md) | Proposed design for autonomous execution, starting with Project Maintainer |
 | [Design](designs/generic-runner.md) | Read the design: one API, pipelines of steps, runners |
 | [Identity & access control](designs/identity-and-access.md) | Read Spec 1 (v1): GitHub OAuth, DB invites, 3-role RBAC, and public hardening |
 | [PostgreSQL storage](designs/postgresql-storage.md) | Read Spec 2: PostgreSQL backend, lock-free claiming, migrations, and leader leases |

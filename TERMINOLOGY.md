@@ -7,6 +7,21 @@ A team defines a **pipeline** once. A request creates a **job** that uses that p
 A **runner** claims a **run** of the job and executes its **steps**. If the team retries
 the job, the job keeps its ID and gets a new run.
 
+## Proposed workstreams
+
+The [workstreams design](docs/designs/workstreams.md) uses these terms. They describe
+the proposal and introduce no supported configuration keys.
+
+| Term | Meaning |
+| --- | --- |
+| Workstream | A responsibility the team delegates over time, with a stable identity, scope, policy, jobs and history. Project Maintainer is the first example. |
+| Objective | The outcome a workstream must achieve or maintain, together with the evidence that demonstrates success. Use this term for the workstream's goal. |
+| Loop | An automation that checks a workstream's current state, acts when needed and uses the outcome on the next check. |
+| Foreman | An optional agent role that evaluates evidence and proposes what to do next. |
+
+Use **job** for each assignment on the board. A workstream retains context across
+jobs. A **workspace** remains the working directory of a single run.
+
 ## What the team defines
 
 | Term | Meaning |
