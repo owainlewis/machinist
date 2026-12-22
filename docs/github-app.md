@@ -24,7 +24,7 @@ and the job fails.
 | Actions | Read | Read workflow run status for `gh pr checks` |
 | Metadata | Read | Always granted by GitHub |
 
-It cannot change workflow files, settings, secrets, branch protection, or any other
+By default it cannot change workflow files. It can never change settings, secrets, branch protection, or any other
 repository. A push that changes `.github/workflows/` is refused, because the app has no
 Workflows permission.
 
