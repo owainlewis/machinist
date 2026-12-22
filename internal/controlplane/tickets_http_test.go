@@ -98,8 +98,10 @@ func TestListTicketsFiltersNewestFirst(t *testing.T) {
 	if found := list("?q=" + first.ID); len(found) != 1 || found[0].ID != first.ID {
 		t.Fatalf("search = %+v", found)
 	}
-	if response, _ := f.call(t, http.MethodGet, "/api/v1/tickets?q=%00", f.token, nil); response.StatusCode != http.StatusBadRequest {
-		t.Fatalf("invalid search status = %d", response.StatusCode)
+	for _, invalid := range []string{"%00", "%ff", strings.Repeat("a", 513)} {
+		if response, _ := f.call(t, http.MethodGet, "/api/v1/tickets?q="+invalid, f.token, nil); response.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid search %q status = %d", invalid, response.StatusCode)
+		}
 	}
 	if none := list("?repo=other/repo"); len(none) != 0 {
 		t.Fatalf("none = %+v", none)

@@ -498,10 +498,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   } else {
     const activeList = activeFetched.tickets;
     counts = activeFetched.counts || quickCounts(activeList, source, running);
-    // Legacy summaries include pr_ready in both Done and NeedsPerson.
-    if (activeFetched.counts && typeof counts.waiting === "number") {
-      counts = { ...counts, done: Math.max(0, counts.done - (counts.needs_person - counts.waiting)) };
-    }
+    if (counts.succeeded != null) counts = { ...counts, done: counts.succeeded };
     sources = activeFetched.sources || sourcesOf(activeList);
     knownRepos = latestRepos ?? (activeFetched.repos ? normalizeRepos(activeFetched.repos) : reposOf(activeList));
     boardTickets = activeList;

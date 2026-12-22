@@ -880,7 +880,7 @@ func TestListTicketsPageFiltersStatesCountsAndSources(t *testing.T) {
 	if len(donePage.Tickets) != 1 || donePage.Total != 2 || !donePage.HasMore {
 		t.Fatalf("donePage = %+v", donePage)
 	}
-	wantCounts := TicketCounts{Queued: 1, Running: 1, Done: 2, Failed: 1, NeedsPerson: 1, Cancelled: 1}
+	wantCounts := TicketCounts{Queued: 1, Running: 1, Done: 2, Succeeded: 1, Failed: 1, NeedsPerson: 1, Cancelled: 1}
 	if donePage.Counts != wantCounts {
 		t.Fatalf("counts = %+v, want %+v", donePage.Counts, wantCounts)
 	}

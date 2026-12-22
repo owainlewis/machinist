@@ -1333,6 +1333,7 @@ type TicketFilter struct {
 
 // TicketCounts counts jobs in each UI quick filter within the current repo and source.
 type TicketCounts struct {
+	Succeeded   int `json:"succeeded"` // Only finished successes. Done also counts open PRs for older clients.
 	Queued      int `json:"queued"`
 	Running     int `json:"running"`
 	Waiting     int `json:"waiting"`
@@ -1485,6 +1486,7 @@ func ticketSummary(ctx context.Context, q querier, repos []string, source string
 			counts.Done += n
 			counts.NeedsPerson += n
 		case StateDone:
+			counts.Succeeded += n
 			counts.Done += n
 		case StateCancelled:
 			counts.Cancelled += n
