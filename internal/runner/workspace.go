@@ -350,6 +350,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			_ = log.append("step.parked", "", fmt.Sprintf("name=%s until=%s", step.Name, until.UTC().Format(time.RFC3339)))
 			_ = log.appendOutput("stdout", []byte(fmt.Sprintf("machinist: step %s parked until %s\n", step.Name, until.UTC().Format(time.RFC3339))))
 			if !sleepUntil(ctx, until) {
+				result.State = StateCancelled
 				break
 			}
 			workspace.Environment = freshToken(ctx, request, workspace.Environment)

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -72,5 +73,22 @@ func TestParkUntilClampsAndRejectsPastDeadline(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(control, ParkFile)); !os.IsNotExist(err) {
 		t.Fatal("retry-at was not consumed")
+	}
+}
+
+// Cancelling a parked run ends the wait at once and reports the run cancelled.
+func TestRunStepsCancelsAParkedStep(t *testing.T) {
+	root := t.TempDir()
+	req := parkRequest(`echo $(( $(date +%s) + 20 )) > "$MACHINIST_DIR/retry-at"; exit 75`)
+	ws, err := PrepareWorkspace(WorkspaceOptions{Request: req, Root: root, Home: filepath.Join(root, "home")})
+	if err != nil {
+		t.Fatalf("PrepareWorkspace: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	res := RunSteps(ctx, req, ws, t.TempDir())
+	if res.State != StateCancelled || time.Since(start) > 10*time.Second {
+		t.Fatalf("State = %s after %s, want cancelled at once", res.State, time.Since(start))
 	}
 }
