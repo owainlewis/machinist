@@ -76,7 +76,7 @@ export function runningTickets(runners = []) {
 // What each running job is doing, by its job ID: the step it is on, when that
 // step started, and the last action its agent named.
 export function runningJobs(runners = []) {
-  return new Map(runners.flatMap(runner => (runner.jobs || []).map(job => [job.ticket_id, job])));
+  return new Map(runners.flatMap(runner => (runner.jobs || []).map(job => [job.ticket_id, runner.name ? { ...job, runner: runner.name } : job])));
 }
 
 // The newest job first, as the run API lists them.
@@ -102,7 +102,8 @@ export const listPageSize = 50;
 export const boardColumns = [
   { key: "queued", label: "Queued" },
   { key: "running", label: "Running" },
-  { key: "needs_you", label: "Review" },
+  { key: "verifying", label: "Verifying" },
+  { key: "needs_you", label: "Needs you" },
   { key: "done", label: "Done" },
 ];
 
@@ -111,7 +112,7 @@ export function boardOf(tickets = [], running = new Set(), { doneLimit = boardDo
   for (const ticket of tickets) {
     const state = jobState(ticket, running.has(ticket.id));
     const bucket = state === "waiting_for_ci"
-      ? "running"
+      ? "verifying"
       : state === "waiting" || state === "needs_you"
         ? "needs_you"
         : state === "queued" || state === "running"
@@ -122,6 +123,7 @@ export function boardOf(tickets = [], running = new Set(), { doneLimit = boardDo
   const at = (job, field) => Date.parse(job.ticket[field]) || 0;
   columns.queued.sort((a, b) => at(a, "created_at") - at(b, "created_at"));
   columns.running.sort((a, b) => at(b, "updated_at") - at(a, "updated_at"));
+  columns.verifying.sort((a, b) => at(b, "updated_at") - at(a, "updated_at"));
   columns.needs_you.sort((a, b) => at(b, "updated_at") - at(a, "updated_at"));
   columns.done.sort((a, b) => at(b, "updated_at") - at(a, "updated_at"));
   const doneTotal = columns.done.length;
@@ -228,19 +230,19 @@ export function repoFilterLabel(repos = []) {
   return `${repos.length} repositories`;
 }
 
-// The quick filters above the jobs. "Needs a person" covers jobs waiting at a
-// human approval gate as well as jobs whose pull request waits for review.
+// The quick filters above the jobs. The API groups all open PRs with gates,
+// including those with automated checks in progress.
 export const quickFilters = [
   { key: "running", label: "Running" },
-  { key: "done", label: "Done" },
+  { key: "done", label: "Succeeded" },
   { key: "failed", label: "Failed" },
-  { key: "needs_person", label: "Needs a person" },
+  { key: "needs_person", label: "PRs & gates" },
   { key: "cancelled", label: "Cancelled" },
 ];
 
 const quickFilterStates = {
   running: "running",
-  done: "done,pr_ready",
+  done: "done",
   failed: "failed",
   needs_person: "pr_ready,waiting",
   cancelled: "cancelled",
@@ -280,7 +282,7 @@ export function paginationOf({ total = 0, offset = 0, count = 0, pageSize = list
 export function matchesQuick(ticket, running, quick) {
   if (!quick) return true;
   if (quick === "needs_person") return ticket.state === "pr_ready" || ticket.state === "waiting";
-  if (quick === "done") return ticket.state === "done" || ticket.state === "pr_ready";
+  if (quick === "done") return ticket.state === "done";
   return jobState(ticket, running) === quick;
 }
 

@@ -95,6 +95,12 @@ func TestListTicketsFiltersNewestFirst(t *testing.T) {
 	if failed := list("?state=failed&repo=owner/repo"); len(failed) != 1 || failed[0].ID != second.ID {
 		t.Fatalf("failed = %+v", failed)
 	}
+	if found := list("?q=" + first.ID); len(found) != 1 || found[0].ID != first.ID {
+		t.Fatalf("search = %+v", found)
+	}
+	if response, _ := f.call(t, http.MethodGet, "/api/v1/tickets?q=%00", f.token, nil); response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid search status = %d", response.StatusCode)
+	}
 	if none := list("?repo=other/repo"); len(none) != 0 {
 		t.Fatalf("none = %+v", none)
 	}

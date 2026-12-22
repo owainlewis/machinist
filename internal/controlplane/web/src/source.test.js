@@ -32,7 +32,7 @@ test("the jobs list shows each job's source and its pull request as a chip", { t
   assert.match(curl, /class="pr-chip" data-state="merged"[^>]*>.*Merged<\/span><\/a>/);
   assert.match(curl, /<span class="pill pill-success"><svg[^>]*>.*?<\/svg><span>Done<\/span><\/span>/);
 
-  for (const label of ["Running", "Done", "Failed", "Needs a person", "Cancelled"]) assert.ok(list.includes(`>${label}<span class="filter-chip-count">`), label);
+  for (const label of ["Running", "Succeeded", "Failed", "PRs &amp; gates", "Cancelled"]) assert.ok(list.includes(`>${label}<span class="filter-chip-count">`), label);
   assert.match(list, /<option value="" selected="">All sources<\/option><option value="api">API<\/option><option value="linear">Linear<\/option>/);
 });
 

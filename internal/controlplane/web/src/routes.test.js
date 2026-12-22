@@ -37,8 +37,9 @@ test("the old setup page redirects to the Settings overview", () => {
   for (const hash of ["", "#/", "#/jobs", "#/jobs/t_1", "#/dashboard"]) assert.equal(redirectFor(hash), "", hash);
 });
 
-test("the app opens on the dashboard, and unknown routes return to it", () => {
-  for (const hash of ["", "#/", "#/unknown", "#/home", "#/work"]) assert.deepEqual(routeFromHash(hash), { view: "dashboard", jobID: "" });
+test("the app opens on Jobs and unknown routes still open the dashboard", () => {
+  for (const hash of ["", "#/"]) assert.deepEqual(routeFromHash(hash), { view: "jobs", jobID: "" });
+  for (const hash of ["#/unknown", "#/home", "#/work"]) assert.deepEqual(routeFromHash(hash), { view: "dashboard", jobID: "" });
   assert.deepEqual(routeFromHash("#/jobs/"), { view: "jobs", jobID: "" });
 });
 

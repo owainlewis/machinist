@@ -1309,7 +1309,9 @@ func (s *Store) TicketBySourceKey(ctx context.Context, key string) (Ticket, erro
 
 // TicketFilter picks the tickets a list shows. An empty field matches all.
 type TicketFilter struct {
-	State string
+	// Search matches a literal substring of the job title, repository or ID.
+	Search string
+	State  string
 	// States, when non-empty, matches tickets in any of these states, including
 	// "running" and "queued" which distinguish working tickets held by a runner.
 	States []string
@@ -1425,6 +1427,12 @@ func ticketWhere(filter TicketFilter) (string, []any) {
 	if filter.Source != "" {
 		clauses = append(clauses, "origin=?")
 		args = append(args, filter.Source)
+	}
+	if term := strings.TrimSpace(filter.Search); term != "" {
+		// Escape SQL wildcards so IDs with underscores match literally.
+		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(term) + "%"
+		clauses = append(clauses, "(LOWER(title) LIKE LOWER(?) ESCAPE '!' OR LOWER(repo) LIKE LOWER(?) ESCAPE '!' OR LOWER(id) LIKE LOWER(?) ESCAPE '!')")
+		args = append(args, pattern, pattern, pattern)
 	}
 	if len(clauses) == 0 {
 		return "1=1", args

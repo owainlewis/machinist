@@ -789,6 +789,26 @@ func TestListTicketsPagePaginatesBeyondDefaultLimit(t *testing.T) {
 	}
 }
 
+func TestTicketSearchBeforePagination(t *testing.T) {
+	store := openStore(t)
+	var first Ticket
+	for i, title := range []string{"Fix 50%_off!", "Fix 50xxoff!", "Run checks"} {
+		ticket, _, err := store.CreateTicket(t.Context(), NewTicket{Source: "web", Origin: "web", Repo: "owner/repo", Title: title, Body: "Test", Agent: "default", CreatedBy: "alice", SourceKey: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = ticket
+		}
+	}
+	for query, total := range map[string]int{"  FiX ": 2, "50%_off!": 1, first.ID: 1, "OWNER/repo": 3, "' OR 1=1": 0} {
+		page, err := store.ListTicketsPage(t.Context(), TicketFilter{Search: query, Limit: 1})
+		if err != nil || page.Total != total || len(page.Tickets) != min(1, total) || (total == 1 && page.Tickets[0].ID != first.ID) {
+			t.Fatalf("search %q: total %d, results %v, error %v", query, page.Total, page.Tickets, err)
+		}
+	}
+}
+
 func TestListTicketsPageFiltersStatesCountsAndSources(t *testing.T) {
 	store := openStore(t)
 	start := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)

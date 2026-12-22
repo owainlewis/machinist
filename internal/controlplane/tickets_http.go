@@ -69,7 +69,12 @@ func (s *Server) createTicket(w http.ResponseWriter, r *http.Request, tokenName 
 
 func (s *Server) listTickets(w http.ResponseWriter, r *http.Request, _ string) {
 	query := r.URL.Query()
+	if len(query.Get("q")) > 512 || strings.ContainsRune(query.Get("q"), 0) {
+		writeError(w, http.StatusBadRequest, errors.New("search must be at most 512 bytes without null characters"))
+		return
+	}
 	filter := tickets.TicketFilter{
+		Search: query.Get("q"),
 		Repos:  query["repo"],
 		Source: query.Get("source"),
 	}

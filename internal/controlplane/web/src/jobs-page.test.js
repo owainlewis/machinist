@@ -321,11 +321,11 @@ test("Board places auto-merging PRs waiting on CI in Running with Waiting for CI
 
   const runningTitles = [...document.querySelectorAll('[aria-labelledby="board-running"] .board-card-title')].map(el => el.textContent);
   const reviewTitles = [...document.querySelectorAll('[aria-labelledby="board-needs_you"] .board-card-title')].map(el => el.textContent);
-  assert.deepEqual(runningTitles, ["Approved PR waiting on CI"]);
+  assert.deepEqual(runningTitles, []);
   assert.deepEqual(reviewTitles, ["Held PR needing review"]);
 
-  const ciCard = document.querySelector('[aria-labelledby="board-running"] .board-card[data-state="waiting_for_ci"]');
-  assert.ok(ciCard, "expected waiting_for_ci card in Running column");
+  const ciCard = document.querySelector('[aria-labelledby="board-verifying"] .board-card[data-state="waiting_for_ci"]');
+  assert.ok(ciCard, "expected waiting_for_ci card in Verifying column");
   assert.match(ciCard.querySelector(".pill.pill-info")?.textContent || "", /Waiting for CI/);
 
   // Switch to List view and confirm the Status column distinguishes Waiting for CI from Needs you.
@@ -336,7 +336,7 @@ test("Board places auto-merging PRs waiting on CI in Running with Waiting for CI
   assert.match(rowByTitle("Held PR needing review").querySelector(".pill.pill-warning")?.textContent || "", /Needs you/);
 });
 
-test("Board places waiting gate jobs in Review with a Gate badge and includes them in Needs a person", { timeout: 30000 }, async context => {
+test("Board places waiting gate jobs in Needs you with a Gate badge and includes them in PRs & gates", { timeout: 30000 }, async context => {
   const { dom, cleanup } = setupDOM("board");
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
   const { createRoot } = await import("react-dom/client");

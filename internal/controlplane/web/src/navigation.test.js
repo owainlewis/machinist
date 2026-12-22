@@ -5,7 +5,7 @@ import { JSDOM } from "jsdom";
 import { createServer } from "vite";
 
 test("sign in, find a job, then read what its steps printed", { timeout: 30000 }, async context => {
-  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/jobs" });
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/" });
   const previous = new Map();
   for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
     previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
@@ -38,7 +38,8 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
     if (url === "/api/v1/me") return reply(200, { auth_method: "token", role: "admin", version: "v1.0.0", token_name: "alice" });
     if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/repo"], name: "alice" });
     if (url === "/api/v1/tickets" || url.startsWith("/api/v1/tickets?")) {
-      const list = [older, ticket];
+      const query = new URL(url, "http://localhost").searchParams.get("q");
+      const list = [older, ticket].filter(job => !query || job.title.includes(query));
       return reply(200, { tickets: list, total: list.length, limit: 50, offset: 0, has_more: false, done_total: list.length, done_limit: 20 });
     }
     if (url === "/api/v1/tickets/t_new/rerun" && options.method === "POST") { reruns++; return reply(200, { ...ticket, state: "working" }); }
@@ -98,9 +99,19 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   // Jobs open as a board, and the List button shows the same jobs as rows.
   await eventually(() => assert.ok(document.querySelector(".board-card")));
   assert.equal(document.querySelector("h1").textContent, "Jobs");
-  assert.deepEqual([...document.querySelectorAll("nav a")].map(link => link.textContent), ["Dashboard", "Jobs", "Automations", "Runners", "Settings"]);
+  const finder = document.querySelector(".job-finder");
+  // jsdom has no native modal focus management.
+  finder.showModal = () => { finder.open = true; };
+  finder.close = () => { finder.open = false; finder.dispatchEvent(new window.Event("close")); };
+  await act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "k", ctrlKey: true })));
+  assert.ok(finder.open);
+  await type(".job-finder input", "older");
+  await eventually(() => assert.deepEqual([...finder.querySelectorAll("a")].map(a => a.hash), ["#/jobs/t_old"]));
+  await act(async () => finder.querySelector("button").click());
+  assert.equal(finder.open, false);
+  assert.deepEqual([...document.querySelectorAll("nav a")].map(link => link.textContent), ["Jobs", "Dashboard", "Automations", "Runners", "Settings"]);
   assert.deepEqual([...document.querySelectorAll(".range button")].map(btn => btn.textContent), ["Board", "List"]);
-  assert.deepEqual([...document.querySelectorAll(".board-column-head")].map(head => head.textContent), ["Queued0", "Running0", "Review0", "Done2"]);
+  assert.deepEqual([...document.querySelectorAll(".board-column-head")].map(head => head.textContent), ["Queued0", "Running0", "Verifying0", "Needs you0", "Done2"]);
   await act(async () => [...document.querySelectorAll(".range button")].find(button => button.textContent === "List").click());
   await eventually(() => assert.ok(document.querySelector("table.jobs tbody tr")));
   assert.equal(localStorage.getItem("machinist-jobs-view"), "list");

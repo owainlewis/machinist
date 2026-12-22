@@ -7,7 +7,7 @@ const legacySettingsPages = new Map([
   ["pipelines", "factory"],
 ]);
 
-// #/dashboard shows the numbers and is where the app opens, #/jobs lists jobs, #/jobs/<id> opens one, #/automations
+// #/dashboard shows the numbers, #/jobs opens the default workspace, #/jobs/<id> opens one, #/automations
 // lists automations, #/new starts a job, #/runners lists runners and #/settings/<page> shows one page of settings.
 export function routeFromHash(hash, role = "admin") {
   const withQuery = hash.replace(/^#\//, "");
@@ -16,7 +16,7 @@ export function routeFromHash(hash, role = "admin") {
     const retryID = new URLSearchParams(withQuery.slice(4)).get("retry") || "";
     return retryID ? { view: "new", jobID: "", retryID } : { view: "new", jobID: "" };
   }
-  const value = withQuery;
+  const value = withQuery || "jobs";
   if (value.startsWith("jobs/") && value.slice(5)) {
     try {
       return { view: "job", jobID: decodeURIComponent(value.slice(5)) };

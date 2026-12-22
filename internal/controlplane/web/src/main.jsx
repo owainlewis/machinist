@@ -11,6 +11,7 @@ import { clearSettingsCache, defaultSettingsPage } from "./settings.js";
 import { settingsNeedAttention, shouldOpenSetup } from "./setup.js";
 import { isNewJobShortcut } from "./shortcuts.js";
 import { SignIn } from "./sign-in.jsx";
+import { JobSearch } from "./job-search.jsx";
 import "./styles.css";
 
 const AutomationsPage = lazy(() => import("./automations-view.jsx").then(m => ({ default: m.AutomationsPage })));
@@ -24,7 +25,7 @@ const SettingsPage = lazy(() => import("./settings-page.jsx").then(m => ({ defau
 const pollMillis = 2000;
 const emptyStatus = { runners: [], queue: null };
 const defaultAuthStatus = { methods: [], token_signin_enabled: true };
-const navigation = [["dashboard", ChartColumn, "Dashboard"], ["jobs", Rows3, "Jobs"], ["automations", CalendarClock, "Automations"], ["runners", Server, "Runners"], ["settings", Settings2, "Settings"]];
+const navigation = [["jobs", Rows3, "Jobs"], ["dashboard", ChartColumn, "Dashboard"], ["automations", CalendarClock, "Automations"], ["runners", Server, "Runners"], ["settings", Settings2, "Settings"]];
 
 // followRedirect moves an old address, such as #/setup, to where it lives now,
 // in place, so Back does not return to it. It returns the hash to show.
@@ -73,7 +74,7 @@ function AppBootSkeleton() {
           </div>
         </div>
         <div className="board" aria-hidden="true">
-          {[2, 2, 1, 2].map((count, colIndex) => <div key={colIndex} className="board-column">
+          {[2, 2, 1, 1, 2].map((count, colIndex) => <div key={colIndex} className="board-column">
             <div className="board-column-head">
               <span className="skeleton skeleton-label" style={{ width: "68px" }} />
               <span className="skeleton skeleton-dot" />
@@ -231,6 +232,7 @@ function App() {
   return <div className="app-shell">
     <aside className="app-sidebar">
       <Brand />
+      <JobSearch onSignedOut={signedOut} />
       <nav className="primary-nav" aria-label="Primary">
         {navigation.map(([page, Icon, label]) => <a key={page} href={page === "settings" ? settingsHref(defaultSettingsPage(role)) : `#/${page}`} aria-current={active === page ? "page" : undefined} className={cn("nav-item", active === page && "nav-item-active")}><Icon aria-hidden="true" /><span>{label}</span>{page === "settings" && isAdmin && settingsNeedAttention(setup) && <span className="nav-dot" aria-label="Settings need attention" />}</a>)}
       </nav>

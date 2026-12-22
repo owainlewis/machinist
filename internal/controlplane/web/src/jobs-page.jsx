@@ -108,7 +108,10 @@ function JobCard({ ticket, state, showState, progress, now, canRetry = false }) 
       <time dateTime={ticket.updated_at}>{relativeTime(ticket.updated_at)}</time>
     </div>
     <a className="board-card-title" href={jobHref(ticket.id)}>{ticket.title || ticket.id}</a>
+    {state === "running" && progress?.runner && <span className="board-card-action" title={progress.runner}>{progress.runner}</span>}
     {state === "running" && progress && (progress.step || progress.action) && <NowDoing job={progress} now={now} />}
+    {isGate && <span className="board-wait">{ticket.gate?.message || "Approval required"}</span>}
+    {state === "needs_you" && <span className="board-wait">{ticket.merge_gate_reason || "Review pull request"}</span>}
     {hasFooter && <div className="board-card-foot">
       {showState && <State value={state} />}
       {isGate && <GateBadge ticket={ticket} />}
@@ -135,7 +138,7 @@ function JobBoard({ tickets, running, progress, doneTotal, onViewList, canRetry 
         <h2 id={`board-${column.key}`} className="board-column-head"><span className="board-column-name"><span className="board-dot" data-column={column.key} aria-hidden="true" />{column.label}</span><span className="board-count">{count}</span></h2>
         {cards.length
           ? <ul className="board-cards">{cards.map(job => <JobCard key={job.ticket.id} {...job} showState={column.key === "done" || job.state === "waiting_for_ci"} progress={progress.get(job.ticket.id)} now={now} canRetry={canRetry} />)}</ul>
-          : <p className="board-empty">None</p>}
+          : <p className="board-empty">No jobs</p>}
         {column.key === "done" && cappedDone && <div className="board-column-foot">
           <span className="board-column-summary">Showing {cards.length} of {totalDone}</span>
           <button type="button" className="board-view-all" onClick={onViewList}>View all in List</button>
@@ -240,6 +243,7 @@ function JobFilters({ counts, sources, source, repos, selectedRepos, quick, onSo
 const boardSkeletonCards = [
   [["92px", "86%"], ["108px", "72%"]],
   [["84px", "82%"], ["96px", "68%"]],
+  [["78px", "64%"]],
   [["100px", "78%"]],
   [["88px", "84%"], ["104px", "74%"], ["92px", "66%"]],
 ];
@@ -494,6 +498,10 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   } else {
     const activeList = activeFetched.tickets;
     counts = activeFetched.counts || quickCounts(activeList, source, running);
+    // Legacy summaries include pr_ready in both Done and NeedsPerson.
+    if (activeFetched.counts && typeof counts.waiting === "number") {
+      counts = { ...counts, done: Math.max(0, counts.done - (counts.needs_person - counts.waiting)) };
+    }
     sources = activeFetched.sources || sourcesOf(activeList);
     knownRepos = latestRepos ?? (activeFetched.repos ? normalizeRepos(activeFetched.repos) : reposOf(activeList));
     boardTickets = activeList;
