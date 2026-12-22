@@ -153,6 +153,29 @@ func TestMergeDoesNothingWithoutAPullRequest(t *testing.T) {
 	}
 }
 
+// A pull request the publish step opened on a branch of its own is invisible
+// to the control plane, which looks only at the job's branch: the merge step
+// must fail with what result.md reported instead of ending the run "no
+// change" and stranding the pull request (PR #96, whose agent opened it from
+// a branch it invented by splicing the job and run ids).
+func TestMergeFailsWhenTheReportedPullRequestIsNotOnTheJobBranch(t *testing.T) {
+	directory := control(t, accepted)
+	if err := os.WriteFile(filepath.Join(directory, "result.md"), []byte("Opened: https://github.com/o/r/pull/96\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gh := &stepGH{} // gh finds no pull request on the job's branch
+	err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh.run})
+	if err == nil {
+		t.Fatal("Merge ended without an error although result.md reports a pull request the job's branch does not have")
+	}
+	if !strings.Contains(err.Error(), "https://github.com/o/r/pull/96") || !strings.Contains(err.Error(), "machinist/t_1") {
+		t.Fatalf("error = %v", err)
+	}
+	if request := handedOver(t, directory); request != nil {
+		t.Fatalf("ship.json = %+v", request)
+	}
+}
+
 func TestMergeRecordsAPullRequestAPersonAlreadySettled(t *testing.T) {
 	for state, want := range map[string]string{"MERGED": "Merged: ", "CLOSED": "Closed without merging: "} {
 		t.Run(state, func(t *testing.T) {

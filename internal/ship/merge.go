@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -45,7 +46,9 @@ type MergeOptions struct {
 // the pull request will merge or stays open, and why.
 //
 // A pull request that a person already merged or closed is recorded and not
-// handed over. With no pull request, the step does nothing.
+// handed over. With no pull request the step does nothing — unless result.md
+// reports one, which means the pull request is on another branch the control
+// plane cannot see, and the step fails instead of hiding it.
 func Merge(ctx context.Context, options MergeOptions) error {
 	if options.Log == nil {
 		options.Log = io.Discard
@@ -56,6 +59,12 @@ func Merge(ctx context.Context, options MergeOptions) error {
 	}
 	if !found {
 		// The publish step opened nothing, because the work needed no change.
+		// Unless it reported a pull request: then the pull request is on
+		// another branch, invisible to the control plane, which looks only at
+		// the job's branch. Ending the run "no change" would strand it.
+		if url := reportedPullRequest(options.Control); url != "" {
+			return fmt.Errorf("no pull request is on the job's branch %s, but result.md reports %s: the pull request is on another branch, where the control plane cannot see it", options.Branch, url)
+		}
 		fmt.Fprintln(options.Log, "No pull request to merge")
 		return nil
 	}
@@ -179,6 +188,20 @@ type pullRequest struct {
 	HeadRefOid string             `json:"headRefOid"`
 	Comments   []prComment        `json:"comments"`
 	Labels     []pullRequestLabel `json:"labels"`
+}
+
+// pullRequestURL matches the pull request URL a publish step reports in
+// result.md, which agents/publish.md tells it to write.
+var pullRequestURL = regexp.MustCompile(`https://github\.com/[^\s)]+/pull/[0-9]+`)
+
+// reportedPullRequest is the pull request URL result.md reports, or "" when
+// result.md is missing or reports none.
+func reportedPullRequest(control string) string {
+	body, err := os.ReadFile(filepath.Join(control, "result.md"))
+	if err != nil {
+		return ""
+	}
+	return pullRequestURL.FindString(string(body))
 }
 
 // findPR finds the pull request on the job's branch, in whatever state.
