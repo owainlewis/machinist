@@ -36,6 +36,9 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
     }
     if (!signedIn) return reply(401, { error: "a token is required" });
     if (url === "/api/v1/me") return reply(200, { auth_method: "token", role: "admin", version: "v1.0.0", token_name: "alice" });
+    const stream = { name: "index", revision: "abc", repo: "owner/repo", every_ns: 36e11, paused: true };
+    if (url === "/api/v1/workstreams") return reply(200, { workstreams: [stream] });
+    if (url === "/api/v1/workstreams/index") return reply(200, stream);
     if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/repo"], name: "alice" });
     if (url === "/api/v1/tickets" || url.startsWith("/api/v1/tickets?")) {
       const query = new URL(url, "http://localhost").searchParams.get("q");
@@ -139,6 +142,13 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === "Run again").click());
   await eventually(() => assert.equal(reruns, 1));
 
+  // A valid name must never collide with the overview and reuse its response.
+  await act(async () => { window.location.hash = "#/workstreams"; });
+  await eventually(() => assert.equal(document.querySelector(".stream-index a")?.hash, "#/workstreams/index"));
+  await act(async () => { window.location.hash = "#/workstreams/index"; });
+  await eventually(() => assert.equal(document.querySelector(".streams h1")?.textContent, "index"));
+  await act(async () => { window.location.hash = "#/workstreams"; });
+  await eventually(() => assert.ok(document.querySelector(".stream-index a")));
   await act(async () => { window.location.hash = "#/dashboard"; });
   await eventually(() => assert.equal(document.querySelector(".stat-tile:nth-child(2) .stat-value")?.textContent, "2h 0m"));
   assert.equal(document.querySelector("h1").textContent, "Dashboard");

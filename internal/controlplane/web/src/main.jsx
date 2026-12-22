@@ -256,7 +256,7 @@ function App() {
     <main className="app-main">
       <RouteErrorBoundary resetKey={`${route.view}:${route.jobID || route.page || ""}`}>
         <Suspense fallback={<PageRouteSkeleton />}>
-          {route.view === "workstreams" && <WorkstreamsPage key={route.page || "index"} name={route.page} role={role} onSignedOut={signedOut} />}
+          {route.view === "workstreams" && <WorkstreamsPage key={route.page || ""} name={route.page} role={role} onSignedOut={signedOut} />}
           {route.view === "jobs" && <JobsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
           {route.view === "automations" && <AutomationsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
           {route.view === "new" && role !== "viewer" && <NewJobPage key={route.retryID || "new"} role={role} retryID={route.retryID} onSignedOut={signedOut} />}
