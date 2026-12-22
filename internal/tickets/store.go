@@ -557,7 +557,7 @@ func openSQLite(path string) (*Store, error) {
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxIdleTime(0)
 	db.SetConnMaxLifetime(0)
-	if _, err = db.Exec(schema); err != nil {
+	if _, err = db.Exec(schema + ";" + strings.Join(workstreamSchema, ";")); err != nil {
 		db.Close()
 		return nil, err
 	}

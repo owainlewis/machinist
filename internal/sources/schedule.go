@@ -46,6 +46,8 @@ type RunOverrides struct {
 
 // Schedule starts automation tickets when their cron schedules come due.
 type Schedule struct {
+	// Observe checks due workstreams without delaying regular automations.
+	Observe     func(context.Context)
 	Store       *tickets.Store
 	Intake      *Intake
 	Automations []factory.Automation
@@ -147,9 +149,30 @@ func NewSchedule(store *tickets.Store, automations []factory.Automation, log io.
 
 // Run checks at once, then every interval until ctx ends.
 func (s *Schedule) Run(ctx context.Context) {
+	var observe chan struct{}
+	if s.Observe != nil {
+		observe = make(chan struct{}, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-observe:
+					s.Observe(ctx)
+				}
+			}
+		}()
+		defer func() { <-done }()
+	}
 	ticker := time.NewTicker(s.Interval)
 	defer ticker.Stop()
 	for {
+		select {
+		case observe <- struct{}{}:
+		default:
+		}
 		if err := s.Poll(ctx); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(s.Log, "machinist: schedule: %v\n", err)
 		}

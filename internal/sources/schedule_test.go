@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -276,5 +277,32 @@ func TestDisconnectedProjectStopsScheduledAndManualRuns(t *testing.T) {
 	}
 	if got := c.tickets(t); len(got) != 0 {
 		t.Fatalf("disconnected RunNow created tickets: %+v", got)
+	}
+}
+
+func TestWorkstreamObserverStopsWithScheduler(t *testing.T) {
+	c := newSchedule(t, "0 9 * * *")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	observed := make(chan struct{}, 1)
+	c.schedule.Observe = func(ctx context.Context) {
+		select {
+		case observed <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); c.schedule.Run(ctx) }()
+	select {
+	case <-observed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("observer not started")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("scheduler leaked observer")
 	}
 }

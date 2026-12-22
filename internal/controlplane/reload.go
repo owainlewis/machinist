@@ -132,6 +132,9 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	linearChanged := linearPollerChanged(prev.config, prev.linear != nil, effectiveConfig, nextLinear != nil)
 	githubIssuesChanged := githubIssuesPollerChanged(prev.config, prev.appKeyHash, prev.githubIssues != nil, effectiveConfig, nextAppKeyHash, nextGitHubIssues != nil)
 
+	if err := s.prepareWorkstreams(ctx, effectiveConfig.Workstreams); err != nil {
+		return ReloadResult{}, invalidReload(err)
+	}
 	var tokens engine.TokenMinter
 	var identity engine.IdentityFinder
 	if nextApp != nil {
@@ -266,6 +269,9 @@ func authRestartDiff(prev, next config.Auth) bool {
 
 func diffReload(prevCfg config.Config, prevKeyHash [32]byte, prevFac *factory.Factory, nextCfg config.Config, nextKeyHash [32]byte, nextFac *factory.Factory) []string {
 	changed := []string{}
+	if !slices.Equal(prevCfg.Workstreams, nextCfg.Workstreams) {
+		changed = append(changed, "workstreams")
+	}
 	if nextCfg.Server.Factory != prevCfg.Server.Factory {
 		changed = append(changed, "server.factory")
 	}
