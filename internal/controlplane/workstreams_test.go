@@ -228,15 +228,41 @@ func TestWorkstreamReloadFollowsLeadership(t *testing.T) {
 	if _, err := s.readQueue(ctx, w, claim); !errors.Is(err, errObservationAuth) {
 		t.Fatalf("non-minting app: %v", err)
 	}
+	configured, err := os.ReadFile(f.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeFile(t, f.configPath, string(base))
 	if _, err := s.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.store.CheckScan(ctx, w, claim); err != nil {
-		t.Fatal("HTTP reload retired a claim without leadership")
+	writeFile(t, f.configPath, string(configured))
+	if _, err := s.Reload(ctx); err != nil {
+		t.Fatal(err)
 	}
 	s.observeDue(ctx)
 	if err := s.store.CheckScan(ctx, w, claim); !errors.Is(err, tickets.ErrStreamChanged) {
-		t.Fatalf("active scheduler did not retire claim: %v", err)
+		t.Fatalf("restored stale claim: %v", err)
+	}
+	if v, err := s.store.Workstream(ctx, w, false); err != nil || !v.Paused {
+		t.Fatalf("restored active: %+v %v", v, err)
+	}
+	if err := s.store.ControlWorkstream(ctx, w, "resume", 1); !errors.Is(err, tickets.ErrStreamChanged) {
+		t.Fatalf("replayed old activation: %v", err)
+	}
+	// Simulate lease loss while the scheduler is draining.
+	expired, cancel := context.WithCancel(ctx)
+	s.schedulerLease = expired
+	cancel()
+	writeFile(t, f.configPath, string(base))
+	if _, err := s.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.Workstream(ctx, w, false); err != nil {
+		t.Fatal("expired scheduler retired a definition")
+	}
+	s.observeDue(ctx)
+	if _, err := s.store.Workstream(ctx, w, false); err == nil {
+		t.Fatal("active scheduler failed to retire definition")
 	}
 }

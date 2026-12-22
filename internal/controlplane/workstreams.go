@@ -19,7 +19,7 @@ import (
 func (s *Server) runSchedule(ctx context.Context) {
 	defer func() {
 		s.reloadMu.Lock()
-		s.schedulerActive = false
+		s.schedulerLease = nil
 		s.reloadMu.Unlock()
 	}()
 	s.schedule.Run(ctx)
@@ -30,13 +30,13 @@ func (s *Server) runSchedule(ctx context.Context) {
 func (s *Server) startObservation(ctx context.Context) error {
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
-	if s.schedulerActive {
+	if s.schedulerLease != nil && s.schedulerLease.Err() == nil {
 		return nil
 	}
 	if err := s.store.ConfigureWorkstreams(ctx, s.state().config.Workstreams); err != nil {
 		return err
 	}
-	s.schedulerActive = true
+	s.schedulerLease = ctx
 	return nil
 }
 

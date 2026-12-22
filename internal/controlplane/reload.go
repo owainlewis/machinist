@@ -138,6 +138,16 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 		}
 
 	}
+	// All validation has finished. The only remaining fallible operation is
+	// persisting changed definitions. Bind it to the scheduler's leader context
+	// so draining or standby replicas cannot overwrite another leader's state.
+	// Apply every removal immediately, even if the next reload restores it.
+	streamsChanged := !slices.Equal(prev.config.Workstreams, effectiveConfig.Workstreams)
+	if streamsChanged && s.schedulerLease != nil && s.schedulerLease.Err() == nil {
+		if err := s.store.ConfigureWorkstreams(s.schedulerLease, effectiveConfig.Workstreams); err != nil {
+			return ReloadResult{}, fmt.Errorf("apply workstreams: %w", err)
+		}
+	}
 	var tokens engine.TokenMinter
 	var identity engine.IdentityFinder
 	if nextApp != nil {
@@ -187,10 +197,7 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	}
 	s.githubCache.clear()
 	s.mu.Unlock()
-	// Only the leader scheduler may reconcile persistent definitions. A reload
-	// may arrive on a standby or while the old leader is draining.
-	if !slices.Equal(prev.config.Workstreams, effectiveConfig.Workstreams) {
-		s.schedulerActive = false
+	if streamsChanged {
 		for _, old := range prev.config.Workstreams {
 			if !slices.Contains(effectiveConfig.Workstreams, old) {
 				s.stopScan(old.Name)
