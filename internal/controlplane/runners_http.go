@@ -21,6 +21,10 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, tokenName string) 
 	if !decodeJSON(w, r, maxRequestBytes, &request) {
 		return
 	}
+	if slices.Contains(request.Harnesses, protocol.InvestigationHarness) && (!request.Probed || !(request.Kind == "docker" || strings.HasPrefix(request.Kind, "docker ("))) {
+		writeError(w, http.StatusBadRequest, errors.New("investigations require a Docker runner with known harnesses"))
+		return
+	}
 	labels, err := config.NormalizeLabels(request.Labels)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("labels: %w", err))
@@ -110,6 +114,9 @@ func (s *Server) onlineRunners(runners []tickets.Runner) []tickets.Runner {
 // empty when an online runner can take one, when no runner is online, or when
 // the preset is gone, since such a job is claimed only to fail.
 func waitingForFrom(loaded *factory.Factory, online []tickets.Runner, presetName, harnessName, model string, ticketRunsOn []string) (missingH, missingL []string) {
+	if presetName == tickets.InvestigationPreset {
+		return missingRequirements(online, []string{protocol.InvestigationHarness, harnessName}, ticketRunsOn)
+	}
 	if loaded == nil {
 		return nil, nil
 	}
@@ -145,7 +152,7 @@ func missingRequirements(online []tickets.Runner, needsHarnesses, needsLabels []
 			}
 		}
 		var missingH []string
-		if runner.Probed {
+		if runner.Probed || slices.Contains(needsHarnesses, protocol.InvestigationHarness) {
 			for _, name := range needsHarnesses {
 				if !slices.Contains(runner.Harnesses, name) {
 					missingH = append(missingH, name)

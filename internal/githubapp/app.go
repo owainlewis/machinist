@@ -160,7 +160,7 @@ func (a *App) jwt() (string, error) {
 // that repository alone with Permissions. A run gets a new one, so it has the
 // whole hour.
 func (a *App) Token(ctx context.Context, repository string) (string, error) {
-	minted, err := a.mint(ctx, repository)
+	minted, err := a.mint(ctx, repository, Permissions)
 	return minted.value, err
 }
 
@@ -173,7 +173,7 @@ func (a *App) CachedToken(ctx context.Context, repository string) (string, error
 	if ok && cached.expires.Sub(a.now()) > cacheMargin {
 		return cached.value, nil
 	}
-	minted, err := a.mint(ctx, repository)
+	minted, err := a.mint(ctx, repository, Permissions)
 	if err != nil {
 		return "", err
 	}
@@ -183,7 +183,13 @@ func (a *App) CachedToken(ctx context.Context, repository string) (string, error
 	return minted.value, nil
 }
 
-func (a *App) mint(ctx context.Context, repository string) (token, error) {
+// ObservationToken deliberately bypasses the runner token cache.
+func (a *App) ObservationToken(ctx context.Context, repository string) (string, error) {
+	minted, err := a.mint(ctx, repository, map[string]string{"contents": "read", "pull_requests": "read", "issues": "read", "checks": "read", "statuses": "read"})
+	return minted.value, err
+}
+
+func (a *App) mint(ctx context.Context, repository string, permissions map[string]string) (token, error) {
 	if !githubauth.ValidRepositoryName(repository) {
 		return token{}, fmt.Errorf("invalid repository %q", repository)
 	}
@@ -192,7 +198,7 @@ func (a *App) mint(ctx context.Context, repository string) (token, error) {
 	if err != nil {
 		return token{}, err
 	}
-	request := map[string]any{"repositories": []string{name}, "permissions": Permissions}
+	request := map[string]any{"repositories": []string{name}, "permissions": permissions}
 	var reply struct {
 		Token     string    `json:"token"`
 		ExpiresAt time.Time `json:"expires_at"`

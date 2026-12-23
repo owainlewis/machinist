@@ -22,7 +22,9 @@ const (
 
 // job is what the run API returns. It hides the ticket model behind it.
 type job struct {
-	ID string `json:"id"`
+	Workstream string `json:"workstream,omitempty"`
+	Progress   string `json:"progress"`
+	ID         string `json:"id"`
 	// Key is the key the job was started with. A job from another source shows
 	// that source's key.
 	Key string `json:"key"`
@@ -94,6 +96,7 @@ func (s *Server) buildJob(ticket tickets.Ticket, runs []tickets.Run, key, curren
 	maps.Copy(vars, ticket.Vars)
 	vars["repo"] = ticket.Repo
 	view := job{
+		Workstream: ticket.Workstream, Progress: jobProgress(ticket, runs),
 		ID:                ticket.ID,
 		Key:               key,
 		Source:            ticket.Origin,

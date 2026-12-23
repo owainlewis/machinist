@@ -603,12 +603,35 @@ func TestPostgresMigrationV13AddsEventTypeIndex(t *testing.T) {
 	}
 }
 
-func TestPostgresMigrationV14AddsScorerTables(t *testing.T) {
+func TestPostgresMigrationV16AddsInvestigations(t *testing.T) {
 	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 14 {
-		t.Fatalf("latest postgres migration = v%d, want v14", last.version)
+	if last.version != 16 || !strings.Contains(strings.Join(last.statements, "\n"), "CREATE TABLE IF NOT EXISTS workstream_investigations (") {
+		t.Fatal("missing v16 investigation migration")
 	}
-	joined := strings.Join(last.statements, "\n")
+}
+
+func TestPostgresMigrationV15AddsWorkstreams(t *testing.T) {
+	var joined string
+	for _, m := range postgresMigrations {
+		if m.version == 15 {
+			joined = strings.Join(m.statements, "\n")
+		}
+	}
+	for _, table := range []string{"workstreams", "workstream_history"} {
+		if !strings.Contains(joined, "CREATE TABLE IF NOT EXISTS "+table+" (") {
+			t.Fatalf("v15 missing %s", table)
+		}
+	}
+}
+
+func TestPostgresMigrationV14AddsScorerTables(t *testing.T) {
+	var joined string
+	for _, m := range postgresMigrations {
+		if m.version == 14 {
+			joined = strings.Join(m.statements, "\n")
+			break
+		}
+	}
 	for _, want := range []string{
 		`CREATE TABLE IF NOT EXISTS run_scorer_snapshots`,
 		`CREATE TABLE IF NOT EXISTS scorer_observations`,

@@ -428,6 +428,8 @@ var postgresMigrations = []postgresMigration{
 			`CREATE INDEX IF NOT EXISTS idx_scorer_observations_status ON scorer_observations(status, seq, id)`,
 		},
 	},
+	{version: 15, statements: workstreamSchema},
+	{version: 16, statements: investigationSchema},
 }
 
 func postgresMaxOpenConns() (int, error) {

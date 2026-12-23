@@ -75,9 +75,10 @@ func (s *Server) listTickets(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	filter := tickets.TicketFilter{
-		Search: search,
-		Repos:  query["repo"],
-		Source: query.Get("source"),
+		Search:     search,
+		Repos:      query["repo"],
+		Source:     query.Get("source"),
+		Workstream: query.Get("workstream"),
 	}
 	if tickets.FilterRepoCount(filter) > tickets.MaxFilterRepos {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("repo may be given at most %d times", tickets.MaxFilterRepos))

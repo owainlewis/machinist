@@ -431,12 +431,14 @@ func (e *Engine) advance(ctx context.Context, ticket tickets.Ticket) error {
 		message := fmt.Sprintf("Stopped after %d attempts, because the runner was lost each time.", maxAttempts)
 		return e.apply(ctx, ticket.ID, tickets.StateWorking, tickets.Transition{State: tickets.StateFailed, Message: message})
 	}
-	cfg := e.configForTicket(ticket.ID, ticket.UpdatedAt)
-	if _, ok := cfg.factory.Preset(ticket.Agent); !ok {
+	harness := protocol.StepsHarness
+	if ticket.Workstream != "" {
+		harness = protocol.InvestigationHarness
+	} else if _, ok := e.configForTicket(ticket.ID, ticket.UpdatedAt).factory.Preset(ticket.Agent); !ok {
 		return e.apply(ctx, ticket.ID, tickets.StateWorking, tickets.Transition{State: tickets.StateFailed, Message: missingPresetMessage(ticket.Agent)})
 	}
 	// The ticket can leave working between the listing and here. Then there is nothing to run.
-	if _, err = e.Store.QueueRun(ctx, ticket.ID, protocol.StepsHarness); errors.Is(err, tickets.ErrNotWorking) {
+	if _, err = e.Store.QueueRun(ctx, ticket.ID, harness); errors.Is(err, tickets.ErrNotWorking) {
 		return nil
 	}
 	return err
@@ -467,6 +469,9 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 	pinned := maps.Clone(e.pinned)
 	e.mu.RUnlock()
 	accept := func(ticket tickets.Ticket) bool {
+		if ticket.Workstream != "" {
+			return probed && len(ticket.RunsOn) > 0 && HasAll(labels, ticket.RunsOn) && HasAll(harnesses, []string{protocol.InvestigationHarness, ticket.Harness})
+		}
 		cfg := current
 		if pin, ok := pinned[ticket.ID]; ok && pin.updatedAt.Equal(ticket.UpdatedAt) {
 			cfg = pin.config
@@ -493,6 +498,9 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 	}
 	if claim == nil {
 		return e.assignScorer(ctx, runnerName, harnesses, probed, current)
+	}
+	if claim.Ticket.Workstream != "" {
+		return investigationRequest(claim), nil
 	}
 	cfg := e.takeConfigForTicket(claim.Ticket.ID, claim.QueuedUpdatedAt)
 	preset, ok := cfg.factory.Preset(claim.Ticket.Agent)
@@ -610,6 +618,9 @@ func (e *Engine) RunToken(ctx context.Context, runID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if ticket.Workstream != "" {
+		return "", ErrNoGitHubApp
+	}
 	return githubToken(ctx, ticket.Repo)
 }
 
@@ -630,7 +641,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	default:
 		return fmt.Errorf("%w: unknown state %q", ErrInvalidCompletion, completion.State)
 	}
-	if _, err := e.Store.Run(ctx, runID); err != nil {
+	if run, err := e.Store.Run(ctx, runID); err != nil {
 		if errors.Is(err, tickets.ErrNotFound) {
 			obs, obsErr := e.Store.ScorerObservation(ctx, runID)
 			if obsErr != nil {
@@ -639,6 +650,8 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			return e.completeScorer(ctx, obs, completion)
 		}
 		return err
+	} else if run.Harness == protocol.InvestigationHarness {
+		return e.completeInvestigation(ctx, run, completion)
 	}
 	if len(completion.Patch) > protocol.MaxPatchBytes {
 		return fmt.Errorf("%w: the patch is larger than %d bytes", ErrInvalidCompletion, protocol.MaxPatchBytes)
@@ -1175,7 +1188,7 @@ func (e *Engine) setShippingWithResult(ctx context.Context, listed tickets.Ticke
 }
 
 func (e *Engine) notifyIfNeeded(ticket tickets.Ticket) {
-	if e.Notify == nil || !needsPerson(ticket) {
+	if ticket.Workstream != "" || e.Notify == nil || !needsPerson(ticket) {
 		return
 	}
 	e.Notify.Notify(ticket)
