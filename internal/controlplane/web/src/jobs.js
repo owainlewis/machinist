@@ -261,9 +261,10 @@ const quickFilterStates = {
 
 // ticketsPath builds the /api/v1/tickets query for either the capped Board
 // view or a paginated List page.
-export function ticketsPath({ view = "board", source = "", repos = [], quick = "", page = 0, pageSize = listPageSize, doneLimit = boardDoneLimit } = {}) {
+export function ticketsPath({ view = "board", workstream = "", source = "", repos = [], quick = "", page = 0, pageSize = listPageSize, doneLimit = boardDoneLimit } = {}) {
   const params = new URLSearchParams();
   if (source) params.set("source", source);
+  if (workstream) params.set("workstream", workstream);
   for (const repo of repos) if (repo) params.append("repo", repo);
   if (quick && quickFilterStates[quick]) params.set("state", quickFilterStates[quick]);
   if (view === "board") {

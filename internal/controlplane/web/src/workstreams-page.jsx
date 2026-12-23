@@ -70,7 +70,7 @@ const eventNames = { configured: "Definition saved", pause: "Paused", resume: "R
 
 function Timeline({ stream }) {
   return <ol className="stream-events">
-    {(stream.history || []).map((event, i) => <li key={stream.sequence - i}>
+    {(stream.history || []).map((event, i) => <li key={stream.sequence == null ? i : stream.sequence - i}>
       <div><strong>{eventNames[event.kind] || event.kind}</strong><Stamp value={event.at} /></div>
       {event.objective && <p>{event.objective}</p>}
       {event.error && <p className="stream-warning">{event.error}</p>}
@@ -86,20 +86,45 @@ function Timeline({ stream }) {
   </ol>;
 }
 
+function Investigations({ stream }) {
+  const totals = stream.totals;
+  const jobs = stream.investigations || [];
+  return <section className="stream-brief investigations">
+    <dl>
+      <div><dt>Active</dt><dd>{totals.active} / 3</dd></div>
+      <div><dt>Recommendations</dt><dd>{totals.recommendations}</dd></div>
+      <div><dt>Failed</dt><dd>{totals.failed}</dd></div>
+      <div><dt>Cancelled</dt><dd>{totals.cancelled}</dd></div>
+    </dl>
+    <div className="investigation-header">
+      <span>Retained jobs · {stream.investigator} · {stream.runner_label} · Up to 10 new jobs per hour</span>
+      <a className="link-button" href={"#/jobs?workstream=" + stream.name}>Open board</a>
+    </div>
+    {!jobs.length && <p className="empty">No investigations yet.</p>}
+    <ul>{jobs.map(job => <li key={job.id} className="stream-subject">
+      <Layers size={15} aria-hidden="true" />
+      <div><a href={"#/jobs/" + job.id}>{job.title}</a>
+        <p>{job.waiting_for && <span className="stream-warning">{job.waiting_for} · </span>}Created <Stamp value={job.created_at} /></p>
+      </div>
+      <div className="stream-decision">{job.state === "done" ? "Recommendation recorded" : job.state === "working" ? job.waiting_for ? "Queued" : "Running" : job.state}</div>
+    </li>)}</ul>
+  </section>;
+}
+
 function Detail({ stream, admin, act, busy }) {
   const [tab, setTab] = useState("queue");
   const s = stream;
   const count = s.open_prs == null || s.open_issues == null ? null : s.open_prs + s.open_issues;
   const minutes = s.every_ns / 60e9;
   const items = (s.items || []).filter(item => tab === "queue" || tab === item.kind);
-  const tabs = [["queue", "Queue", count], ["pr", "PRs", s.open_prs], ["issue", "Issues", s.open_issues], ["history", "History"]];
+  const tabs = [["queue", "Queue", count], ["pr", "PRs", s.open_prs], ["issue", "Issues", s.open_issues], ...(s.totals ? [["jobs", "Jobs", s.totals.active]] : []), ["history", "History"]];
   return <>
     <a className="stream-back" href="#/workstreams"><ArrowLeft size={14} /> Workstreams</a>
     <header className="page-head">
       <div className="page-head-title"><h1>{s.name}</h1><Health stream={s} /></div>
       {admin && <div className="page-actions">
-        {!s.paused && <Button size="sm" variant="outline" disabled={busy || s.scanning} onClick={() => act("scan")}>
-          <RefreshCw size={14} aria-hidden="true" />{s.scanning ? "Scanning" : "Check now"}
+        {!s.paused && <Button size="sm" variant="outline" disabled={busy || s.scanning || s.queued} onClick={() => act("scan")}>
+          <RefreshCw size={14} aria-hidden="true" />{s.scanning ? "Scanning" : s.queued ? "Check queued" : "Check now"}
         </Button>}
         <Button size="sm" variant={s.paused ? "default" : "outline"} disabled={busy} onClick={() => act(s.paused ? "resume" : "pause")}>
           {s.paused ? <><Play size={14} aria-hidden="true" />Resume</> : <><Pause size={14} aria-hidden="true" />Pause</>}
@@ -109,22 +134,24 @@ function Detail({ stream, admin, act, busy }) {
     <section className="stream-brief">
       <div><strong>Project Maintainer</strong> · {s.repo} · <code title={s.revision}>{s.revision?.slice(0, 8)}</code></div>
       <p>{s.objective}</p>
+      {s.totals && <div className="investigation-header"><span>{s.totals.active} active · {s.totals.recommendations} recommendations · {s.totals.failed} failed</span>
+        <a className="link-button" href={"#/jobs?workstream=" + s.name}>Open board</a></div>}
       <dl>
         <div><dt>Permission</dt><dd>Observe only</dd></div>
-        <div><dt>Check every</dt><dd>{minutes % 60 === 0 ? minutes / 60 + "h" : minutes + "m"}</dd></div>
+        <div><dt>Check every</dt><dd>{!(minutes > 0) ? "Unknown" : minutes % 60 === 0 ? minutes / 60 + "h" : minutes + "m"}</dd></div>
         <div><dt>Last success</dt><dd><Stamp value={s.last_success} /></dd></div>
-        <div><dt>Next check</dt><dd>{s.paused ? "Paused" : s.scanning ? "In progress" : s.next_due ? new Date(s.next_due).toLocaleString() : "Pending"}</dd></div>
+        <div><dt>Next check</dt><dd>{s.paused ? "Paused" : s.scanning ? "In progress" : s.queued ? "Queued" : s.next_due ? new Date(s.next_due).toLocaleString() : "Pending"}</dd></div>
       </dl>
     </section>
     {(s.last_error || (s.stale && s.last_success)) && <p className="stream-warning" role="status">
-      {s.last_error || "Scan overdue"}. {s.last_success ? "Showing the last complete queue." : "Coverage is unknown."}
+      {s.last_error || (s.paused ? "Checks paused" : "Scan overdue")}. {s.last_success ? "Showing the last complete queue." : "Coverage is unknown."}
     </p>}
     <div className="stream-tabs" role="group" aria-label="Workstream view">
       {tabs.map(([key, label, n]) => <button key={key} aria-pressed={tab === key} onClick={() => setTab(key)}>
         {key === "history" && <History size={14} aria-hidden="true" />}{label}{s.last_success && n != null && <span>{n}</span>}
       </button>)}
     </div>
-    {tab === "history" ? <Timeline stream={s} /> : !s.last_success ? <p className="empty">No complete scan yet. Coverage is unknown.</p>
+    {tab === "jobs" && s.totals ? <Investigations stream={s} /> : tab === "history" ? <Timeline stream={s} /> : !s.last_success ? <p className="empty">No complete scan yet. Coverage is unknown.</p>
       : !items.length ? <p className="empty">No matching items at the last complete scan.</p>
       : <ul>{items.map(item => <Subject key={item.number} item={item} repo={s.repo} />)}</ul>}
   </>;

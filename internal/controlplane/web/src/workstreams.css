@@ -47,3 +47,8 @@
   .stream-tabs { gap: 12px; font-size: 12px; }
   .stream-tabs button { gap: 4px; }
 }
+
+.investigations { border: 0; }
+.investigation-header { display: flex; flex-wrap: wrap; gap: 8px 18px; justify-content: space-between; margin: 14px 0; }
+.investigations dd { font-size: 18px; font-weight: 500; }
+.investigations .stream-subject p { margin: 5px 0 0; font-size: 12px; }

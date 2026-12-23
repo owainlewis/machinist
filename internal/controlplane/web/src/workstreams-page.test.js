@@ -3,9 +3,13 @@ import test from "node:test";
 import React, { act } from "react";
 import { JSDOM } from "jsdom";
 import { createServer } from "vite";
+import { ticketsPath } from "./jobs.js";
 import { routeFromHash } from "./routes.js";
 
 test("workstream routes reject nested paths", () => {
+  assert.equal(routeFromHash("#/jobs?workstream=maintain").workstream, "maintain");
+  assert.equal(routeFromHash("#/jobs?workstream=../oops").workstream, undefined);
+  assert.match(ticketsPath({ workstream: "maintain" }), /workstream=maintain/);
   assert.equal(routeFromHash("#/workstreams/maintain").page, "maintain");
   assert.deepEqual(routeFromHash("#/workstreams/../secret"), { view: "workstreams", jobID: "" });
 });
@@ -88,12 +92,26 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
   assert.match(document.body.textContent, /An administrator/);
   await render("admin");
   assert.match(document.body.textContent, /config.yaml/);
-  globalThis.fetch = async () => Response.json({ ...stream, revision: undefined, open_prs: undefined, history: [{}] });
+  globalThis.fetch = async () => Response.json({ ...stream, revision: undefined, sequence: undefined, every_ns: undefined, open_prs: undefined, history: [{}, {}], paused: true, last_error: "" });
   await render("admin", "maintain");
   assert.doesNotMatch(document.body.textContent, /NaN/);
-  assert.equal(button("Pause").disabled, true);
+  assert.equal(button("Resume").disabled, true);
+  assert.match(document.body.textContent, /Checks paused/);
+  assert.doesNotMatch(document.body.textContent, /Scan overdue/);
   await act(async () => button("History").click());
-  globalThis.fetch = async () => new Response(null, { status: 401 });
   await render("admin");
+  globalThis.fetch = async () => Response.json({ ...stream, queued: true, investigator: "codex", runner_label: "isolated",
+    totals: { active: 1, recommendations: 3, failed: 1, cancelled: 0 },
+    investigations: [{ id: "t_a", state: "working", title: "Inspect CI", waiting_for: "Overdue", created_at: at }] });
+  await render("admin", "maintain");
+  assert.ok(button("Check queued").disabled);
+  await act(async () => button("Jobs1").click());
+  assert.match(document.body.textContent, /Overdue/);
+  assert.ok(document.querySelector('a[href="#/jobs/t_a"]'));
+  assert.ok(document.querySelector('a[href="#/jobs?workstream=maintain"]'));
+  globalThis.fetch = async () => new Response(null, { status: 401 });
+  await act(async () => button("Pause").click());
   assert.equal(signedOut, 1);
+  await render("admin");
+  assert.equal(signedOut, 2);
 });

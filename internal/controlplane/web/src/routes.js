@@ -16,6 +16,12 @@ export function routeFromHash(hash, role = "admin") {
     const retryID = new URLSearchParams(withQuery.slice(4)).get("retry") || "";
     return retryID ? { view: "new", jobID: "", retryID } : { view: "new", jobID: "" };
   }
+  if (withQuery.startsWith("jobs?")) {
+    const workstream = new URLSearchParams(withQuery.slice(5)).get("workstream") || "";
+    return /^[a-z][a-z0-9_-]{0,62}$/.test(workstream)
+      ? { view: "jobs", jobID: "", workstream }
+      : { view: "jobs", jobID: "" };
+  }
   const value = withQuery || "jobs";
   if (value.startsWith("workstreams/")) {
     const page = value.slice("workstreams/".length);
