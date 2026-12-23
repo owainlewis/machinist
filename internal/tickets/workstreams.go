@@ -335,7 +335,7 @@ func (s *Store) Workstream(ctx context.Context, w config.Workstream, detail bool
 	view.Queued = !view.Paused && !view.Scanning && view.NextDue != nil && !view.NextDue.After(now)
 	view.Stale = view.LastError != "" || view.LastSuccess == nil || now.After(view.LastSuccess.Add(w.Every+ScanTimeout))
 	if w.Finite() {
-		if err = s.readCompletion(ctx, &view); err != nil {
+		if err = s.readCompletion(ctx, &view, detail, &snapshot); err != nil {
 			return view, err
 		}
 	}

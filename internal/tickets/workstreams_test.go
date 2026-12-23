@@ -227,6 +227,14 @@ func TestFiniteWaitsForInvestigations(t *testing.T) {
 	}
 	_, err := s.Cancel(ctx, v.Investigations[0].ID, "test")
 	must(err)
+	_, err = s.q().ExecContext(ctx, "INSERT INTO workstream_delivery(repo,number,head,action,name,ticket,actor,approved,created,result) VALUES(?,42,'abc','merge',?,'t1','app',0,?,'')", w.Repo, w.Name, stamp(now))
+	must(err)
+	scan(&proof)
+	if view().Completion != nil {
+		t.Fatal("finished with pending request")
+	}
+	_, err = s.q().ExecContext(ctx, "UPDATE workstream_delivery SET result='unconfirmed',confirmed=? WHERE name=?", stamp(now), w.Name)
+	must(err)
 	scan(&proof)
 	if view().Completion == nil {
 		t.Fatal("no completion")
@@ -245,5 +253,22 @@ func TestFiniteWaitsForInvestigations(t *testing.T) {
 	must(s.ConfigureWorkstreams(ctx, []config.Workstream{w}))
 	if v = view(); !v.Paused || v.Completion != nil {
 		t.Fatal("new objective inherited completion")
+	}
+	must(s.ControlWorkstream(ctx, w, "resume", v.Sequence))
+	items = []ghclient.QueueItem{{Kind: "pr", Number: 99, Title: "Later work", UpdatedAt: now}}
+	scan(nil)
+	if view().PRs != 1 {
+		t.Fatal("did not scan changed definition")
+	}
+	w.Objective = "Retire v1"
+	must(s.ConfigureWorkstreams(ctx, []config.Workstream{w}))
+	v = view()
+	if v.Completion == nil || v.PRs != 0 || v.Issues != 2 || len(v.Items) != 2 || v.Items[0].Number != 1 || v.LastSuccess == nil || !v.LastSuccess.Equal(v.Completion.At) {
+		t.Fatal("wrong restored queue", v)
+	}
+	summary, err := s.Workstream(ctx, w, false)
+	must(err)
+	if summary.Completion == nil || len(summary.Items) != 0 || summary.PRs != 0 || summary.Issues != 2 {
+		t.Fatal("wrong summary", summary)
 	}
 }
