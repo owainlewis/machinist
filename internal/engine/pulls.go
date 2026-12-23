@@ -158,6 +158,11 @@ func (e *Engine) CheckPRs(ctx context.Context) error {
 	var failures []error
 	for _, listed := range open {
 		if err := e.checkPR(ctx, listed); err != nil {
+			// A paused workstream, review or capacity wait retains the watch
+			// without backing off unrelated repositories.
+			if errors.Is(err, tickets.ErrStreamChanged) || errors.Is(err, tickets.ErrDeliveryWaiting) || errors.Is(err, tickets.ErrDeliveryCapacity) {
+				continue
+			}
 			failures = append(failures, err)
 			if ghclient.IsRateLimit(err) || ctx.Err() != nil {
 				break

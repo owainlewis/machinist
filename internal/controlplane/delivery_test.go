@@ -347,7 +347,7 @@ func TestDeliveryRemovedPolicyCannotRestoreOrdinaryMerge(t *testing.T) {
 	if err := f.s.store.ConfigureWorkstreams(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.engine.CheckPRs(t.Context()); !errors.Is(err, tickets.ErrStreamChanged) {
+	if err := f.s.engine.CheckPRs(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if f.writes != 0 {
@@ -421,5 +421,52 @@ func TestDeliveryMalformedProtection(t *testing.T) {
 	f.repo.PullRequest.LatestReviews.Nodes[0] = deliveryReview{}
 	if _, ok := f.repo.eligible(f.w.Delivery, f.ticket, f.watch); ok {
 		t.Fatal("blank review")
+	}
+}
+
+func TestDeliveryNormalWaitDoesNotBackOffOtherRepositories(t *testing.T) {
+	for _, pending := range []string{"review", "repair only", "paused", "provider unavailable"} {
+		t.Run(pending, func(t *testing.T) {
+			f := newDelivery(t)
+			ctx := t.Context()
+			switch pending {
+			case "review":
+				f.repo.PullRequest.ReviewDecision = "REVIEW_REQUIRED"
+			case "repair only":
+				f.w.Delivery.Merge = false
+				f.s.config.Workstreams = []config.Workstream{f.w}
+				if err := f.s.store.ConfigureWorkstreams(ctx, f.s.config.Workstreams); err != nil {
+					t.Fatal(err)
+				}
+				v, err := f.s.store.Workstream(ctx, f.w, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = f.s.store.ControlWorkstream(ctx, f.w, "resume", v.Sequence); err != nil {
+					t.Fatal(err)
+				}
+				claim, err := f.s.store.ClaimScan(ctx, f.w)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = f.s.store.FinishScan(ctx, f.w, claim, nil, ""); err != nil {
+					t.Fatal(err)
+				}
+			case "paused":
+				f.pause()
+			case "provider unavailable":
+				f.offline = true
+			}
+			for range 2 {
+				err := f.s.engine.CheckPRs(ctx)
+				if (err != nil) != f.offline {
+					t.Fatalf("wrong backoff: %v", err)
+				}
+				got, err := f.s.store.Ticket(ctx, f.ticket.ID)
+				if err != nil || got.Shipping == "" || f.writes != 0 {
+					t.Fatal(got.Shipping, err)
+				}
+			}
+		})
 	}
 }

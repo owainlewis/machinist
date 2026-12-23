@@ -57,6 +57,7 @@ type DeliveryRequest struct {
 	Delivery
 }
 
+var ErrDeliveryWaiting = errors.New("Project Maintainer is waiting for required review")
 var ErrDeliveryCapacity = errors.New("Project Maintainer is at capacity")
 
 // The stream row serializes admission for both investigation jobs and

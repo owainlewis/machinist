@@ -90,7 +90,7 @@ func (s *Server) supervise(ctx context.Context, t tickets.Ticket, watch ship.Wat
 	d := tickets.Delivery{Number: t.PRNumber, Head: watch.Head, Ticket: t.ID, Actor: c.actor, Action: action}
 	if action == "merge" {
 		if r.PullRequest.ReviewDecision == "REVIEW_REQUIRED" {
-			return nil, errDeliveryUnavailable
+			return nil, tickets.ErrDeliveryWaiting
 		}
 		approved, ok := r.eligible(w.Delivery, t, watch)
 		if !ok {
@@ -122,7 +122,7 @@ func (s *Server) mergeDelivery(ctx context.Context, t tickets.Ticket, d tickets.
 		return "", tickets.ErrDeliveryHeld
 	}
 	fresh, err := s.supervise(ctx, t, watch, "merge")
-	if errors.Is(err, errDeliveryUnavailable) || errors.Is(err, tickets.ErrStreamChanged) {
+	if errors.Is(err, errDeliveryUnavailable) || errors.Is(err, tickets.ErrStreamChanged) || errors.Is(err, tickets.ErrDeliveryWaiting) {
 		return "", &ship.TransientError{Err: err}
 	}
 	if err != nil || fresh == nil || *fresh != d {
