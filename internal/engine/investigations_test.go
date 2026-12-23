@@ -84,7 +84,21 @@ func TestInvestigationRunner(t *testing.T) {
 	bad.Ship = &protocol.Ship{}
 	bad.Triggers = []protocol.TriggerRequest{{Step: "triage", Preset: "default"}}
 	must(e.Complete(ctx, c.RunID, bad))
-	now = now.Add(tickets.InvestigationLease + time.Second)
+	if time.Duration(a.TimeoutMillis)*time.Millisecond >= tickets.InvestigationLease {
+		t.Fatal("runner could overlap a new claim")
+	}
+	now = now.Add(tickets.InvestigationRuntime)
+	must(e.Tick(ctx))
+	if r, err := e.AssignInvestigation(ctx, "another", poll, defs); err != nil || r != nil {
+		t.Fatal("reassigned during teardown")
+	}
+	now = now.Add(tickets.InvestigationLease - tickets.InvestigationRuntime + time.Second)
+	if _, err := e.Heartbeat(ctx, a.RunID); !errors.Is(err, tickets.ErrRunNotActive) {
+		t.Fatalf("late heartbeat: %v", err)
+	}
+	if err := e.Complete(ctx, a.RunID, ok); !errors.Is(err, tickets.ErrRunNotActive) {
+		t.Fatalf("late result before sweep: %v", err)
+	}
 	must(e.Tick(ctx))
 	retry := pull()
 	if retry.TicketID != a.TicketID || retry.RunID == a.RunID {

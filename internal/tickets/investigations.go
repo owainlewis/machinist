@@ -20,10 +20,11 @@ const (
 	MaxInvestigations    = 3
 	HourlyInvestigations = 10
 	InvestigationTimeout = 10 * time.Minute
-	// Four missed 30-second heartbeats distinguish lost runners from a
-	// still-connected agent exhausting its execution deadline.
-	InvestigationLease = 2 * time.Minute
-	QueueDeadline      = 15 * time.Minute
+	// Keep the runner's hard runtime below even its initial lease. Leave a
+	// minute each for teardown and reporting before the server deadline.
+	InvestigationRuntime = 8 * time.Minute
+	InvestigationLease   = 9 * time.Minute
+	QueueDeadline        = 15 * time.Minute
 )
 
 // Keep evidence identities beyond job deletion. An empty backlog suppresses
@@ -368,6 +369,19 @@ func (s *Store) expireInvestigations(ctx context.Context, cutoff time.Time) erro
 		if err != nil && !errors.Is(err, ErrRunNotActive) && !errors.Is(err, ErrNotFound) {
 			return err
 		}
+	}
+	return nil
+}
+
+// The caller holds the run lock. A late heartbeat cannot resurrect a lease
+// even if the periodic sweep hasn't run yet.
+func checkInvestigationLease(ctx context.Context, q querier, id string, now time.Time) error {
+	var expiry string
+	if err := q.QueryRowContext(ctx, "SELECT lease_expires_at FROM runs WHERE id=?", id).Scan(&expiry); err != nil {
+		return err
+	}
+	if expiry <= stamp(now) {
+		return ErrRunNotActive
 	}
 	return nil
 }

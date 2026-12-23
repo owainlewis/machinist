@@ -2539,6 +2539,9 @@ func (s *Store) RenewLease(ctx context.Context, runID string, leaseUntil time.Ti
 				cancel = true
 				return nil
 			}
+			if err := checkInvestigationLease(ctx, tx, run.ID, s.now()); err != nil {
+				return err
+			}
 			if deadline.Before(leaseUntil) {
 				leaseUntil = deadline
 			}
@@ -2588,6 +2591,11 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 		}
 		if run.Status != RunRunning {
 			return ErrRunNotActive
+		}
+		if ticket.Workstream != "" && completion.Status != RunTimedOut && !run.CancelRequested {
+			if err := checkInvestigationLease(ctx, tx, run.ID, s.now()); err != nil {
+				return err
+			}
 		}
 		status := completion.Status
 		if run.CancelRequested {
