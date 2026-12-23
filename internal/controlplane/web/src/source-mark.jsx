@@ -1,5 +1,5 @@
 import React from "react";
-import { CalendarClock, CircleDot, Globe, MessageSquare, SquareKanban, Terminal, Ticket, Webhook, Zap } from "lucide-react";
+import { CalendarClock, CircleDot, Globe, Layers, MessageSquare, SquareKanban, Terminal, Ticket, Webhook, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { sourceLabel } from "./jobs.js";
 
@@ -7,6 +7,7 @@ import { sourceLabel } from "./jobs.js";
 // generic mark until it has its own.
 const icons = {
   web: Globe,
+  workstream: Layers,
   api: Terminal,
   schedule: CalendarClock,
   trigger: Zap,

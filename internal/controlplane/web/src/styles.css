@@ -294,7 +294,7 @@ a.source:hover span { text-decoration: underline; }
 .board-card-title::after { position: absolute; inset: 0; content: ""; }
 .board-card-now { display: flex; flex-direction: column; gap: 3px; width: 100%; min-width: 0; border-top: 1px solid var(--border-subtle); padding-top: 7px; font-size: 11.5px; }
 .board-card-step { overflow-wrap: anywhere; color: var(--info, var(--primary)); font-weight: 500; font-variant-numeric: tabular-nums; }
-.board-card-action { overflow: hidden; color: var(--muted-foreground); font-family: var(--font-mono, ui-monospace, monospace); text-overflow: ellipsis; white-space: nowrap; }
+.board-card-action { font-size: 11.5px; overflow: hidden; color: var(--muted-foreground); font-family: var(--font-mono, ui-monospace, monospace); text-overflow: ellipsis; white-space: nowrap; }
 .board-wait { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; font-size: 12px; color: var(--warning); }
 .board-card .preset-badge { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .board-card-actions { display: flex; padding-top: 4px; }

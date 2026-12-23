@@ -112,8 +112,9 @@ function Investigations({ stream }) {
 }
 
 function Detail({ stream, admin, act, busy }) {
-  const [tab, setTab] = useState("queue");
+  const [selected, setTab] = useState("queue");
   const s = stream;
+  const tab = selected === "jobs" && !s.totals ? "queue" : selected;
   const count = s.open_prs == null || s.open_issues == null ? null : s.open_prs + s.open_issues;
   const minutes = s.every_ns / 60e9;
   const items = (s.items || []).filter(item => tab === "queue" || tab === item.kind);
