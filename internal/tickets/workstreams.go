@@ -31,18 +31,20 @@ type Observation struct {
 	Decision string `json:"decision"`
 }
 type StreamEvent struct {
-	Delivery   *Delivery     `json:"delivery,omitempty"`
-	Regression *Regression   `json:"regression,omitempty"`
-	At         time.Time     `json:"at"`
-	Kind       string        `json:"kind"`
-	Revision   string        `json:"revision"`
-	Objective  string        `json:"objective,omitempty"`
-	Error      string        `json:"error,omitempty"`
-	Changed    []Observation `json:"changed,omitempty"`
-	Removed    []int         `json:"removed,omitempty"`
-	Unchanged  int           `json:"unchanged,omitempty"`
+	Completion *CompletionEvidence `json:"completion,omitempty"`
+	Delivery   *Delivery           `json:"delivery,omitempty"`
+	Regression *Regression         `json:"regression,omitempty"`
+	At         time.Time           `json:"at"`
+	Kind       string              `json:"kind"`
+	Revision   string              `json:"revision"`
+	Objective  string              `json:"objective,omitempty"`
+	Error      string              `json:"error,omitempty"`
+	Changed    []Observation       `json:"changed,omitempty"`
+	Removed    []int               `json:"removed,omitempty"`
+	Unchanged  int                 `json:"unchanged,omitempty"`
 }
 type Workstream struct {
+	Completion     *CompletionEvidence  `json:"completion,omitempty"`
 	Quality        *Quality             `json:"quality,omitempty"`
 	Outcomes       *MonthlyOutcomes     `json:"outcomes,omitempty"`
 	Regressions    []Regression         `json:"regressions,omitempty"`
@@ -158,6 +160,10 @@ func (s *Store) ControlWorkstream(ctx context.Context, w config.Workstream, acti
 	case "resume":
 		query = "paused=0,next_due=?,sequence=sequence+1 WHERE paused=1"
 		args = []any{stamp(now)}
+		if w.Finite() {
+			query += " AND NOT EXISTS(SELECT 1 FROM workstream_completions WHERE name=? AND revision=?)"
+			args = append(args, w.Name, w.Revision())
+		}
 	case "scan":
 		query = "next_due=?,sequence=sequence+1 WHERE paused=0 AND expires<=? AND next_due>?"
 		args = []any{stamp(now), stamp(now), stamp(now)}
@@ -248,6 +254,10 @@ func reconcile(previous []Observation, items []ghclient.QueueItem, e *StreamEven
 // FinishScan fences stale leaders and commits the complete snapshot and its
 // decision log together. Failed observations never retire previous items.
 func (s *Store) FinishScan(ctx context.Context, w config.Workstream, claim string, items []ghclient.QueueItem, failure string) error {
+	return s.FinishObservation(ctx, w, claim, items, failure, nil)
+}
+
+func (s *Store) FinishObservation(ctx context.Context, w config.Workstream, claim string, items []ghclient.QueueItem, failure string, acceptance *Proof) error {
 	if claim == "" {
 		return ErrStreamChanged
 	}
@@ -297,6 +307,11 @@ func (s *Store) FinishScan(ctx context.Context, w config.Workstream, claim strin
 				return err
 			}
 		}
+		if failure == "" && acceptance != nil {
+			if err := s.finishObjective(ctx, q, w, &e, *acceptance); err != nil {
+				return err
+			}
+		}
 		return streamEvent(ctx, q, w, e)
 	})
 }
@@ -319,6 +334,11 @@ func (s *Store) Workstream(ctx context.Context, w config.Workstream, detail bool
 	view.Scanning = parseTimeOrZero(expiry.String).After(now)
 	view.Queued = !view.Paused && !view.Scanning && view.NextDue != nil && !view.NextDue.After(now)
 	view.Stale = view.LastError != "" || view.LastSuccess == nil || now.After(view.LastSuccess.Add(w.Every+ScanTimeout))
+	if w.Finite() {
+		if err = s.readCompletion(ctx, &view, detail, &snapshot); err != nil {
+			return view, err
+		}
+	}
 	if err = json.Unmarshal([]byte(snapshot), &view.Items); err != nil {
 		return view, err
 	}

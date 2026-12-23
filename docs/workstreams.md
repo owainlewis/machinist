@@ -240,3 +240,42 @@ Handwritten rollbacks, gaps between samples and missing markers can go
 undetected. The last sample time is reported separately and no revert rate
 is inferred. Both checks use repository-scoped observation access. They
 cannot create jobs, change a gate or write to GitHub.
+
+## Verify a finite objective
+
+An ongoing Project Maintainer keeps checking even when the queue is empty.
+To finish a migration when its acceptance test passes, configure a separate
+observe-mode definition on a connected repository. Keep the same one-workstream
+limit per repository. Use a GitHub App with observation access and read access
+to Actions. The workflow must run on a schedule on the default branch.
+
+```yaml
+workstreams:
+  - name: retire-v1
+    repo: example/project
+    mode: observe
+    every: 1h
+    objective: Verify all services have moved to API v2.
+    acceptance:
+      name: all-services-v2
+      workflow_id: 123456
+      workflow_path: .github/workflows/migration.yml
+      workflow_blob: "0123456789abcdef0123456789abcdef01234567"
+      job: migration
+      step: check-services
+```
+
+Replace the example identifiers with the reviewed workflow and its Git blob
+ID. The workflow is responsible for checking every service. The controller
+requires the named step and job to succeed in the two most recent distinct
+scheduled runs for the current default-branch commit. It checks the branch
+again after reading the evidence. This grants no write permissions.
+
+If jobs or earlier external actions are still outstanding, the workstream
+stops admitting investigations on a passing scan and tests acceptance again
+on the next scan. Resolve outstanding actions under the original policy before
+changing responsibilities. Completion stops scheduling and preserves the
+proof, UTC time, revision and queue snapshot. The API sets `paused` and
+returns `completion` with links available in the web app. A completed
+revision cannot resume. Change the reviewed objective or check for a new
+revision, then activate it separately.

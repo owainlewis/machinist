@@ -13,6 +13,7 @@ import (
 // Workstream defines an explicitly enrolled repository. The objective never
 // grants authority. Each external action requires its own permission.
 type Workstream struct {
+	Acceptance   RegressionPolicy `yaml:"acceptance,omitempty" json:"acceptance,omitzero"`
 	Delivery     DeliveryPolicy   `yaml:"delivery,omitempty" json:"delivery,omitzero"`
 	Regression   RegressionPolicy `yaml:"regression,omitempty" json:"regression,omitzero"`
 	Investigator string           `yaml:"investigator,omitempty" json:"investigator,omitempty"`
@@ -48,10 +49,16 @@ type RegressionPolicy struct {
 	Close        bool   `yaml:"close" json:"close"`
 }
 
-func (p RegressionPolicy) Valid() bool {
+func (p RegressionPolicy) pinned() bool {
 	return streamName.MatchString(p.Name) && p.WorkflowID > 0 &&
 		workflowFile.MatchString(p.WorkflowPath) && blobSHA.MatchString(p.WorkflowBlob) &&
-		strings.TrimSpace(p.Job) != "" && strings.TrimSpace(p.Step) != "" && (p.File || p.Close)
+		strings.TrimSpace(p.Job) != "" && strings.TrimSpace(p.Step) != ""
+}
+
+func (p RegressionPolicy) Valid() bool { return p.pinned() && (p.File || p.Close) }
+
+func (w Workstream) Finite() bool {
+	return w.Mode == "observe" && w.Acceptance.pinned() && !w.Acceptance.File && !w.Acceptance.Close
 }
 
 var workflowFile = regexp.MustCompile(`^\.github/workflows/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.ya?ml$`)
@@ -88,6 +95,9 @@ func (c Config) ValidateWorkstreams() error {
 			if err != nil || len(labels) != 1 || labels[0] != w.RunnerLabel {
 				return fmt.Errorf("workstreams.%s: investigator requires a lowercase runner_label", w.Name)
 			}
+		}
+		if w.Acceptance != (RegressionPolicy{}) && (c.GitHub.App == nil || !w.Finite()) {
+			return fmt.Errorf("workstreams.%s: acceptance requires observe mode, a pinned read-only workflow and a GitHub App", w.Name)
 		}
 		switch w.Mode {
 		case "observe":

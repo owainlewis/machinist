@@ -192,3 +192,83 @@ func TestDeliveryCapacityCountsOnlyActiveRepairGeneration(t *testing.T) {
 		t.Fatal(room, err)
 	}
 }
+
+func TestFiniteWaitsForInvestigations(t *testing.T) {
+	ctx := t.Context()
+	s := openStore(t)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return now })
+	w := config.Workstream{Name: "migrate", Repo: "owner/repo", Every: time.Hour, Mode: "observe", Objective: "Retire v1", Investigator: "codex", RunnerLabel: "sandbox", Acceptance: config.RegressionPolicy{Name: "v2", WorkflowID: 1, WorkflowPath: ".github/workflows/tests.yml", WorkflowBlob: "0123456789abcdef0123456789abcdef01234567", Job: "test", Step: "migration"}}
+	items := []ghclient.QueueItem{{Kind: "issue", Number: 1, Title: "Migrate", UpdatedAt: now}}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	view := func() Workstream { t.Helper(); v, err := s.Workstream(ctx, w, true); must(err); return v }
+	scan := func(p *Proof) {
+		t.Helper()
+		now = now.Add(time.Hour)
+		claim, err := s.ClaimScan(ctx, w)
+		must(err)
+		must(s.FinishObservation(ctx, w, claim, items, "", p))
+		must(s.AdmitInvestigations(ctx, w))
+	}
+	proof := Proof{Branch: "main", SHA: "1111111111111111111111111111111111111111", Runs: [2]int64{1, 2}, Attempts: [2]int{1, 1}}
+	must(s.ConfigureWorkstreams(ctx, []config.Workstream{w}))
+	must(s.ControlWorkstream(ctx, w, "resume", 0))
+	scan(nil)
+	items = append(items, ghclient.QueueItem{Kind: "issue", Number: 2, Title: "Second", UpdatedAt: now})
+	scan(&proof)
+	v := view()
+	if v.Completion != nil || len(v.Investigations) != 1 || v.History[0].Kind != "settling" {
+		t.Fatal(v)
+	}
+	_, err := s.Cancel(ctx, v.Investigations[0].ID, "test")
+	must(err)
+	_, err = s.q().ExecContext(ctx, "INSERT INTO workstream_delivery(repo,number,head,action,name,ticket,actor,approved,created,result) VALUES(?,42,'abc','merge',?,'t1','app',0,?,'')", w.Repo, w.Name, stamp(now))
+	must(err)
+	scan(&proof)
+	if view().Completion != nil {
+		t.Fatal("finished with pending request")
+	}
+	_, err = s.q().ExecContext(ctx, "UPDATE workstream_delivery SET result='unconfirmed',confirmed=? WHERE name=?", stamp(now), w.Name)
+	must(err)
+	scan(&proof)
+	if view().Completion == nil {
+		t.Fatal("no completion")
+	}
+	must(s.ConfigureWorkstreams(ctx, nil))
+	must(s.ConfigureWorkstreams(ctx, []config.Workstream{w}))
+	now = now.AddDate(0, 3, 0)
+	v = view()
+	if v.Stale || !v.Paused || v.Completion == nil || v.Completion.Proof != proof {
+		t.Fatal(v)
+	}
+	if err := s.ControlWorkstream(ctx, w, "resume", v.Sequence); !errors.Is(err, ErrStreamChanged) {
+		t.Fatal(err)
+	}
+	w.Objective = "Retire v2"
+	must(s.ConfigureWorkstreams(ctx, []config.Workstream{w}))
+	if v = view(); !v.Paused || v.Completion != nil {
+		t.Fatal("new objective inherited completion")
+	}
+	must(s.ControlWorkstream(ctx, w, "resume", v.Sequence))
+	items = []ghclient.QueueItem{{Kind: "pr", Number: 99, Title: "Later work", UpdatedAt: now}}
+	scan(nil)
+	if view().PRs != 1 {
+		t.Fatal("did not scan changed definition")
+	}
+	w.Objective = "Retire v1"
+	must(s.ConfigureWorkstreams(ctx, []config.Workstream{w}))
+	v = view()
+	if v.Completion == nil || v.PRs != 0 || v.Issues != 2 || len(v.Items) != 2 || v.Items[0].Number != 1 || v.LastSuccess == nil || !v.LastSuccess.Equal(v.Completion.At) {
+		t.Fatal("wrong restored queue", v)
+	}
+	summary, err := s.Workstream(ctx, w, false)
+	must(err)
+	if summary.Completion == nil || len(summary.Items) != 0 || summary.PRs != 0 || summary.Issues != 2 {
+		t.Fatal("wrong summary", summary)
+	}
+}
