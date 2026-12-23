@@ -422,7 +422,8 @@ type Run struct {
 
 // NewTicket is one piece of intake. SourceKey makes it idempotent.
 type NewTicket struct {
-	Source string
+	SavedAutomationVersion *time.Time
+	Source                 string
 	// Origin is where the job came from, such as web or linear. Empty works
 	// it out from Source and SourceKey.
 	Origin string
@@ -559,7 +560,7 @@ func openSQLite(path string) (*Store, error) {
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxIdleTime(0)
 	db.SetConnMaxLifetime(0)
-	if _, err = db.Exec(schema + ";" + strings.Join(workstreamSchema, ";") + ";" + strings.Join(investigationSchema, ";") + ";" + strings.Join(regressionSchema, ";") + ";" + strings.Join(deliverySchema, ";") + ";" + strings.Join(qualitySchema, ";") + ";" + strings.Join(completionSchema, ";")); err != nil {
+	if _, err = db.Exec(schema + ";" + strings.Join(workstreamSchema, ";") + ";" + strings.Join(investigationSchema, ";") + ";" + strings.Join(regressionSchema, ";") + ";" + strings.Join(deliverySchema, ";") + ";" + strings.Join(qualitySchema, ";") + ";" + strings.Join(completionSchema, ";") + ";" + strings.Join(managedStreamSchema, ";")); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -1181,6 +1182,14 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 	var ticket Ticket
 	created := false
 	err = s.inTx(ctx, func(tx querier) error {
+		var stream string
+		if request.SavedAutomationVersion != nil {
+			owner, err := s.automationOwner(ctx, tx, strings.TrimPrefix(request.Source, sourceSchedulePrefix), *request.SavedAutomationVersion)
+			if err != nil {
+				return err
+			}
+			stream = owner
+		}
 		existing, err := s.findExistingTicket(ctx, tx, request)
 		if err == nil {
 			ticket = existing
@@ -1201,6 +1210,11 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 		}
 		if err = s.insertTicket(ctx, tx, request, id, runsOn, encodedVars, now); err != nil {
 			return err
+		}
+		if stream != "" {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO workstream_jobs(ticket,stream) VALUES(?,?)", id, stream); err != nil {
+				return err
+			}
 		}
 		created = true
 		ticket, err = loadTicket(ctx, tx, id)
@@ -1457,8 +1471,9 @@ func ticketWhere(filter TicketFilter) (string, []any) {
 		args = append(args, repoArgs...)
 	}
 	if filter.Workstream != "" {
-		clauses = append(clauses, "source=?")
-		args = append(args, streamPrefix+filter.Workstream)
+		clause, arg := streamFilter(filter.Workstream)
+		clauses = append(clauses, clause)
+		args = append(args, arg)
 	}
 	if filter.Source != "" {
 		clauses = append(clauses, "origin=?")
@@ -1495,8 +1510,9 @@ func ticketSummary(ctx context.Context, q querier, repos []string, source, works
 		repoSQL = "1=1"
 	}
 	if workstream != "" {
-		repoSQL += " AND source=?"
-		repoArgs = append(repoArgs, streamPrefix+workstream)
+		clause, arg := streamFilter(workstream)
+		repoSQL += " AND " + clause
+		repoArgs = append(repoArgs, arg)
 	}
 	rows, err := q.QueryContext(ctx, `SELECT state,`+runningTicketExpr+`,COUNT(*) FROM tickets
   WHERE `+repoSQL+` AND (?='' OR origin=?) GROUP BY 1,2`, append(append([]any{}, repoArgs...), source, source)...)

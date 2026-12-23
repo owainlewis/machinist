@@ -15,34 +15,40 @@ import (
 // Automation is an automation created in the web app or API. Automations in
 // factory/automations/*.md live on disk, not here.
 type Automation struct {
-	Name       string            `json:"name"`
-	Repo       string            `json:"repo"`
-	BaseBranch string            `json:"base_branch,omitempty"`
-	Pipeline   string            `json:"pipeline"`
-	Preset     string            `json:"preset"`
-	Prompt     string            `json:"prompt"`
-	Schedule   string            `json:"schedule,omitempty"`
-	Timezone   string            `json:"timezone,omitempty"`
-	Harness    string            `json:"harness,omitempty"`
-	Model      string            `json:"model,omitempty"`
-	RunsOn     []string          `json:"runs_on,omitempty"`
-	Vars       map[string]string `json:"vars,omitempty"`
-	CreatedBy  string            `json:"created_by,omitempty"`
-	CreatedAt  time.Time         `json:"created_at"`
-	UpdatedAt  time.Time         `json:"updated_at"`
+	WorkstreamID     string            `json:"workstream_id,omitempty"`
+	WorkstreamPaused bool              `json:"workstream_paused,omitempty"`
+	Name             string            `json:"name"`
+	Repo             string            `json:"repo"`
+	BaseBranch       string            `json:"base_branch,omitempty"`
+	Pipeline         string            `json:"pipeline"`
+	Preset           string            `json:"preset"`
+	Prompt           string            `json:"prompt"`
+	Schedule         string            `json:"schedule,omitempty"`
+	Timezone         string            `json:"timezone,omitempty"`
+	Harness          string            `json:"harness,omitempty"`
+	Model            string            `json:"model,omitempty"`
+	RunsOn           []string          `json:"runs_on,omitempty"`
+	Vars             map[string]string `json:"vars,omitempty"`
+	CreatedBy        string            `json:"created_by,omitempty"`
+	CreatedAt        time.Time         `json:"created_at"`
+	UpdatedAt        time.Time         `json:"updated_at"`
 }
 
-const automationColumns = `name,repo,COALESCE(base_branch,''),preset,prompt,schedule,timezone,harness,model,COALESCE(runs_on,''),COALESCE(vars,''),created_by,created_at,updated_at`
+const automationColumns = `name,repo,COALESCE(base_branch,''),preset,prompt,schedule,timezone,harness,model,COALESCE(runs_on,''),COALESCE(vars,''),created_by,created_at,updated_at,
+ COALESCE((SELECT stream FROM workstream_members WHERE automation=automations.name),''),
+ COALESCE((SELECT w.paused FROM automation_workstreams w JOIN workstream_members m ON m.stream=w.id WHERE m.automation=automations.name),0)`
 
 func scanAutomation(row scanner) (Automation, error) {
 	var a Automation
+	var paused int
 	var runsOn, rawVars, created, updated string
-	if err := row.Scan(&a.Name, &a.Repo, &a.BaseBranch, &a.Preset, &a.Prompt, &a.Schedule, &a.Timezone, &a.Harness, &a.Model, &runsOn, &rawVars, &a.CreatedBy, &created, &updated); err != nil {
+	if err := row.Scan(&a.Name, &a.Repo, &a.BaseBranch, &a.Preset, &a.Prompt, &a.Schedule, &a.Timezone, &a.Harness, &a.Model, &runsOn, &rawVars, &a.CreatedBy, &created, &updated, &a.WorkstreamID, &paused); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Automation{}, ErrNotFound
 		}
 		return Automation{}, err
 	}
+	a.WorkstreamPaused = paused != 0
 	a.Pipeline = a.Preset
 	a.RunsOn = splitLabels(runsOn)
 	var err error
@@ -84,6 +90,12 @@ func (s *Store) Automation(ctx context.Context, name string) (Automation, error)
 // CreateAutomation saves a new UI-managed automation. It returns
 // ErrAutomationExists when an automation with the same name already exists.
 func (s *Store) CreateAutomation(ctx context.Context, a Automation) (Automation, error) {
+	return s.CreateStreamAutomation(ctx, a, "", 0)
+}
+
+// CreateStreamAutomation commits the schedule and membership together, so
+// even the first occurrence is governed by the workstream's pause state.
+func (s *Store) CreateStreamAutomation(ctx context.Context, a Automation, stream string, sequence int64) (Automation, error) {
 	if err := protocol.ValidateBaseBranch(a.BaseBranch); err != nil {
 		return Automation{}, err
 	}
@@ -100,9 +112,28 @@ func (s *Store) CreateAutomation(ctx context.Context, a Automation) (Automation,
 		return Automation{}, err
 	}
 	now := stamp(s.now())
-	_, err = s.q().ExecContext(ctx,
-		`INSERT INTO automations(name,repo,base_branch,preset,prompt,schedule,timezone,harness,model,runs_on,vars,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		a.Name, a.Repo, a.BaseBranch, pipeline, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, a.CreatedBy, now, now)
+	err = s.inTx(ctx, func(q querier) error {
+		if stream != "" {
+			result, err := q.ExecContext(ctx, `UPDATE automation_workstreams SET sequence=sequence+1 WHERE id=? AND sequence=?`, stream, sequence)
+			if err != nil {
+				return err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				return ErrManagedConflict
+			}
+		}
+		_, err := q.ExecContext(ctx,
+			`INSERT INTO automations(name,repo,base_branch,preset,prompt,schedule,timezone,harness,model,runs_on,vars,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			a.Name, a.Repo, a.BaseBranch, pipeline, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, a.CreatedBy, now, now)
+		if err == nil && stream != "" {
+			_, err = q.ExecContext(ctx, `INSERT INTO workstream_members(stream,automation) VALUES(?,?)`, stream, a.Name)
+		}
+		return err
+	})
 	if err != nil {
 		if isUniqueViolation(err) {
 			return Automation{}, ErrAutomationExists
@@ -149,10 +180,17 @@ func (s *Store) UpdateAutomation(ctx context.Context, a Automation) (Automation,
 // DeleteAutomation deletes a UI-managed automation by name. It reports whether
 // a row was removed.
 func (s *Store) DeleteAutomation(ctx context.Context, name string) (bool, error) {
-	result, err := s.q().ExecContext(ctx, `DELETE FROM automations WHERE name=?`, name)
+	result, err := s.q().ExecContext(ctx, `DELETE FROM automations WHERE name=? AND NOT EXISTS (SELECT 1 FROM workstream_members WHERE automation=?)`, name, name)
 	if err != nil {
 		return false, err
 	}
 	removed, err := result.RowsAffected()
+	if err == nil && removed == 0 {
+		if _, lookupErr := s.Automation(ctx, name); lookupErr == nil {
+			return false, ErrLinkedAutomation
+		} else if !errors.Is(lookupErr, ErrNotFound) {
+			return false, lookupErr
+		}
+	}
 	return removed > 0, err
 }

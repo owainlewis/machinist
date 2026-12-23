@@ -100,7 +100,7 @@ function GateBadge({ ticket }) {
 function JobCard({ ticket, state, showState, progress, now, canRetry = false }) {
   const isGate = state === "waiting";
   const pipelineName = ticket.pipeline || ticket.preset || ticket.agent;
-  const hasPipeline = Boolean(pipelineName);
+  const hasPipeline = pipelineName && pipelineName !== "default";
   const hasFooter = showState || isGate || hasPipeline || Boolean(ticket.pr_number) || Boolean(mergeGateRisk(ticket));
   return <li className="board-card" data-state={state}>
     <div className="board-card-top">
@@ -108,8 +108,8 @@ function JobCard({ ticket, state, showState, progress, now, canRetry = false }) 
       <time dateTime={ticket.updated_at}>{relativeTime(ticket.updated_at)}</time>
     </div>
     {ticket.workstream && <a className="board-card-action" href={"#/workstreams/" + ticket.workstream}>{ticket.workstream}</a>}
-    <a className="board-card-title" href={jobHref(ticket.id)}>{ticket.title || ticket.id}</a>
-    {state === "running" && progress?.runner && <span className="board-card-action" title={progress.runner}>{progress.runner}</span>}
+    <a className="board-card-title" title={pipelineName ? "Pipeline: " + pipelineName : undefined} href={jobHref(ticket.id)}>{ticket.title || ticket.id}</a>
+    {state === "running" && progress?.runner && !progress.step && !progress.action && <span className="board-card-action" title={progress.runner}>{progress.runner}</span>}
     {state === "running" && progress && (progress.step || progress.action) && <NowDoing job={progress} now={now} />}
     {isGate && <span className="board-wait">{ticket.gate?.message || "Approval required"}</span>}
     {state === "needs_you" && <span className="board-wait">{reviewReason(ticket)}</span>}
@@ -544,11 +544,14 @@ export function JobsPage({ tickets, workstream = "", runners = [], loaded, error
         {canRun && <Button asChild><a href="#/new" title="New job (n)"><Plus className="size-4" aria-hidden="true" />New job</a></Button>}
       </div>
     </header>
-    {workstream && <div className="page-note">Workstream · <a className="link-button" href={"#/workstreams/" + workstream}>{workstream}</a> · <a className="link-button" href="#/jobs">Show all jobs</a></div>}
+    {workstream && <div className="page-note"><a className="link-button" href={"#/workstreams/" + workstream}>{workstream.startsWith("ws.") ? "Back to workstream" : workstream}</a> · <a className="link-button" href="#/jobs">Show all jobs</a></div>}
     {pageError && <ErrorBanner message={pageError} onRetry={controlled ? onRetry : retryFetch} retrying={retrying} />}
     {coldLoading && <JobsSkeleton view={view} />}
-    {isLoaded && !hasAnyJobs && !pageError && (workstream ? <p className="empty">No investigations yet.</p> : <JobsEmpty canRun={canRun} />)}
-    {isLoaded && hasAnyJobs && <JobFilters counts={counts} sources={sources} source={source} repos={knownRepos} selectedRepos={repos} quick={quick} onSource={changeSource} onRepos={changeRepos} onQuick={changeQuick} />}
+    {isLoaded && !hasAnyJobs && !pageError && (workstream ? <p className="empty">{workstream.startsWith("ws.") ? "No jobs yet." : "No investigations yet."}</p> : <JobsEmpty canRun={canRun} />)}
+    {isLoaded && hasAnyJobs && <details className="board-filters" open={view === "list" || Boolean(source || quick || repos.length)}>
+      <summary>Filters{(source || quick || repos.length > 0) && <span> · {Number(Boolean(source)) + Number(Boolean(quick)) + repos.length} active</span>}</summary>
+      <JobFilters counts={counts} sources={sources} source={source} repos={knownRepos} selectedRepos={repos} quick={quick} onSource={changeSource} onRepos={changeRepos} onQuick={changeQuick} />
+    </details>}
     {isLoaded && <div className="page-updating" data-refreshing={showRefreshing || undefined}>
       {hasAnyJobs && shownCount === 0 && <p className="empty">No jobs match these filters. <button type="button" className="link-button" onClick={() => { changeSource(""); changeRepos([]); changeQuick(""); }}>{workstream ? "Clear filters" : "Show all jobs"}</button></p>}
       {shownCount > 0 && (view === "board"

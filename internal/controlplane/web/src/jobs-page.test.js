@@ -266,7 +266,11 @@ test("Board cards and List rows show Low, Medium, and High merge-gate risk badge
   assert.equal(highBadge.textContent, "High");
 
   const plainCard = cardByTitle("Plain queued job");
-  assert.equal(plainCard.querySelector(".preset-badge")?.textContent, "default", "queued card shows its preset badge");
+  assert.equal(plainCard.querySelector(".preset-badge"), null);
+  assert.equal(plainCard.querySelector(".board-card-title").title, "Pipeline: default");
+  assert.equal(document.querySelector(".board-filters").open, false);
+  await act(async () => document.querySelector(".board-filters summary").click());
+  assert.equal(document.querySelector(".board-filters").open, true);
   assert.equal(plainCard.querySelector(".pr-chip"), null);
   assert.equal(plainCard.querySelector(".risk-badge"), null);
 

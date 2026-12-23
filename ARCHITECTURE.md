@@ -13,15 +13,15 @@ PostgreSQL (`DATABASE_URL`). It never runs a step. Runners dial out to the contr
 runner behind a firewall needs no inbound route. On Cloud Run, a database `leader_leases` table
 ensures only one control-plane revision runs periodic background loops during rolling deploys.
 
-The UI has six top-level sections:
+Primary navigation has three destinations, Overview, Workstreams and Board. Related tools remain addressable directly.
 
-- **Dashboard:** counts (including waiting approval gates), rates, tokens, and cost from
+- **Overview** shows workstreams and pending decisions. Its metrics link opens the dashboard with counts (including waiting approval gates), rates, tokens, and cost from
   `GET /api/v1/stats`.
-- **Jobs:** the default board (**Queued**, **Running**, **Verifying**, **Needs you**, **Done**)
+- **Board** shows jobs by state (**Queued**, **Running**, **Verifying**, **Needs you**, **Done**)
   and a paginated list. Auto-merging pull requests waiting on CI appear in **Verifying**. Jobs
   paused at an approval gate (`waiting`, with a `Gate` badge) and pull requests waiting for a
-  person (`Needs you`) appear in **Needs you**. Board cards display each job's pipeline badge.
-- **Workstreams:** ongoing responsibilities, objectives, scan health and decisions for each connected repository with a configured maintainer.
+  person (`Needs you`) appear in **Needs you**. Cards show the pipeline badge for non-default pipelines.
+- **Workstreams** groups saved automations by goal and shows file-based Project Maintainer checks. App-managed IDs start with `ws.` so they cannot collide with a configured name. At admission the store checks the saved automation and parent pause state and records job membership in the same transaction. The separate membership table keeps ordinary jobs out of the investigation runner protocol.
 - **Automations:** saved and scheduled jobs from the database or `factory/automations/`, with
   optional cron schedules, pipeline `vars`, `runs_on`, and harness or model overrides.
 - **Runners:** online runners, their labels and harnesses, busy slots, and queue wait times.

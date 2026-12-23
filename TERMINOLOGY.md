@@ -18,7 +18,8 @@ the job, the job keeps its ID and gets a new run.
 | Harness | The program that runs an agent, such as Claude Code, Codex, Pi or Antigravity. |
 | Model | The language model the harness uses. An agent can leave this choice to the harness. |
 | Prompt | Instructions or context sent to an agent. Distinguish the job prompt supplied by the caller from the agent's standing instructions. |
-| Automation | A saved job definition that can run on demand or on a schedule. |
+| Workstream | A goal with an ongoing record of work and results. It can group several saved automations or run a configured Project Maintainer. |
+| Automation | A saved job definition that can run on demand or on its own schedule. It can belong to one workstream. |
 
 ## What happens during execution
 

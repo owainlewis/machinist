@@ -19,7 +19,7 @@ const pages = {
 };
 
 // SettingsPage shows how Machinist is configured, one topic a page, beside a
-// side nav. Non-admins only see Factory and My Account.
+// side nav. Non-admins can access Factory, My Account and Runners.
 export function SettingsPage({ page, setup, me, role = "admin", onSignedOut, onSetupChange }) {
   const allowed = visibleSettingsPages(role);
   const allowedSet = new Set(allowed.map(([name]) => name));
@@ -41,6 +41,7 @@ export function SettingsPage({ page, setup, me, role = "admin", onSignedOut, onS
         {name === "overview" && missing && <span className="nav-dot" aria-label="Setup needs attention" />}
         {name === "factory" && outdatedFactory && <span className="nav-dot" aria-label="Factory files are out of date" />}
       </a>)}
+      <a className="settings-nav-item" href="#/runners">Runners</a>
     </nav>
     <div className="settings-body">
       <Page key={resolvedPage} setup={setup} me={me} role={role} onSignedOut={onSignedOut} onChange={onSetupChange} />

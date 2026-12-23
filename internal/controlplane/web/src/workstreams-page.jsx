@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
-import { ArrowLeft, ChevronRight, CircleDot, GitPullRequest, History, Layers, Pause, Play, RefreshCw } from "lucide-react";
+import { ArrowLeft, ChevronRight, CircleDot, GitPullRequest, History, Layers, Pause, Play, Plus, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { api, SignedOutError } from "./api.js";
 import { relativeTime } from "./display.jsx";
+import { boardOf, runningTickets, ticketsPath, reviewReason } from "./jobs.js";
+import { ManagedDetail, StreamEditor } from "./managed-stream.jsx";
 import "./workstreams.css";
 
 const endpoint = "/api/v1/workstreams";
@@ -26,43 +28,60 @@ function permission(stream) {
 }
 
 function Health({ stream }) {
-  const status = stream.completion ? "Completed" : stream.paused ? "Paused" : stream.scanning ? "Scanning" : stream.last_error ? "Incomplete"
+  const status = stream.completion ? "Completed" : stream.paused ? "Paused" : stream.automations ? "Active" : stream.scanning ? "Scanning" : stream.last_error ? "Incomplete"
     : !stream.last_success ? "Awaiting scan" : stream.stale ? "Stale" : "Healthy";
   return <span className="stream-state" data-health={status}>{status}</span>;
 }
 
-function Overview({ streams, admin }) {
+function Overview({ streams, admin, management, home, board, runners, create }) {
+  const jobs = board && boardOf(board.tickets, runningTickets(runners));
+  const attention = streams.filter(s => !s.paused && !s.completion && (s.last_error || s.stale));
+  const active = streams.filter(s => !s.paused && !s.completion);
   return <>
-    <header className="page-head"><h1>Workstreams</h1></header>
+    <header className="page-head">
+      <h1>{home ? "Overview" : "Workstreams"}</h1>
+      <div className="page-actions">
+        <a className="stream-back" href={home ? "#/dashboard" : "#/automations"}>{home ? "View metrics" : "All automations"}</a>
+        {admin && management && <Button onClick={create}><Plus size={15} />New workstream</Button>}
+      </div>
+    </header>
+    {home && jobs && <>
+      <div className="workspace-summary">
+        <a href="#/workstreams"><span>Active workstreams</span><strong>{active.length}</strong></a>
+        <a href="#/jobs"><span>Running jobs</span><strong>{jobs.running.length}</strong></a>
+        <a href="#/jobs"><span>Queued jobs</span><strong>{jobs.queued.length}</strong></a>
+        <a href="#/jobs"><span>Verifying</span><strong>{jobs.verifying.length}</strong></a>
+      </div>
+      <section className="attention">
+        <h2>Needs attention <span>{jobs.needs_you.length + attention.length}</span></h2>
+        {!attention.length && !jobs.needs_you.length && <p className="page-note">No pending approvals or overdue checks.</p>}
+        {attention.map(s => <a key={s.name} href={"#/workstreams/" + s.name}><strong>{s.title || s.name}</strong><span>{s.last_error || "Overdue check"}</span><ChevronRight size={14} /></a>)}
+        {jobs.needs_you.map(({ticket: t, state}) => <a key={t.id} href={"#/jobs/" + encodeURIComponent(t.id)}>
+          <strong>{t.title || t.id}</strong><span>{t.repo} · {state === "waiting" ? t.gate?.message || "Approval required" : reviewReason(t)}</span><ChevronRight size={14} />
+        </a>)}
+      </section>
+      <div className="stream-heading"><h2>Workstreams</h2><a className="stream-back" href="#/workstreams">View all <ChevronRight size={14} /></a></div>
+    </>}
     {!streams.length && <section className="panel stream-empty">
       <Layers size={20} aria-hidden="true" />
-      <h2>Project Maintainer</h2>
-      <p className="page-note">Watch a repository’s open pull requests and issues. Each scan records what changed and what to check next.</p>
-      {admin ? <>
-        <p className="page-note">Add a connected repository to <code>workstreams</code> in <code>config.yaml</code>, then run <code>machinist reload</code>. New workstreams start paused.</p>
-        <pre>{example}</pre>
-      </> : <p className="page-note">An administrator can set up the first workstream.</p>}
+      <h2>Give Machinist a goal</h2>
+      <p className="page-note">A workstream brings automations together around a goal. Each automation runs on its own schedule and creates jobs you can follow on the board.</p>
+      {!admin && <p className="page-note">An administrator can set up the first workstream.</p>}
+      {admin && !management && <p className="page-note">This server only supports workstreams defined in <code>config.yaml</code>.</p>}
     </section>}
     {streams.length > 0 && <ul className="stream-index">
-      {streams.map(s => <li key={s.name}>
+      {(home ? streams.slice(0, 5) : streams).map(s => <li key={s.name}>
         <a href={"#/workstreams/" + s.name}>
-          <div><strong>{s.name}</strong><p>{s.repo} · {permission(s)}</p></div>
+          <div><strong>{s.title || s.name}</strong><p>{s.automations ? s.automations.length + (s.automations.length === 1 ? " automation" : " automations") : s.repo + " · " + permission(s)}</p></div>
           <div className="stream-objective">{s.objective}</div>
-          <div><Health stream={s} /><p>{s.completion ? "Finished" : "Last success"} <Stamp value={s.completion ? s.completion.at : s.last_success} fallback={s.completion ? "unknown" : "pending"} /></p></div>
-          <div className="stream-count">{s.last_success ? <>{s.stale && "Last known · "}{s.open_prs} {s.open_prs === 1 ? "PR" : "PRs"} · {s.open_issues} {s.open_issues === 1 ? "issue" : "issues"}</> : "Coverage unknown"}</div>
+          <div><Health stream={s} />{!s.automations && <p>{s.completion ? "Finished" : "Last success"} <Stamp value={s.completion ? s.completion.at : s.last_success} fallback={s.completion ? "unknown" : "pending"} /></p>}</div>
+          <div className="stream-count">{s.automations ? <>{s.jobs} {s.jobs === 1 ? "job" : "jobs"} · {s.failed} failed</> : s.last_success ? <>{s.stale && "Last known · "}{s.open_prs} {s.open_prs === 1 ? "PR" : "PRs"} · {s.open_issues} {s.open_issues === 1 ? "issue" : "issues"}</> : "Coverage unknown"}</div>
           <ChevronRight size={15} aria-hidden="true" />
         </a>
       </li>)}
     </ul>}
   </>;
 }
-
-const example = `workstreams:
-  - name: maintainer
-    repo: example/project
-    objective: Keep the open queue moving.
-    mode: observe
-    every: 1h`;
 
 function Subject({ item, repo }) {
   const pr = item.kind === "pr";
@@ -270,6 +289,7 @@ function Detail({ stream, admin, act, busy }) {
     <section className="stream-brief">
       <div><strong>{s.acceptance ? "Finite objective" : "Project Maintainer"}</strong> · {s.repo} · <code title={s.revision}>{s.revision?.slice(0, 8)}</code></div>
       <p>{s.objective}</p>
+      {admin && <small className="page-note">Managed in config.yaml. Edit or remove the definition there, then run machinist reload.</small>}
       {s.totals && <div className="investigation-header"><span>{s.totals.active} active · {s.totals.recommendations} recommendations · {s.totals.failed} failed</span>
         <a className="link-button" href={"#/jobs?workstream=" + s.name}>Open board</a></div>}
       <dl>
@@ -312,7 +332,9 @@ function Detail({ stream, admin, act, busy }) {
   </>;
 }
 
-export default function WorkstreamsPage({ name, role, onSignedOut }) {
+export default function WorkstreamsPage({ name, role, home = false, runners = [], onSignedOut }) {
+  const [editing, setEditing] = useState(null);
+  const [board, setBoard] = useState(null);
   const path = name ? endpoint + "/" + encodeURIComponent(name) : endpoint;
   const [data, setData] = useState(null);
   const [failure, setFailure] = useState("");
@@ -328,9 +350,13 @@ export default function WorkstreamsPage({ name, role, onSignedOut }) {
     let timer;
     async function poll() {
       try {
-        const result = await api(path, { signal });
+        const [result, snapshot] = await Promise.all([
+          api(path, { signal }),
+          home ? api(ticketsPath({ doneLimit: 1 }), { signal }) : null,
+        ]);
         if (signal.aborted) return;
         setData(result);
+        setBoard(snapshot);
         setFailure("");
       } catch (err) {
         if (signal.aborted) return;
@@ -342,15 +368,20 @@ export default function WorkstreamsPage({ name, role, onSignedOut }) {
     }
     poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [path, refresh, posting, onSignedOut]);
+  }, [path, home, refresh, posting, onSignedOut]);
 
-  async function act(action) {
+  async function act(action, target = data) {
     if (busy || failure || role !== "admin") return;
     setBusy(true);
     setPosting(true);
     setActionError("");
     try {
-      await api(path + "/" + action, { method: "POST", body: { revision: data.revision, sequence: data.sequence } });
+      if (action === "delete") {
+        await api(path, { method: "DELETE", body: { sequence: target.sequence } });
+        window.location.hash = "#/workstreams";
+        return;
+      }
+      await api(path + "/" + action, { method: "POST", body: { revision: target.revision, sequence: target.sequence } });
     } catch (err) {
       if (err instanceof SignedOutError) { onSignedOut(); return; }
       setActionError(err.message);
@@ -359,12 +390,18 @@ export default function WorkstreamsPage({ name, role, onSignedOut }) {
     retry();
   }
 
+  const admin = role === "admin";
+  if (editing && admin) return <StreamEditor stream={editing} onClose={() => { setEditing(null); retry(); }} onSignedOut={onSignedOut} />;
   return <div className="page streams">
     {(actionError || failure) && <ErrorBanner message={failure || actionError} onRetry={() => { setActionError(""); retry(); }} />}
     {!data && !failure && <div role="status" className="skeleton skeleton-page-title"><span className="sr-only">Loading workstreams</span></div>}
     {!data && name && failure && <a href="#/workstreams">Back to Workstreams</a>}
-    {data && (name
+    {data && (name && data.automations
+      ? <ManagedDetail stream={data} admin={admin} role={role} busy={busy || Boolean(failure)} onSignedOut={onSignedOut}
+          edit={() => setEditing(data)} act={act} refresh={retry} runners={runners} health={<Health stream={data} />} />
+      : name
       ? <Detail stream={data} admin={role === "admin"} act={act} busy={busy || Boolean(failure) || !data.revision || data.sequence == null} />
-      : <Overview streams={data.workstreams || []} admin={role === "admin"} />)}
+      : <Overview streams={data.workstreams || []} admin={admin} management={data.management} home={home} board={board}
+          runners={runners} create={() => setEditing({})} />)}
   </div>;
 }

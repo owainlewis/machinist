@@ -1,4 +1,44 @@
-# Project Maintainer
+# Workstreams
+
+A workstream groups work around a goal. For example, a project maintainer
+might triage issues hourly, review incoming pull requests every morning and
+check dependencies weekly. Each automation keeps its own prompt, schedule,
+repository and pipeline. The goal describes the intent for the team. It does
+not modify prompts or grant permissions.
+
+## Manage a workstream in the app
+
+1. As an admin, open **Workstreams** and choose **New workstream**.
+2. Give it a name and a goal. Select any unlinked automations saved in the
+   app. A saved automation can belong to one workstream at a time.
+3. Choose **Create workstream**. New workstreams start paused. You can add
+   more with **New automation**, or link existing ones with **Edit workstream**.
+4. Choose **Resume** to allow manual and scheduled runs. Each occurrence
+   uses the normal job queue. **Open board** shows only this workstream's jobs.
+
+Pausing blocks new automation runs. It leaves existing jobs alone, including
+their normal retries and approval gates. Missed scheduled occurrences coalesce
+on resume. Unlinking an automation or confirming deletion of its workstream
+keeps the automation and clears its schedule so it cannot restart by itself.
+Re-enable a schedule from **Workstreams → All automations**. Existing jobs
+stay on the board. Results count retained jobs from the time they were created,
+including jobs from automations subsequently unlinked.
+
+The workstreams API lists both kinds of workstream. Admins can send a name
+(`title`), goal (`objective`) and array of saved automation names (`automations`)
+to `POST /api/v1/workstreams`. Use the returned `name` as the stable ID.
+Send the current `sequence` on `PUT` with all three fields, on `DELETE`,
+or to `POST /api/v1/workstreams/{name}/pause` or `/resume`. Add a new
+automation atomically with `POST /api/v1/workstreams/{name}/automations?sequence=N`
+and the normal automation body. A stale write returns 409. Refresh before
+trying again. Read access permits viewing jobs and goals.
+
+## Project Maintainer from configuration
+
+The built-in Project Maintainer has a reviewed repository policy. Edit or
+remove its definition in `config.yaml` and reload. The web app can control
+checks but cannot change that policy. File-based automations also stay in Git.
+
 
 A workstream gives Machinist a lasting responsibility for a repository. In
 **observe** mode the control plane periodically reads the open pull requests

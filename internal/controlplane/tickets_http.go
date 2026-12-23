@@ -41,7 +41,7 @@ func writeTicketError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
-	case errors.Is(err, tickets.ErrManagedRegression), errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
+	case errors.Is(err, tickets.ErrManagedConflict), errors.Is(err, tickets.ErrManagedPaused), errors.Is(err, tickets.ErrLinkedAutomation), errors.Is(err, tickets.ErrManagedRegression), errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
 		writeError(w, http.StatusConflict, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -1035,7 +1035,17 @@ func (s *Server) createAutomation(w http.ResponseWriter, r *http.Request, tokenN
 		return
 	}
 	automation.CreatedBy = tokenName
-	created, err := s.store.CreateAutomation(r.Context(), automation)
+	var created tickets.Automation
+	if stream := r.PathValue("name"); stream != "" {
+		seq, parseErr := strconv.ParseInt(r.URL.Query().Get("sequence"), 10, 64)
+		if parseErr != nil {
+			writeError(w, http.StatusBadRequest, errors.New("workstream sequence required"))
+			return
+		}
+		created, err = s.store.CreateStreamAutomation(r.Context(), automation, stream, seq)
+	} else {
+		created, err = s.store.CreateAutomation(r.Context(), automation)
+	}
 	if err != nil {
 		if errors.Is(err, tickets.ErrAutomationExists) {
 			writeError(w, http.StatusConflict, err)

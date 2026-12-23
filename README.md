@@ -146,19 +146,21 @@ pipelines. Steps run headless; a job pauses only when its pipeline defines an ex
 [approval gate](docs/factory.md#approval-gates). When an agent has to guess, it lists each guess
 under **Assumptions** in the pull request.
 
-After setup, Machinist opens on **Jobs** and remembers your board or list preference.
+After setup, Machinist opens on **Overview**. Check what needs attention, give a
+**Workstream** a goal, or follow individual jobs on the **Board**. Machinist remembers your board or list preference.
 Press **⌘K** or **Ctrl K** to search across repositories by title, repository or job ID.
 Press Enter to open the first match. The search includes jobs outside the current filters and page.
 
 | Page | What it does |
 | --- | --- |
-| Dashboard | Three views (**Overview**, **Models**, and **Spending**) over 7, 14, or 30 days: time to merge, human touches, waiting gate count, pull requests opened and merged, success rate, run and wait times, per-harness/model comparisons, daily spend, cost per merged pull request, and tokens |
-| Jobs | Every job as a 5-column board (**Queued**, **Running**, **Verifying**, **Needs you**, **Done**) or paginated list, with source (`Web`, `API`, `Schedule`, `Trigger`, `GitHub`, `Linear`), repository, pipeline, pull request, state (`Waiting` with a `Gate` badge for approval gates, `Waiting for CI`, or `Needs you`), and merge-gate risk badge (`Low`, `Medium`, `High`) |
-| Workstreams | Review each Project Maintainer objective, the last complete queue and recent decisions. Admins can pause, resume or request a check. [Setup and permissions](docs/workstreams.md) |
-| Automations | Saved and scheduled jobs from the database or `factory/automations/`. Create, edit, and run them on demand, as-is or with one-off prompt, harness, model, `runs_on`, or pipeline input overrides |
+| Overview | Running and queued jobs, approvals and workstreams that need attention |
+| Overview → View metrics | Three views (**Overview**, **Models**, and **Spending**) over 7, 14, or 30 days: time to merge, human touches, waiting gate count, pull requests opened and merged, success rate, run and wait times, per-harness/model comparisons, daily spend, cost per merged pull request, and tokens |
+| Board | Every job as a 5-column board (**Queued**, **Running**, **Verifying**, **Needs you**, **Done**) or paginated list, with source (`Web`, `API`, `Schedule`, `Trigger`, `GitHub`, `Linear`), repository, pipeline, pull request, state (`Waiting` with a `Gate` badge for approval gates, `Waiting for CI`, or `Needs you`), and merge-gate risk badge (`Low`, `Medium`, `High`) |
+| Workstreams | Create a goal, link saved automations, and see their jobs together. Inspect Project Maintainer checks and decisions. [Setup and permissions](docs/workstreams.md) |
+| Workstreams → All automations | Saved and scheduled jobs from the database or `factory/automations/`. Create, edit, and run them on demand, as-is or with one-off prompt, harness, model, `runs_on`, or pipeline input overrides |
 | New job | Pick a repository, choose a pipeline (with fields for any declared pipeline `inputs`), write a prompt, and start a job |
 | Job | One job: result, **Gate** panel when `Waiting` (showing details and **Approve** / **Deny** controls), merge-gate verdict and reason, parent and triggered child job links, prompt, steps and their status (including `Waiting` and `Held`), and every run with live step output. **Run again** starts an ended job again |
-| Runners | Each runner (`local`, `docker`, `docker (runsc)`, or `kubernetes`), its labels, harnesses, busy slots, and queue wait times |
+| Settings → Runners | Each runner (`local`, `docker`, `docker (runsc)`, or `kubernetes`), its labels, harnesses, busy slots, and queue wait times |
 | Settings | Setup checks (`Overview`), projects (repositories), GitHub App and auto-merge mode (`GitHub`), Linear, tokens (including `read` and `run` scopes), team and invites, pipelines and agents, and account |
 
 To stop a job, call `POST /machinist/jobs/{id}/cancel`. To run an ended job again, call

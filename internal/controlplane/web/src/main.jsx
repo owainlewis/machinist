@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { CalendarClock, ChartColumn, Layers, LoaderCircle, LogOut, Rows3, Server, Settings2 } from "lucide-react";
+import { House, Layers, LoaderCircle, LogOut, Rows3, Settings2 } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
 import { RouteErrorBoundary } from "@/components/ui/route-error-boundary";
 import { cn } from "@/lib/utils";
@@ -26,7 +26,7 @@ const SettingsPage = lazy(() => import("./settings-page.jsx").then(m => ({ defau
 const pollMillis = 2000;
 const emptyStatus = { runners: [], queue: null };
 const defaultAuthStatus = { methods: [], token_signin_enabled: true };
-const navigation = [["jobs", Rows3, "Jobs"], ["workstreams", Layers, "Workstreams"], ["dashboard", ChartColumn, "Dashboard"], ["automations", CalendarClock, "Automations"], ["runners", Server, "Runners"]];
+const navigation = [["overview", House, "Overview"], ["workstreams", Layers, "Workstreams"], ["jobs", Rows3, "Board"]];
 
 // followRedirect moves an old address, such as #/setup, to where it lives now,
 // in place, so Back does not return to it. It returns the hash to show.
@@ -41,7 +41,7 @@ async function loadStatus() {
   return { runners: runners.runners, queue: runners.queue };
 }
 
-const bootNavWidths = ["74px", "42px", "86px", "60px", "58px"];
+const bootNavWidths = ["74px", "86px", "42px"];
 
 function AppBootSkeleton() {
   return <div className="app-shell">
@@ -226,7 +226,7 @@ function App() {
 
   if (!session.checked) return <AppBootSkeleton />;
   if (!session.signedIn) return <SignIn authStatus={authStatus} error={bootError} onRetry={checkSession} onSignedIn={checkSession} />;
-  const active = route.view === "job" || route.view === "new" ? "jobs" : route.view;
+  const active = ({ job: "jobs", new: "jobs", automations: "workstreams", dashboard: "overview", runners: "settings" })[route.view] || route.view;
   const user = session.me?.user;
   const handle = user ? `@${user.github_login}` : session.me?.token_name;
 
@@ -256,7 +256,7 @@ function App() {
     <main className="app-main">
       <RouteErrorBoundary resetKey={`${route.view}:${route.jobID || route.page || ""}`}>
         <Suspense fallback={<PageRouteSkeleton />}>
-          {route.view === "workstreams" && <WorkstreamsPage key={route.page || ""} name={route.page} role={role} onSignedOut={signedOut} />}
+          {(route.view === "workstreams" || route.view === "overview") && <WorkstreamsPage key={route.view + "/" + (route.page || "")} home={route.view === "overview"} runners={status.runners} name={route.page} role={role} onSignedOut={signedOut} />}
           {route.view === "jobs" && <JobsPage key={route.workstream || ""} workstream={route.workstream} runners={status.runners} role={role} onSignedOut={signedOut} />}
           {route.view === "automations" && <AutomationsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
           {route.view === "new" && role !== "viewer" && <NewJobPage key={route.retryID || "new"} role={role} retryID={route.retryID} onSignedOut={signedOut} />}

@@ -203,4 +203,41 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
   assert.equal(signedOut, 1);
   await render("admin");
   assert.equal(signedOut, 2);
+
+  const managed = { name: "ws.0123456789abcdef", title: "Support", objective: "Handle issues", automations: ["one", "two"], paused: true, sequence: 4, jobs: 0 };
+  assert.equal(routeFromHash("#/workstreams/" + managed.name).page, managed.name);
+  assert.equal(routeFromHash("#/jobs?workstream=" + managed.name).workstream, managed.name);
+  const writes = [];
+  globalThis.fetch = async (path, options) => {
+    if (options.method !== "GET") {
+      writes.push([path, options.method, JSON.parse(options.body)]);
+      return new Response(null, { status: 204 });
+    }
+    if (path.endsWith("/automations")) return Response.json({ automations: [
+      { name: "one", workstream_id: managed.name, editable: true },
+      { name: "two", workstream_id: managed.name, editable: true },
+      { name: "file", editable: false }, { name: "other", editable: true, workstream_id: "elsewhere" },
+    ] });
+    if (path.includes("/tickets")) return Response.json({ tickets: [] });
+    return Response.json(path.endsWith(managed.name) ? managed : { workstreams: [managed], management: true });
+  };
+  await render("viewer", managed.name);
+  assert.equal(button("Edit workstream"), undefined);
+  assert.equal(button("Delete workstream"), undefined);
+  await render("admin");
+  assert.ok(button("New workstream"));
+  await render("admin", managed.name);
+  assert.equal(button("Run").disabled, true);
+  await act(async () => button("Edit workstream").click());
+  const choices = document.querySelectorAll(".stream-choices input");
+  assert.equal(choices.length, 2);
+  await act(async () => choices[0].click());
+  assert.match(document.body.textContent, /manual only: one/);
+  await act(async () => button("Save changes").click());
+  assert.deepEqual(writes[0], ["/api/v1/workstreams/" + managed.name, "PUT",
+    { title: "Support", objective: "Handle issues", automations: ["two"], sequence: 4 }]);
+  await act(async () => button("Delete workstream").click());
+  assert.equal(writes.length, 1);
+  await act(async () => button("Confirm deletion").click());
+  assert.deepEqual(writes[1], ["/api/v1/workstreams/" + managed.name, "DELETE", { sequence: 4 }]);
 });

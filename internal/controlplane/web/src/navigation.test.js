@@ -99,6 +99,8 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   await type("#token", "good");
   await act(async () => document.querySelector("form button").click());
 
+  await eventually(() => assert.equal(document.querySelector(".streams h1")?.textContent, "Overview"));
+  await act(async () => document.querySelector('nav a[href="#/jobs"]').click());
   // Jobs open as a board, and the List button shows the same jobs as rows.
   await eventually(() => assert.ok(document.querySelector(".board-card")));
   assert.equal(document.querySelector("h1").textContent, "Jobs");
@@ -114,7 +116,7 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   await eventually(() => assert.deepEqual([...finder.querySelectorAll("a")].map(a => a.hash), ["#/jobs/t_old"]));
   await act(async () => finder.querySelector("button").click());
   assert.equal(finder.open, false);
-  assert.deepEqual([...document.querySelectorAll("nav a")].map(link => link.textContent), ["Jobs", "Workstreams", "Dashboard", "Automations", "Runners"]);
+  assert.deepEqual([...document.querySelectorAll("nav a")].map(link => link.textContent), ["Overview", "Workstreams", "Board"]);
   assert.ok(document.querySelector('.sidebar-foot a[aria-label="Settings"]'));
   assert.deepEqual([...document.querySelectorAll(".range button")].map(btn => btn.textContent), ["Board", "List"]);
   assert.deepEqual([...document.querySelectorAll(".board-column-head")].map(head => head.textContent), ["Queued0", "Running0", "Verifying0", "Needs you0", "Done2"]);
@@ -122,7 +124,7 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   await eventually(() => assert.ok(document.querySelector("table.jobs tbody tr")));
   assert.equal(localStorage.getItem("machinist-jobs-view"), "list");
   assert.deepEqual([...document.querySelectorAll(".job-title")].map(cell => cell.textContent), ["Center the toasts", "An older job"]);
-  assert.equal(document.querySelector('nav a[aria-current="page"]').textContent, "Jobs");
+  assert.equal(document.querySelector('nav a[aria-current="page"]').textContent, "Board");
 
   await act(async () => document.querySelector('a[href="#/jobs/t_new"]').click());
   await eventually(() => assert.equal(document.querySelector("h1").textContent, "Center the toasts"));
@@ -176,7 +178,7 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   await act(async () => document.querySelector('.page-head a[href="#/new"]').click());
   await eventually(() => assert.ok(document.querySelector("#new-job-pipeline")));
   assert.equal(document.querySelector("h1").textContent, "New job");
-  assert.equal(document.querySelector('nav a[aria-current="page"]').textContent, "Jobs");
+  assert.equal(document.querySelector('nav a[aria-current="page"]').textContent, "Board");
   assert.equal(document.querySelector("#new-job-pipeline").value, "coding", "the default pipeline is chosen");
   assert.equal(document.querySelector("#new-job-repo").value, "owner/repo");
   assert.equal(document.querySelector("#new-job-pipeline-about p").textContent, "Implement the prompt and open a pull request.");
