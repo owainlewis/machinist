@@ -363,7 +363,7 @@ How pause and resume work:
    `details` file. Unlike failure checkpoints, if a gate checkpoint exceeds `4 MiB` or the git
    snapshot fails, the run fails immediately instead of parking an unresumable job. Otherwise the
    runner frees its slot, deletes its workspace, and the control plane moves the job to `waiting`.
-2. **Notifications and visibility:** Waiting jobs appear in the Board's **Review** column with a
+2. **Notifications and visibility:** Waiting jobs appear in the Board's **Needs you** column with a
    `Gate` badge, increment the Dashboard's waiting count, and show a **Gate** panel on the job
    page (displaying `message`, `details` in a safe `<pre>` block, timeout info, and **Approve** /
    **Deny** controls with an optional reason). If `notify.webhook` is set, Machinist posts an alert

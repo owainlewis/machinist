@@ -775,14 +775,14 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       </div>
       <div className="job-actions">
         <State value={state} />
-        {canRun && finished && <RunAgain ticketID={ticket.id} fromStep={retryStep} onDone={onChange} onSignedOut={onSignedOut} />}
-        {canRun && state === "failed" && <RetryAsNewJob ticketID={ticket.id} reason={failure} />}
+        {canRun && !ticket.workstream && finished && <RunAgain ticketID={ticket.id} fromStep={retryStep} onDone={onChange} onSignedOut={onSignedOut} />}
+        {canRun && !ticket.workstream && state === "failed" && <RetryAsNewJob ticketID={ticket.id} reason={failure} />}
         {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}
         {isAdmin && finished && <DeleteJob ticketID={ticket.id} onSignedOut={onSignedOut} />}
       </div>
     </header>
     <dl className="job-facts">
-      <div><dt>Source</dt><dd className="job-source"><Source source={ticket.source} />{original && <a href={original} target="_blank" rel="noreferrer">{sourceLinkText(original)}<ArrowUpRight className="size-3.5" aria-hidden="true" /></a>}</dd></div>
+      <div><dt>Source</dt><dd className="job-source">{ticket.workstream ? <a href={"#/workstreams/" + ticket.workstream}>{ticket.workstream}</a> : <Source source={ticket.source} />}{original && <a href={original} target="_blank" rel="noreferrer">{sourceLinkText(original)}<ArrowUpRight className="size-3.5" aria-hidden="true" /></a>}</dd></div>
       {parentID && <div><dt>Parent job</dt><dd><a className="job-parent-link" href={jobHref(parentID)}>{parentID}</a></dd></div>}
       <div><dt>Repository</dt><dd>{ticket.repo}</dd></div>
       {ticket.base_branch && <div><dt>Base branch</dt><dd><code>{ticket.base_branch}</code></dd></div>}

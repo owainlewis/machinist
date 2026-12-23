@@ -1,13 +1,13 @@
 import { defaultSettingsPage, settingsPages, visibleSettingsPages } from "./settings.js";
 
-const pages = new Set(["dashboard", "jobs", "automations", "new", "runners"]);
+const pages = new Set(["overview", "dashboard", "workstreams", "jobs", "automations", "new", "runners"]);
 const settingsPageNames = new Set(settingsPages.map(([page]) => page));
 const legacySettingsPages = new Map([
   ["presets", "factory"],
   ["pipelines", "factory"],
 ]);
 
-// #/dashboard shows the numbers and is where the app opens, #/jobs lists jobs, #/jobs/<id> opens one, #/automations
+// #/dashboard shows the numbers, #/jobs opens the board, #/jobs/<id> opens one, #/automations
 // lists automations, #/new starts a job, #/runners lists runners and #/settings/<page> shows one page of settings.
 export function routeFromHash(hash, role = "admin") {
   const withQuery = hash.replace(/^#\//, "");
@@ -16,7 +16,19 @@ export function routeFromHash(hash, role = "admin") {
     const retryID = new URLSearchParams(withQuery.slice(4)).get("retry") || "";
     return retryID ? { view: "new", jobID: "", retryID } : { view: "new", jobID: "" };
   }
-  const value = withQuery;
+  if (withQuery.startsWith("jobs?")) {
+    const workstream = new URLSearchParams(withQuery.slice(5)).get("workstream") || "";
+    return /^(?:[a-z][a-z0-9_-]{0,62}|ws\.[a-f0-9]{16})$/.test(workstream)
+      ? { view: "jobs", jobID: "", workstream }
+      : { view: "jobs", jobID: "" };
+  }
+  const value = withQuery || "overview";
+  if (value.startsWith("workstreams/")) {
+    const page = value.slice("workstreams/".length);
+    return /^(?:[a-z][a-z0-9_-]{0,62}|ws\.[a-f0-9]{16})$/.test(page)
+      ? { view: "workstreams", page, jobID: "" }
+      : { view: "workstreams", jobID: "" };
+  }
   if (value.startsWith("jobs/") && value.slice(5)) {
     try {
       return { view: "job", jobID: decodeURIComponent(value.slice(5)) };

@@ -41,7 +41,7 @@ func writeTicketError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
-	case errors.Is(err, tickets.ErrManagedRegression), errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
+	case errors.Is(err, tickets.ErrManagedConflict), errors.Is(err, tickets.ErrManagedPaused), errors.Is(err, tickets.ErrLinkedAutomation), errors.Is(err, tickets.ErrManagedRegression), errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
 		writeError(w, http.StatusConflict, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -69,7 +69,13 @@ func (s *Server) createTicket(w http.ResponseWriter, r *http.Request, tokenName 
 
 func (s *Server) listTickets(w http.ResponseWriter, r *http.Request, _ string) {
 	query := r.URL.Query()
+	search := query.Get("q")
+	if !utf8.ValidString(search) || len(search) > 512 || strings.ContainsRune(search, 0) {
+		writeError(w, http.StatusBadRequest, errors.New("search must be valid UTF-8 up to 512 bytes without null characters"))
+		return
+	}
 	filter := tickets.TicketFilter{
+		Search:     search,
 		Repos:      query["repo"],
 		Source:     query.Get("source"),
 		Workstream: query.Get("workstream"),
@@ -908,18 +914,19 @@ func (s *Server) listAutomations(w http.ResponseWriter, r *http.Request, _ strin
 }
 
 type automationRequest struct {
-	Name       string            `json:"name"`
-	Repo       string            `json:"repo"`
-	BaseBranch string            `json:"base_branch,omitempty"`
-	Pipeline   string            `json:"pipeline"`
-	Preset     string            `json:"preset"`
-	Prompt     string            `json:"prompt"`
-	Schedule   string            `json:"schedule"`
-	Timezone   string            `json:"timezone"`
-	Harness    string            `json:"harness"`
-	Model      string            `json:"model"`
-	RunsOn     []string          `json:"runs_on,omitempty"`
-	Vars       map[string]string `json:"vars,omitempty"`
+	ExpectedUpdatedAt time.Time         `json:"expected_updated_at"`
+	Name              string            `json:"name"`
+	Repo              string            `json:"repo"`
+	BaseBranch        string            `json:"base_branch,omitempty"`
+	Pipeline          string            `json:"pipeline"`
+	Preset            string            `json:"preset"`
+	Prompt            string            `json:"prompt"`
+	Schedule          string            `json:"schedule"`
+	Timezone          string            `json:"timezone"`
+	Harness           string            `json:"harness"`
+	Model             string            `json:"model"`
+	RunsOn            []string          `json:"runs_on,omitempty"`
+	Vars              map[string]string `json:"vars,omitempty"`
 }
 
 func (s *Server) resolveConnectedRepo(r *http.Request, repo string) (string, error) {
@@ -1029,7 +1036,17 @@ func (s *Server) createAutomation(w http.ResponseWriter, r *http.Request, tokenN
 		return
 	}
 	automation.CreatedBy = tokenName
-	created, err := s.store.CreateAutomation(r.Context(), automation)
+	var created tickets.Automation
+	if stream := r.PathValue("name"); stream != "" {
+		seq, parseErr := strconv.ParseInt(r.URL.Query().Get("sequence"), 10, 64)
+		if parseErr != nil {
+			writeError(w, http.StatusBadRequest, errors.New("workstream sequence required"))
+			return
+		}
+		created, err = s.store.CreateStreamAutomation(r.Context(), automation, stream, seq)
+	} else {
+		created, err = s.store.CreateAutomation(r.Context(), automation)
+	}
 	if err != nil {
 		if errors.Is(err, tickets.ErrAutomationExists) {
 			writeError(w, http.StatusConflict, err)
@@ -1058,6 +1075,7 @@ func (s *Server) updateAutomation(w http.ResponseWriter, r *http.Request, tokenN
 		writeError(w, status, err)
 		return
 	}
+	automation.UpdatedAt = req.ExpectedUpdatedAt
 	updated, err := s.store.UpdateAutomation(r.Context(), automation)
 	if err != nil {
 		writeTicketError(w, err)

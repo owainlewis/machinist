@@ -10,10 +10,10 @@ test("every page has one heading in the shared page frame", async () => {
   }
 });
 
-test("mobile navigation holds exactly the five pages", async () => {
+test("mobile navigation holds exactly three destinations", async () => {
   const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
   assert.match(styles, /\.app-sidebar nav \{ position: fixed;[^}]*bottom: 0;/);
-  assert.match(styles, /grid-template-columns: repeat\(5, minmax\(0, 1fr\)\); gap: 0;/);
+  assert.match(styles, /grid-template-columns: repeat\(3, minmax\(0, 1fr\)\); gap: 0;/);
   assert.match(styles, /padding-bottom: calc\(4\.15rem \+ env\(safe-area-inset-bottom\)\)/);
 });
 
@@ -91,6 +91,18 @@ test("dashboard stat tile sparklines render as a clipped, subtle, full-width bac
   assert.match(styles, /\.sparkline-stop-top \{[^}]*stop-color: var\(--info\);[^}]*stop-opacity: \.16;/);
   assert.match(styles, /\.sparkline-stop-bottom \{[^}]*stop-color: var\(--info\);[^}]*stop-opacity: \.02;/);
   assert.match(styles, /\.sparkline polyline \{[^}]*stroke: var\(--info\);[^}]*stroke-opacity: \.36;/);
+});
+
+test("the app and browser tab share a black-and-white mark independent of the accent", async () => {
+  const read = path => readFile(new URL(path, import.meta.url), "utf8");
+  const [brand, page, icon, styles] = await Promise.all([
+    read("./components/ui/brand.jsx"), read("../index.html"), read("../public/favicon.svg"), read("./styles.css"),
+  ]);
+  assert.match(brand, /<img [^>]*src="\/favicon\.svg"/);
+  assert.match(page, /rel="icon" href="\/favicon\.svg"/);
+  assert.deepEqual(new Set([...icon.matchAll(/fill="([^"]+)"/g)].map(match => match[1])), new Set(["#fff", "#000"]));
+  assert.doesNotMatch(icon, /opacity/);
+  assert.doesNotMatch(styles, /\.sign-in\s*\{[^}]*--primary\s*:/);
 });
 
 test("sign-in OAuth button uses defined theme tokens and styles.css has no undefined CSS variables", async () => {

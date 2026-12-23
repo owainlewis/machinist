@@ -36,6 +36,7 @@ function AutomationRow({ automation, running, now, canRun, confirmingDelete, del
     <td className="automation-name">
       <div className="automation-name-cell">
         <strong>{automation.name}</strong>
+        {automation.workstream_id && <a className="link-button" href={"#/workstreams/" + automation.workstream_id}>Workstream</a>}
         {!automation.editable && <span className="automation-source-tag" title="Defined in factory/automations/">File</span>}
       </div>
     </td>
@@ -55,7 +56,7 @@ function AutomationRow({ automation, running, now, canRun, confirmingDelete, del
         : <span className="automation-manual">Manual</span>}
     </td>
     <td className="automation-due">
-      {scheduled
+      {automation.workstream_paused ? "Paused" : scheduled
         ? <><time dateTime={automation.next_due} title={dueAt || undefined}>{formatNextDue(automation.next_due, now)}</time>{dueAt && <span className="automation-due-at">{dueAt}</span>}</>
         : <span className="automation-never">—</span>}
     </td>
@@ -81,7 +82,7 @@ function AutomationRow({ automation, running, now, canRun, confirmingDelete, del
             <Button type="button" variant="outline" size="sm" disabled={deleting} onClick={onCancelDelete}>Cancel</Button>
           </>
           : <>
-            <Button type="button" variant="outline" size="sm" onClick={() => onRun(automation)} aria-label={`Run ${automation.name}`}>
+            <Button type="button" variant="outline" size="sm" disabled={automation.workstream_paused} onClick={() => onRun(automation)} aria-label={`Run ${automation.name}`}>
               <Play className="size-3.5" aria-hidden="true" />
               Run
             </Button>
@@ -89,7 +90,7 @@ function AutomationRow({ automation, running, now, canRun, confirmingDelete, del
               <button type="button" className="icon-button" onClick={() => onEdit(automation)} aria-label={`Edit ${automation.name}`} title="Edit automation">
                 <Pencil className="size-3.5" aria-hidden="true" />
               </button>
-              <button type="button" className="icon-button automation-delete-button" onClick={() => onAskDelete(automation.name)} aria-label={`Delete ${automation.name}`} title="Delete automation">
+              <button type="button" className="icon-button automation-delete-button" disabled={Boolean(automation.workstream_id)} onClick={() => onAskDelete(automation.name)} aria-label={`Delete ${automation.name}`} title="Delete automation">
                 <Trash2 className="size-3.5" aria-hidden="true" />
               </button>
             </>}
@@ -249,7 +250,7 @@ function useModalFocusTrap(dialogRef, { initialFocusRef, pending, onClose }) {
   }, [dialogRef, pending]);
 }
 
-function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved, onSignedOut }) {
+export function AutomationEditorDialog({ automation, workstream, onlineHarnesses = new Set(), onClose, onSaved, onSignedOut }) {
   const editing = Boolean(automation);
   const savedPipeline = automation?.pipeline || automation?.preset || automation?.agent || "";
   const { options, loading: optionsLoading, loadError, retrying: optionsRetrying, retry: retryOptions } = useEditorOptions(onSignedOut);
@@ -315,9 +316,13 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
     setPending(true);
     setError("");
     try {
-      const path = editing ? automationPath(automation.name) : "/api/v1/automations";
+      const path = editing ? automationPath(automation.name) : workstream
+        ? "/api/v1/workstreams/" + workstream.name + "/automations?sequence=" + workstream.sequence
+        : "/api/v1/automations";
       const method = editing ? "PUT" : "POST";
-      await api(path, { method, body: automationPayload(form, { includeName: !editing, pipelineInputs: selectedPipeline ? declaredInputs : undefined }) });
+      const body = automationPayload(form, { includeName: !editing, pipelineInputs: selectedPipeline ? declaredInputs : undefined });
+      if (automation?.updated_at) body.expected_updated_at = automation.updated_at;
+      await api(path, { method, body });
       if (!mounted.current) return;
       onSaved?.();
       onClose();
@@ -491,7 +496,7 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
   </div>;
 }
 
-function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, onSignedOut }) {
+export function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, onSignedOut }) {
   const savedPipeline = automation.pipeline || automation.preset || automation.agent || "";
   const { options, loading: optionsLoading, loadError, retrying: optionsRetrying, retry: retryOptions } = useEditorOptions(onSignedOut);
   const [repo, setRepo] = useState(automation.repo || "");
@@ -856,6 +861,7 @@ export function AutomationsPage({ runners = [], role = "admin", onSignedOut }) {
   const running = new Set(progress.keys());
 
   return <div className="page automations-page">
+    <a className="link-button" href="#/workstreams">← Workstreams</a>
     <header className="page-head">
       <h1>Automations</h1>
       {canRun && <div className="page-actions">

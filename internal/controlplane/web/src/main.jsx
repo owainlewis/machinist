@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { CalendarClock, ChartColumn, LoaderCircle, LogOut, Rows3, Server, Settings2 } from "lucide-react";
+import { House, Layers, LoaderCircle, LogOut, Rows3, Settings2 } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
 import { RouteErrorBoundary } from "@/components/ui/route-error-boundary";
 import { cn } from "@/lib/utils";
@@ -11,8 +11,10 @@ import { clearSettingsCache, defaultSettingsPage } from "./settings.js";
 import { settingsNeedAttention, shouldOpenSetup } from "./setup.js";
 import { isNewJobShortcut } from "./shortcuts.js";
 import { SignIn } from "./sign-in.jsx";
+import { JobSearch } from "./job-search.jsx";
 import "./styles.css";
 
+const WorkstreamsPage = lazy(() => import("./workstreams-page.jsx"));
 const AutomationsPage = lazy(() => import("./automations-view.jsx").then(m => ({ default: m.AutomationsPage })));
 const DashboardPage = lazy(() => import("./dashboard-page.jsx").then(m => ({ default: m.DashboardPage })));
 const JobPage = lazy(() => import("./job-page.jsx").then(m => ({ default: m.JobPage })));
@@ -24,7 +26,7 @@ const SettingsPage = lazy(() => import("./settings-page.jsx").then(m => ({ defau
 const pollMillis = 2000;
 const emptyStatus = { runners: [], queue: null };
 const defaultAuthStatus = { methods: [], token_signin_enabled: true };
-const navigation = [["dashboard", ChartColumn, "Dashboard"], ["jobs", Rows3, "Jobs"], ["automations", CalendarClock, "Automations"], ["runners", Server, "Runners"], ["settings", Settings2, "Settings"]];
+const navigation = [["overview", House, "Overview"], ["workstreams", Layers, "Workstreams"], ["jobs", Rows3, "Board"]];
 
 // followRedirect moves an old address, such as #/setup, to where it lives now,
 // in place, so Back does not return to it. It returns the hash to show.
@@ -39,7 +41,7 @@ async function loadStatus() {
   return { runners: runners.runners, queue: runners.queue };
 }
 
-const bootNavWidths = ["74px", "42px", "86px", "60px", "58px"];
+const bootNavWidths = ["74px", "86px", "42px"];
 
 function AppBootSkeleton() {
   return <div className="app-shell">
@@ -73,7 +75,7 @@ function AppBootSkeleton() {
           </div>
         </div>
         <div className="board" aria-hidden="true">
-          {[2, 2, 1, 2].map((count, colIndex) => <div key={colIndex} className="board-column">
+          {[2, 2, 1, 1, 2].map((count, colIndex) => <div key={colIndex} className="board-column">
             <div className="board-column-head">
               <span className="skeleton skeleton-label" style={{ width: "68px" }} />
               <span className="skeleton skeleton-dot" />
@@ -224,17 +226,22 @@ function App() {
 
   if (!session.checked) return <AppBootSkeleton />;
   if (!session.signedIn) return <SignIn authStatus={authStatus} error={bootError} onRetry={checkSession} onSignedIn={checkSession} />;
-  const active = route.view === "job" || route.view === "new" ? "jobs" : route.view;
+  const active = ({ job: "jobs", new: "jobs", automations: "workstreams", dashboard: "overview", runners: "settings" })[route.view] || route.view;
   const user = session.me?.user;
   const handle = user ? `@${user.github_login}` : session.me?.token_name;
 
   return <div className="app-shell">
     <aside className="app-sidebar">
       <Brand />
+      <JobSearch onSignedOut={signedOut} />
       <nav className="primary-nav" aria-label="Primary">
-        {navigation.map(([page, Icon, label]) => <a key={page} href={page === "settings" ? settingsHref(defaultSettingsPage(role)) : `#/${page}`} aria-current={active === page ? "page" : undefined} className={cn("nav-item", active === page && "nav-item-active")}><Icon aria-hidden="true" /><span>{label}</span>{page === "settings" && isAdmin && settingsNeedAttention(setup) && <span className="nav-dot" aria-label="Settings need attention" />}</a>)}
+        {navigation.map(([page, Icon, label]) => <a key={page} href={`#/${page}`} aria-current={active === page ? "page" : undefined} className={cn("nav-item", active === page && "nav-item-active")}><Icon aria-hidden="true" /><span>{label}</span></a>)}
       </nav>
       <div className="sidebar-foot">
+        <a className={cn("nav-item", active === "settings" && "nav-item-active")} href={settingsHref(defaultSettingsPage(role))} aria-current={active === "settings" ? "page" : undefined} aria-label="Settings">
+          <Settings2 aria-hidden="true" /><span>Settings</span>
+          {isAdmin && settingsNeedAttention(setup) && <span className="nav-dot" aria-label="Settings need attention" />}
+        </a>
         {handle && <a className="sidebar-user" href={settingsHref("account")}>
           {user?.avatar_url && <img className="sidebar-avatar" src={user.avatar_url} alt="" width="20" height="20" />}
           <span className="sidebar-user-name">{handle}</span>
@@ -249,7 +256,8 @@ function App() {
     <main className="app-main">
       <RouteErrorBoundary resetKey={`${route.view}:${route.jobID || route.page || ""}`}>
         <Suspense fallback={<PageRouteSkeleton />}>
-          {route.view === "jobs" && <JobsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
+          {(route.view === "workstreams" || route.view === "overview") && <WorkstreamsPage key={route.view + "/" + (route.page || "")} home={route.view === "overview"} runners={status.runners} name={route.page} role={role} onSignedOut={signedOut} />}
+          {route.view === "jobs" && <JobsPage key={route.workstream || ""} workstream={route.workstream} runners={status.runners} role={role} onSignedOut={signedOut} />}
           {route.view === "automations" && <AutomationsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
           {route.view === "new" && role !== "viewer" && <NewJobPage key={route.retryID || "new"} role={role} retryID={route.retryID} onSignedOut={signedOut} />}
           {route.view === "job" && <JobPage key={route.jobID} jobID={route.jobID} role={role} onSignedOut={signedOut} />}

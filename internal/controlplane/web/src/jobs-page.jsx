@@ -9,7 +9,7 @@ import { State, relativeTime, useNow } from "./display.jsx";
 import {
   boardColumns, boardDoneLimit, boardOf, filterJobs, formatDuration, jobState, listPageSize,
   mergeGateRisk, newestFirst, normalizeRepos, orderSources, paginationOf, quickCounts, quickFilters,
-  repoFilterLabel, reposOf, runningJobs, sourceLabel, sourcesOf, ticketsPath,
+  repoFilterLabel, reposOf, reviewReason, runningJobs, sourceLabel, sourcesOf, ticketsPath,
 } from "./jobs.js";
 import { PRChip } from "./pr-chip.jsx";
 import { RetryAction } from "./retry-job.jsx";
@@ -100,15 +100,19 @@ function GateBadge({ ticket }) {
 function JobCard({ ticket, state, showState, progress, now, canRetry = false }) {
   const isGate = state === "waiting";
   const pipelineName = ticket.pipeline || ticket.preset || ticket.agent;
-  const hasPipeline = Boolean(pipelineName);
+  const hasPipeline = pipelineName && pipelineName !== "default";
   const hasFooter = showState || isGate || hasPipeline || Boolean(ticket.pr_number) || Boolean(mergeGateRisk(ticket));
   return <li className="board-card" data-state={state}>
     <div className="board-card-top">
       <span className="board-card-repo"><Source source={ticket.source} compact /><span>{ticket.repo}</span></span>
       <time dateTime={ticket.updated_at}>{relativeTime(ticket.updated_at)}</time>
     </div>
-    <a className="board-card-title" href={jobHref(ticket.id)}>{ticket.title || ticket.id}</a>
+    {ticket.workstream && <a className="board-card-action" href={"#/workstreams/" + ticket.workstream}>{ticket.workstream}</a>}
+    <a className="board-card-title" title={pipelineName ? "Pipeline: " + pipelineName : undefined} href={jobHref(ticket.id)}>{ticket.title || ticket.id}</a>
+    {state === "running" && progress?.runner && !progress.step && !progress.action && <span className="board-card-action" title={progress.runner}>{progress.runner}</span>}
     {state === "running" && progress && (progress.step || progress.action) && <NowDoing job={progress} now={now} />}
+    {isGate && <span className="board-wait">{ticket.gate?.message || "Approval required"}</span>}
+    {state === "needs_you" && <span className="board-wait">{reviewReason(ticket)}</span>}
     {hasFooter && <div className="board-card-foot">
       {showState && <State value={state} />}
       {isGate && <GateBadge ticket={ticket} />}
@@ -116,7 +120,7 @@ function JobCard({ ticket, state, showState, progress, now, canRetry = false }) 
       <PRChip ticket={ticket} />
       <RiskBadge ticket={ticket} />
     </div>}
-    {canRetry && state === "failed" && <div className="board-card-actions"><RetryAction ticket={ticket} /></div>}
+    {canRetry && !ticket.workstream && state === "failed" && <div className="board-card-actions"><RetryAction ticket={ticket} /></div>}
   </li>;
 }
 
@@ -135,7 +139,7 @@ function JobBoard({ tickets, running, progress, doneTotal, onViewList, canRetry 
         <h2 id={`board-${column.key}`} className="board-column-head"><span className="board-column-name"><span className="board-dot" data-column={column.key} aria-hidden="true" />{column.label}</span><span className="board-count">{count}</span></h2>
         {cards.length
           ? <ul className="board-cards">{cards.map(job => <JobCard key={job.ticket.id} {...job} showState={column.key === "done" || job.state === "waiting_for_ci"} progress={progress.get(job.ticket.id)} now={now} canRetry={canRetry} />)}</ul>
-          : <p className="board-empty">None</p>}
+          : <p className="board-empty">No jobs</p>}
         {column.key === "done" && cappedDone && <div className="board-column-foot">
           <span className="board-column-summary">Showing {cards.length} of {totalDone}</span>
           <button type="button" className="board-view-all" onClick={onViewList}>View all in List</button>
@@ -240,6 +244,7 @@ function JobFilters({ counts, sources, source, repos, selectedRepos, quick, onSo
 const boardSkeletonCards = [
   [["92px", "86%"], ["108px", "72%"]],
   [["84px", "82%"], ["96px", "68%"]],
+  [["78px", "64%"]],
   [["100px", "78%"]],
   [["88px", "84%"], ["104px", "74%"], ["92px", "66%"]],
 ];
@@ -336,11 +341,11 @@ function JobsEmpty({ canRun }) {
   </section>;
 }
 
-export function JobsPage({ tickets, runners = [], loaded, error, role = "admin", onSignedOut, onRetry, pageSize = listPageSize }) {
+export function JobsPage({ tickets, workstream = "", runners = [], loaded, error, role = "admin", onSignedOut, onRetry, pageSize = listPageSize }) {
   const controlled = tickets !== undefined;
   const [view, setView] = useState(savedView);
   const [source, setSource] = useState("");
-  const [repos, setRepos] = useState(savedRepos);
+  const [repos, setRepos] = useState(() => workstream ? [] : savedRepos());
   const [quick, setQuick] = useState("");
   const [page, setPage] = useState(0);
   const [fetched, setFetched] = useState({ queryKey: "", view: null, tickets: [], total: 0, offset: 0, hasMore: false, doneTotal: null, counts: null, sources: null, repos: null });
@@ -355,7 +360,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   const fetchedLoadedRef = useRef(false);
   const viewCacheRef = useRef(new Map());
 
-  const queryKey = `${view}|${source}|${JSON.stringify(repos)}|${quick}|${page}|${pageSize}`;
+  const queryKey = `${workstream}|${view}|${source}|${JSON.stringify(repos)}|${quick}|${page}|${pageSize}`;
 
   const retryFetch = useCallback(async () => {
     if (!loaderRef.current) return;
@@ -372,7 +377,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     let stopped = false;
     let timer;
     let initialDone = false;
-    const path = ticketsPath({ view, source, repos, quick, page, pageSize, doneLimit: boardDoneLimit });
+    const path = ticketsPath({ view, workstream, source, repos, quick, page, pageSize, doneLimit: boardDoneLimit });
     const cached = viewCacheRef.current.get(queryKey);
     if (cached) setFetched(cached);
     if (fetchedLoadedRef.current) setRefreshing(true);
@@ -424,7 +429,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     };
     load();
     return () => { stopped = true; loaderRef.current = null; loader.cancel(); window.clearTimeout(timer); };
-  }, [controlled, queryKey, view, source, repos, quick, page, pageSize]);
+  }, [controlled, queryKey, view, workstream, source, repos, quick, page, pageSize]);
 
   const progress = runningJobs(runners);
   const running = new Set(progress.keys());
@@ -444,7 +449,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   function changeRepos(next) {
     const chosen = normalizeRepos(next);
     setRepos(chosen);
-    saveRepos(chosen);
+    if (!workstream) saveRepos(chosen);
     setPage(0);
   }
 
@@ -494,6 +499,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   } else {
     const activeList = activeFetched.tickets;
     counts = activeFetched.counts || quickCounts(activeList, source, running);
+    if (counts.succeeded != null) counts = { ...counts, done: counts.succeeded };
     sources = activeFetched.sources || sourcesOf(activeList);
     knownRepos = latestRepos ?? (activeFetched.repos ? normalizeRepos(activeFetched.repos) : reposOf(activeList));
     boardTickets = activeList;
@@ -538,12 +544,16 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
         {canRun && <Button asChild><a href="#/new" title="New job (n)"><Plus className="size-4" aria-hidden="true" />New job</a></Button>}
       </div>
     </header>
+    {workstream && <div className="page-note"><a className="link-button" href={"#/workstreams/" + workstream}>{workstream.startsWith("ws.") ? "Back to workstream" : workstream}</a> · <a className="link-button" href="#/jobs">Show all jobs</a></div>}
     {pageError && <ErrorBanner message={pageError} onRetry={controlled ? onRetry : retryFetch} retrying={retrying} />}
     {coldLoading && <JobsSkeleton view={view} />}
-    {isLoaded && !hasAnyJobs && !pageError && <JobsEmpty canRun={canRun} />}
-    {isLoaded && hasAnyJobs && <JobFilters counts={counts} sources={sources} source={source} repos={knownRepos} selectedRepos={repos} quick={quick} onSource={changeSource} onRepos={changeRepos} onQuick={changeQuick} />}
+    {isLoaded && !hasAnyJobs && !pageError && (workstream ? <p className="empty">{workstream.startsWith("ws.") ? "No jobs yet." : "No investigations yet."}</p> : <JobsEmpty canRun={canRun} />)}
+    {isLoaded && hasAnyJobs && <details className="board-filters" open={view === "list" || Boolean(source || quick || repos.length)}>
+      <summary>Filters{(source || quick || repos.length > 0) && <span> · {Number(Boolean(source)) + Number(Boolean(quick)) + repos.length} active</span>}</summary>
+      <JobFilters counts={counts} sources={sources} source={source} repos={knownRepos} selectedRepos={repos} quick={quick} onSource={changeSource} onRepos={changeRepos} onQuick={changeQuick} />
+    </details>}
     {isLoaded && <div className="page-updating" data-refreshing={showRefreshing || undefined}>
-      {hasAnyJobs && shownCount === 0 && <p className="empty">No jobs match these filters. <button type="button" className="link-button" onClick={() => { changeSource(""); changeRepos([]); changeQuick(""); }}>Show all jobs</button></p>}
+      {hasAnyJobs && shownCount === 0 && <p className="empty">No jobs match these filters. <button type="button" className="link-button" onClick={() => { changeSource(""); changeRepos([]); changeQuick(""); }}>{workstream ? "Clear filters" : "Show all jobs"}</button></p>}
       {shownCount > 0 && (view === "board"
         ? <JobBoard tickets={boardTickets} running={running} progress={progress} doneTotal={boardDoneTotal} onViewList={() => choose("list")} canRetry={role !== "viewer"} />
         : <JobList jobs={listJobs} running={running} pagination={pagination} onPrev={() => goToPage(page - 1)} onNext={() => goToPage(page + 1)} />)}

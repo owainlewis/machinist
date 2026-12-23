@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { boardDoneLimit, boardOf, failureReason, filterJobs, formatDuration, isFinished, isWaitingForCI, linkParts, listPageSize, jobState, mergeGate, mergeGateDecision, mergeGateRisk, newestFirst, noPullRequest, orderSources, paginationOf, prChip, prLink, prState, prSummary, normalizeRepos, quickCounts, repoFilterLabel, reposOf, runningJobs, runningTickets, sourceLabel, sourceLink, sourceLinkText, sourcesOf, stateLabels, ticketsPath } from "./jobs.js";
+import { boardDoneLimit, boardOf, failureReason, filterJobs, formatDuration, isFinished, isWaitingForCI, linkParts, listPageSize, jobState, mergeGate, mergeGateDecision, mergeGateRisk, newestFirst, noPullRequest, orderSources, paginationOf, prChip, prLink, prState, prSummary, normalizeRepos, quickCounts, repoFilterLabel, reposOf, reviewReason, runningJobs, runningTickets, sourceLabel, sourceLink, sourceLinkText, sourcesOf, stateLabels, ticketsPath } from "./jobs.js";
 
 test("ticket states read as the UI's job states, keeping waiting and pr_ready distinct from done", () => {
   assert.equal(jobState({ state: "working" }), "queued");
@@ -51,7 +51,7 @@ test("helpers", () => {
   assert.equal(formatDuration(undefined), "");
 });
 
-test("the board puts each job in Queued, Running, Review or Done", () => {
+test("the board puts each job in Queued, Running, Verifying, Needs you or Done", () => {
   const at = minutes => new Date(Date.UTC(2026, 10, 19, 12, minutes)).toISOString();
   const tickets = [
     { id: "q_new", state: "working", created_at: at(5), updated_at: at(5) },
@@ -67,7 +67,8 @@ test("the board puts each job in Queued, Running, Review or Done", () => {
   ];
   const board = boardOf(tickets, new Set(["r"]));
   assert.deepEqual(board.queued.map(job => job.ticket.id), ["q_old", "q_new"], "the next to run is on top");
-  assert.deepEqual(board.running.map(job => [job.ticket.id, job.state]), [["ci", "waiting_for_ci"], ["r", "running"]]);
+  assert.deepEqual(board.running.map(job => [job.ticket.id, job.state]), [["r", "running"]]);
+  assert.deepEqual(board.verifying.map(job => [job.ticket.id, job.state]), [["ci", "waiting_for_ci"]]);
   assert.deepEqual(board.needs_you.map(job => [job.ticket.id, job.state]), [["held", "needs_you"], ["gate", "waiting"], ["review", "needs_you"]]);
   assert.deepEqual(board.done.map(job => [job.ticket.id, job.state]), [["bad", "failed"], ["ok", "done"], ["stop", "cancelled"]]);
 });
@@ -164,13 +165,13 @@ test("quick filters pick jobs by state, and count within the source", () => {
   const running = new Set(["run"]);
   const pick = quick => filterJobs(tickets, { quick }, running).map(job => job.id);
   assert.deepEqual(pick("running"), ["run"]);
-  assert.deepEqual(pick("done"), ["review", "merged"]);
+  assert.deepEqual(pick("done"), ["merged"]);
   assert.deepEqual(pick("failed"), ["bad"]);
   assert.deepEqual(pick("needs_person"), ["gate", "review"]);
   assert.deepEqual(pick("cancelled"), ["stop"]);
-  assert.deepEqual(filterJobs(tickets, { source: "linear", quick: "done" }, running).map(job => job.id), ["review"]);
-  assert.deepEqual(quickCounts(tickets, "", running), { running: 1, done: 2, failed: 1, needs_person: 2, cancelled: 1 });
-  assert.deepEqual(quickCounts(tickets, "linear", running), { running: 1, done: 1, failed: 0, needs_person: 2, cancelled: 0 });
+  assert.deepEqual(filterJobs(tickets, { source: "linear", quick: "done" }, running).map(job => job.id), []);
+  assert.deepEqual(quickCounts(tickets, "", running), { running: 1, done: 1, failed: 1, needs_person: 2, cancelled: 1 });
+  assert.deepEqual(quickCounts(tickets, "linear", running), { running: 1, done: 0, failed: 0, needs_person: 2, cancelled: 0 });
 });
 
 test("a job's pull request chip has its number, state and GitHub link", () => {
@@ -216,7 +217,7 @@ test("ticketsPath builds board and paginated list queries with filters", () => {
   assert.equal(ticketsPath({ view: "board", source: "linear", quick: "failed" }), "/api/v1/tickets?source=linear&state=failed&view=board&done_limit=20");
   assert.equal(ticketsPath({ view: "list", page: 0 }), `/api/v1/tickets?limit=${listPageSize}&offset=0`);
   assert.equal(ticketsPath({ view: "list", page: 4, pageSize: 50 }), "/api/v1/tickets?limit=50&offset=200");
-  assert.equal(ticketsPath({ view: "list", page: 1, pageSize: 25, source: "api", quick: "done" }), "/api/v1/tickets?source=api&state=done%2Cpr_ready&limit=25&offset=25");
+  assert.equal(ticketsPath({ view: "list", page: 1, pageSize: 25, source: "api", quick: "done" }), "/api/v1/tickets?source=api&state=done&limit=25&offset=25");
   assert.equal(ticketsPath({ view: "list", page: 0, quick: "needs_person" }), `/api/v1/tickets?state=pr_ready%2Cwaiting&limit=${listPageSize}&offset=0`);
   assert.equal(ticketsPath({ view: "list", page: 0, quick: "running" }), `/api/v1/tickets?state=running&limit=${listPageSize}&offset=0`);
 });
@@ -300,4 +301,11 @@ test("merge gate helpers normalize risk levels, decisions, and absent verdicts",
   });
   assert.equal(mergeGate({}), null);
   assert.equal(mergeGate({ merge_gate_decision: "", merge_gate_risk: "  ", merge_gate_reason: "  " }), null);
+});
+
+test("a cleared watch never turns an approval into a blocker", () => {
+  const pr = { state: "pr_ready", merge_gate_decision: "approve", merge_gate_reason: "Safe to merge" };
+  assert.equal(reviewReason(pr), "Review pull request");
+  assert.equal(reviewReason({ ...pr, merge_gate_decision: "human_review", merge_gate_reason: "  " }), "Review pull request");
+  assert.equal(reviewReason({ ...pr, shipping: '{"hold":"auto-merge is off"}' }), "auto-merge is off");
 });

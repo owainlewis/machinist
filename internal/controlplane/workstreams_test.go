@@ -299,3 +299,87 @@ func TestWorkstreamRemotePauseDuringRead(t *testing.T) {
 		t.Fatalf("remote pause: %+v %v", v, err)
 	}
 }
+
+func TestManagedWorkstreamAPI(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	if err := f.store.AddProject(ctx, "owner/repo", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, path, token string, body any, want int) []byte {
+		t.Helper()
+		resp, data := f.call(t, method, "/api/v1/"+path, token, body)
+		if resp.StatusCode != want {
+			t.Fatalf("%s %s = %d want %d: %s", method, path, resp.StatusCode, want, data)
+		}
+		return data
+	}
+	input := map[string]any{"title": "Support", "objective": "Triage issues", "automations": []string{}}
+	call("POST", "workstreams", f.token, map[string]any{"title": "Empty", "automations": []string{}}, 400)
+	call("PUT", "workstreams/from-file", f.token, input, 409)
+	call("DELETE", "workstreams/from-file", f.token, input, 409)
+	var w tickets.ManagedStream
+	if err := json.Unmarshal(call("POST", "workstreams", f.token, input, 201), &w); err != nil {
+		t.Fatal(err)
+	}
+	path := "workstreams/" + w.Name
+	if err := json.Unmarshal(call("GET", path, f.token, nil, 200), &w); err != nil {
+		t.Fatal(err)
+	}
+	if !w.Paused || w.Sequence != 1 || w.Title != "Support" {
+		t.Fatal(w)
+	}
+	for _, scope := range []string{tickets.ScopeRead, tickets.ScopeRun} {
+		token, err := f.store.CreateScopedToken(ctx, scope, tickets.RoleOperator, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		call("GET", path, token, nil, 200)
+		call("POST", "workstreams", token, input, 403)
+		call("PUT", path, token, input, 403)
+		call("POST", path+"/automations?sequence=1", token, input, 403)
+		call("POST", path+"/resume", token, input, 403)
+		call("DELETE", path, token, input, 403)
+	}
+	a := map[string]string{"name": "issues", "repo": "owner/repo", "pipeline": "default", "prompt": "Triage"}
+	a["schedule"] = "0 9 * * *"
+	call("POST", path+"/automations?sequence=1", f.token, a, 201)
+	var statuses struct {
+		Automations []struct {
+			Name      string `json:"name"`
+			UpdatedAt string `json:"updated_at"`
+		} `json:"automations"`
+	}
+	if err := json.Unmarshal(call("GET", "automations", f.token, nil, 200), &statuses); err != nil {
+		t.Fatal(err)
+	}
+	var version string
+	for _, entry := range statuses.Automations {
+		if entry.Name == "issues" {
+			version = entry.UpdatedAt
+		}
+	}
+	if version == "" {
+		t.Fatal("automation version missing")
+	}
+	a["name"] = "stale"
+	call("POST", path+"/automations?sequence=1", f.token, a, 409)
+	call("POST", "automations/issues/run", f.token, nil, 409)
+	call("POST", path+"/resume", f.token, map[string]int{"sequence": 2}, 204)
+	call("POST", "automations/issues/run", f.token, nil, 201)
+	call("POST", path+"/pause", f.token, map[string]int{"sequence": 3}, 204)
+	call("PUT", path, f.token, input, 409)
+	input["sequence"] = 4
+	input["title"] = "Customer support"
+	input["automations"] = []string{"issues"}
+	call("PUT", path, f.token, input, 204)
+	call("DELETE", path, f.token, map[string]int{"sequence": 5}, 204)
+	a["expected_updated_at"] = version
+	a["prompt"] = "stale edit"
+	call("PUT", "automations/issues", f.token, a, 409)
+	saved, err := f.store.Automation(ctx, "issues")
+	if err != nil || saved.Schedule != "" {
+		t.Fatal("detach restored previous schedule", saved, err)
+	}
+	call("GET", path, f.token, nil, 404)
+}

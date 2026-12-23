@@ -22,6 +22,7 @@ test("a running job shows its step, how long it has run and what it is doing", {
   assert.match(board, /<span class="board-dot" data-column="running" aria-hidden="true"><\/span>Running/);
 
   const quiet = renderToStaticMarkup(React.createElement(JobsPage, { tickets: [ticket], runners: [{ name: "runner-1", jobs: [{ ...job, step: "", action: "" }] }], loaded: true }));
+  assert.match(quiet, /runner-1/, "the assigned runner is visible before the first step");
   assert.doesNotMatch(quiet, /board-card-now/, "a job with no progress yet shows none");
 });
 

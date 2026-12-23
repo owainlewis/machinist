@@ -306,3 +306,55 @@ func TestWorkstreamObserverStopsWithScheduler(t *testing.T) {
 		t.Fatal("scheduler leaked observer")
 	}
 }
+
+func TestManagedSchedulesFollowPauseAndKeepIndependentTriggers(t *testing.T) {
+	c := newSchedule(t, "0 9 * * *")
+	c.schedule.SetAutomations(nil)
+	ctx := t.Context()
+	for name, cron := range map[string]string{"issues": "0 9 * * *", "prs": "0 10 * * *"} {
+		_, err := c.store.CreateAutomation(ctx, tickets.Automation{Name: name, Repo: "owner/repo", Preset: "default", Prompt: name, Schedule: cron})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := tickets.ManagedStream{Title: "Maintainer", Objective: "Maintain", Automations: []string{"issues", "prs"}}
+	id, err := c.store.SaveManagedStream(ctx, w, "create")
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := func(action string) {
+		streams, err := c.store.ManagedStreams(ctx, id)
+		if err != nil || len(streams) != 1 {
+			t.Fatal(streams, err)
+		}
+		if _, err = c.store.SaveManagedStream(ctx, streams[0], action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.poll(t)
+	c.now = c.now.Add(time.Hour)
+	c.poll(t)
+	if got := c.tickets(t); len(got) != 0 {
+		t.Fatal("ran before first resume", got)
+	}
+	action("resume")
+	c.poll(t)
+	if got := c.tickets(t); len(got) != 1 || got[0].Source != "schedule:issues" {
+		t.Fatalf("9am: %+v", got)
+	}
+	action("pause")
+	c.now = c.now.Add(time.Hour)
+	c.poll(t)
+	if _, _, err = c.schedule.RunNow(ctx, "prs", "admin", RunOverrides{}); !errors.Is(err, tickets.ErrManagedPaused) {
+		t.Fatal(err)
+	}
+	if got := c.tickets(t); len(got) != 1 {
+		t.Fatalf("paused: %+v", got)
+	}
+	action("resume")
+	c.poll(t)
+	page, err := c.store.ListBoardTickets(ctx, tickets.TicketFilter{Workstream: id}, 10)
+	if err != nil || len(page.Tickets) != 2 || page.Counts.Queued != 2 {
+		t.Fatal(page, err)
+	}
+}

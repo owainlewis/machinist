@@ -79,13 +79,13 @@ test("Viewer UI hides write/admin controls, skips /api/v1/setup, and opens My Ac
   await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Runners"));
   assert.equal(document.querySelector('button[aria-label="Remove old-runner"]'), null, "viewer must not see Remove runner");
 
-  // Viewer visiting #/settings lands on My Account and only sees Factory + My Account tabs.
+  // Viewer visiting #/settings lands on My Account and sees Factory, My Account and Runners.
   await act(async () => {
     window.location.hash = "#/settings";
     window.dispatchEvent(new window.HashChangeEvent("hashchange"));
   });
   await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "My Account"));
-  assert.deepEqual([...document.querySelectorAll(".settings-nav a")].map(a => a.getAttribute("href")), ["#/settings/factory", "#/settings/account"]);
+  assert.deepEqual([...document.querySelectorAll(".settings-nav a")].map(a => a.getAttribute("href")), ["#/settings/factory", "#/settings/account", "#/runners"]);
   await eventually(() => assert.match(document.querySelector(".session-list")?.textContent || "", /Chrome/));
 
   // Viewer visiting legacy #/settings/pipelines redirects to read-only Factory without calling /api/v1/setup or showing create-automation CTA.
@@ -199,7 +199,7 @@ test("Member UI passes role through App to Day-1 empty states on Dashboard, Jobs
     window.dispatchEvent(new window.HashChangeEvent("hashchange"));
   });
   await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Factory"));
-  assert.deepEqual([...document.querySelectorAll(".settings-nav a")].map(a => a.getAttribute("href")), ["#/settings/factory", "#/settings/account"]);
+  assert.deepEqual([...document.querySelectorAll(".settings-nav a")].map(a => a.getAttribute("href")), ["#/settings/factory", "#/settings/account", "#/runners"]);
   await eventually(() => assert.match(document.querySelector(".settings-facts")?.textContent || "", /factory\/pipelines\//));
   assert.match(document.querySelector('[aria-labelledby="automations-title"]')?.textContent || "", /create one/);
 });

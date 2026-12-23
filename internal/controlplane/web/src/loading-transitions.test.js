@@ -213,7 +213,7 @@ test("Jobs renders view-matched skeletons on cold load, never collapses on Board
   // Cold load on Board renders 4-column board skeleton instead of bare Loading jobs.
   assert.ok(document.querySelector(".jobs-skeleton[data-view='board'][role='status'][aria-busy='true']"));
   assert.equal(document.querySelector("p.page-note[role='status']"), null);
-  assert.equal(document.querySelectorAll(".jobs-skeleton .board-column").length, 4);
+  assert.equal(document.querySelectorAll(".jobs-skeleton .board-column").length, 5);
 
   // Toggling to List while still cold loading swaps to List skeleton, then back to Board.
   const listBtn = [...document.querySelectorAll(".range button")].find(btn => btn.textContent.includes("List"));

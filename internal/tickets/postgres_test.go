@@ -605,22 +605,26 @@ func TestPostgresMigrationV13AddsEventTypeIndex(t *testing.T) {
 
 func TestPostgresWorkstreamActionMigrations(t *testing.T) {
 	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 21 || !strings.Contains(strings.Join(last.statements, "\n"), "CREATE TABLE IF NOT EXISTS workstream_members (") {
+		t.Fatal("missing v21 membership migration")
+	}
+	last = postgresMigrations[len(postgresMigrations)-2]
 	if last.version != 20 || !strings.Contains(strings.Join(last.statements, "\n"), "CREATE TABLE IF NOT EXISTS workstream_completions (") {
 		t.Fatal("missing v20 completion migration")
 	}
-	last = postgresMigrations[len(postgresMigrations)-2]
+	last = postgresMigrations[len(postgresMigrations)-3]
 	if last.version != 19 || !strings.Contains(strings.Join(last.statements, "\n"), "CREATE TABLE IF NOT EXISTS workstream_quality (") {
 		t.Fatal("missing v19 quality migration")
 	}
-	last = postgresMigrations[len(postgresMigrations)-3]
+	last = postgresMigrations[len(postgresMigrations)-4]
 	if last.version != 18 || !strings.Contains(strings.Join(last.statements, "\n"), "CREATE TABLE IF NOT EXISTS workstream_delivery (") {
 		t.Fatal("missing v18 delivery migration")
 	}
-	last = postgresMigrations[len(postgresMigrations)-4]
+	last = postgresMigrations[len(postgresMigrations)-5]
 	if last.version != 17 || !strings.Contains(strings.Join(last.statements, "\n"), "CREATE TABLE IF NOT EXISTS workstream_regressions (") {
 		t.Fatal("missing v17 regression migration")
 	}
-	last = postgresMigrations[len(postgresMigrations)-5]
+	last = postgresMigrations[len(postgresMigrations)-6]
 	if last.version != 16 || !strings.Contains(strings.Join(last.statements, "\n"), "CREATE TABLE IF NOT EXISTS workstream_investigations (") {
 		t.Fatal("missing v16 investigation migration")
 	}

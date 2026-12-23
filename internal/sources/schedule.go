@@ -87,6 +87,9 @@ func (s *Schedule) HasFileAutomation(name string) bool {
 type resolvedAutomation struct {
 	factory.Automation
 	editable bool
+	version  *time.Time
+	stream   string
+	paused   bool
 }
 
 func (s *Schedule) allAutomations(ctx context.Context) ([]resolvedAutomation, error) {
@@ -132,7 +135,7 @@ func (s *Schedule) allAutomations(ctx context.Context) ([]resolvedAutomation, er
 					Prompt:     a.Prompt,
 					Cron:       cron,
 				},
-				editable: true,
+				editable: true, version: &a.UpdatedAt, stream: a.WorkstreamID, paused: a.WorkstreamPaused,
 			})
 		}
 	}
@@ -213,14 +216,15 @@ func (s *Schedule) Poll(ctx context.Context) error {
 		if automation.Cron == nil {
 			continue
 		}
-		if err := s.poll(ctx, automation.Automation); err != nil {
+		if err := s.poll(ctx, automation); err != nil && !errors.Is(err, tickets.ErrManagedPaused) {
 			failures = append(failures, fmt.Errorf("%s: %w", automation.Name, err))
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (s *Schedule) poll(ctx context.Context, automation factory.Automation) error {
+func (s *Schedule) poll(ctx context.Context, item resolvedAutomation) error {
+	automation := item.Automation
 	base, found, err := s.base(ctx, automation)
 	if err != nil {
 		return err
@@ -228,15 +232,23 @@ func (s *Schedule) poll(ctx context.Context, automation factory.Automation) erro
 	if !found {
 		return s.Store.SetCursor(ctx, scheduleCursor, automation.Name, s.now())
 	}
+	// Establish first sight even while paused so resume coalesces missed ticks.
+	if item.paused {
+		return nil
+	}
 	occurrence := automation.Cron.Next(base)
 	if occurrence.After(s.now()) {
 		return nil
 	}
-	_, _, err = s.create(ctx, automation, schedulerName, occurrence.UTC().Format(time.RFC3339), RunOverrides{})
+	_, _, err = s.create(ctx, item, schedulerName, occurrence.UTC().Format(time.RFC3339), RunOverrides{})
 	return err
 }
 
-func (s *Schedule) create(ctx context.Context, automation factory.Automation, by, occurrence string, overrides RunOverrides) (tickets.Ticket, bool, error) {
+func (s *Schedule) create(ctx context.Context, item resolvedAutomation, by, occurrence string, overrides RunOverrides) (tickets.Ticket, bool, error) {
+	automation := item.Automation
+	if item.paused {
+		return tickets.Ticket{}, false, tickets.ErrManagedPaused
+	}
 	prompt := overrides.Prompt
 	if prompt == "" {
 		prompt = automation.Prompt
@@ -302,19 +314,21 @@ func (s *Schedule) create(ctx context.Context, automation factory.Automation, by
 		}
 	}
 	return s.Store.CreateTicket(ctx, tickets.NewTicket{
-		Source:     source(automation),
-		Origin:     tickets.OriginSchedule,
-		Repo:       repo,
-		BaseBranch: baseBranch,
-		Title:      automation.Name,
-		Body:       prompt,
-		Agent:      preset,
-		Harness:    harnessName,
-		Model:      model,
-		RunsOn:     runsOn,
-		Vars:       vars,
-		CreatedBy:  by,
-		SourceKey:  "schedule:" + automation.Name + ":" + occurrence,
+		Source:                 source(automation),
+		SavedAutomationVersion: item.version,
+		SavedAutomationStream:  item.stream,
+		Origin:                 tickets.OriginSchedule,
+		Repo:                   repo,
+		BaseBranch:             baseBranch,
+		Title:                  automation.Name,
+		Body:                   prompt,
+		Agent:                  preset,
+		Harness:                harnessName,
+		Model:                  model,
+		RunsOn:                 runsOn,
+		Vars:                   vars,
+		CreatedBy:              by,
+		SourceKey:              "schedule:" + automation.Name + ":" + occurrence,
 	})
 }
 
@@ -328,7 +342,7 @@ func (s *Schedule) RunNow(ctx context.Context, name, by string, overrides RunOve
 	}
 	for _, automation := range all {
 		if automation.Name == name {
-			return s.create(ctx, automation.Automation, by, fmt.Sprintf("manual:%d", s.now().UnixNano()), overrides)
+			return s.create(ctx, automation, by, fmt.Sprintf("manual:%d", s.now().UnixNano()), overrides)
 		}
 	}
 	return tickets.Ticket{}, false, tickets.ErrNotFound
@@ -342,22 +356,25 @@ type LastTicket struct {
 
 // AutomationStatus is one automation as the UI shows it.
 type AutomationStatus struct {
-	Name       string            `json:"name"`
-	Repo       string            `json:"repo"`
-	BaseBranch string            `json:"base_branch,omitempty"`
-	Agent      string            `json:"agent"`
-	Pipeline   string            `json:"pipeline"`
-	Preset     string            `json:"preset"`
-	Harness    string            `json:"harness,omitempty"`
-	Model      string            `json:"model,omitempty"`
-	RunsOn     []string          `json:"runs_on,omitempty"`
-	Vars       map[string]string `json:"vars,omitempty"`
-	Schedule   string            `json:"schedule"`
-	Timezone   string            `json:"timezone"`
-	NextDue    *time.Time        `json:"next_due,omitempty"`
-	Prompt     string            `json:"prompt"`
-	Editable   bool              `json:"editable"`
-	LastTicket *LastTicket       `json:"last_ticket,omitempty"`
+	UpdatedAt        *time.Time        `json:"updated_at,omitempty"`
+	WorkstreamID     string            `json:"workstream_id,omitempty"`
+	WorkstreamPaused bool              `json:"workstream_paused,omitempty"`
+	Name             string            `json:"name"`
+	Repo             string            `json:"repo"`
+	BaseBranch       string            `json:"base_branch,omitempty"`
+	Agent            string            `json:"agent"`
+	Pipeline         string            `json:"pipeline"`
+	Preset           string            `json:"preset"`
+	Harness          string            `json:"harness,omitempty"`
+	Model            string            `json:"model,omitempty"`
+	RunsOn           []string          `json:"runs_on,omitempty"`
+	Vars             map[string]string `json:"vars,omitempty"`
+	Schedule         string            `json:"schedule"`
+	Timezone         string            `json:"timezone"`
+	NextDue          *time.Time        `json:"next_due,omitempty"`
+	Prompt           string            `json:"prompt"`
+	Editable         bool              `json:"editable"`
+	LastTicket       *LastTicket       `json:"last_ticket,omitempty"`
 }
 
 // Status lists each automation with its next due time and last ticket.
@@ -370,18 +387,19 @@ func (s *Schedule) Status(ctx context.Context) ([]AutomationStatus, error) {
 	for _, item := range all {
 		automation := item.Automation
 		status := AutomationStatus{
-			Name:       automation.Name,
-			Repo:       automation.Repo,
-			BaseBranch: automation.BaseBranch,
-			Agent:      automation.Preset,
-			Pipeline:   automation.Preset,
-			Preset:     automation.Preset,
-			Harness:    automation.Harness,
-			Model:      automation.Model,
-			RunsOn:     slices.Clone(automation.RunsOn),
-			Vars:       maps.Clone(automation.Vars),
-			Prompt:     automation.Prompt,
-			Editable:   item.editable,
+			Name:         automation.Name,
+			Repo:         automation.Repo,
+			BaseBranch:   automation.BaseBranch,
+			Agent:        automation.Preset,
+			Pipeline:     automation.Preset,
+			Preset:       automation.Preset,
+			Harness:      automation.Harness,
+			Model:        automation.Model,
+			RunsOn:       slices.Clone(automation.RunsOn),
+			Vars:         maps.Clone(automation.Vars),
+			Prompt:       automation.Prompt,
+			Editable:     item.editable,
+			WorkstreamID: item.stream, WorkstreamPaused: item.paused, UpdatedAt: item.version,
 		}
 		latest, latestErr := s.Store.LatestTicketBySource(ctx, source(automation))
 		hasLatest := latestErr == nil
@@ -406,7 +424,9 @@ func (s *Schedule) Status(ctx context.Context) ([]AutomationStatus, error) {
 				base = s.now()
 			}
 			next := automation.Cron.Next(base)
-			status.NextDue = &next
+			if !item.paused {
+				status.NextDue = &next
+			}
 		}
 		if hasLatest {
 			outcome, err := s.Store.LatestMessage(ctx, latest.ID)

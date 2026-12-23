@@ -521,7 +521,7 @@ func TestWaitingTicketCountsBoardAndStatsSuccessRate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCounts := TicketCounts{Queued: 1, Waiting: 1, Done: 1, Failed: 1, NeedsPerson: 1}
+	wantCounts := TicketCounts{Queued: 1, Waiting: 1, Done: 1, Succeeded: 1, Failed: 1, NeedsPerson: 1}
 	if page.Counts != wantCounts {
 		t.Fatalf("board counts = %+v, want %+v", page.Counts, wantCounts)
 	}

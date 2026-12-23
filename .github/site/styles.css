@@ -250,17 +250,7 @@ main > .sheet-folio {
   letter-spacing: -.02em;
   text-decoration: none;
 }
-.brand-mark {
-  display: grid;
-  width: 22px;
-  height: 22px;
-  flex: none;
-  place-items: center;
-  border-radius: 4px;
-  background: var(--signal-fill);
-  color: #fff;
-}
-.brand-mark svg { width: 100%; height: 100%; }
+.brand-mark { width: 22px; height: 22px; flex: none; }
 
 /* header + razor-thin vermilion scroll progress hairline */
 .site-header {
