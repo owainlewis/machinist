@@ -168,7 +168,7 @@ func (i *Intake) Assign(ctx context.Context, request AssignRequest, by string) (
 		if issue.IsPR() {
 			return tickets.Ticket{}, false, invalid("%d is a pull request, not an issue", request.IssueNumber)
 		}
-		ticket.IssueNumber, ticket.Title = request.IssueNumber, issue.Title
+		ticket.IssueNumber, ticket.Title, ticket.IssueAuthor = request.IssueNumber, issue.Title, issue.User.Login
 		ticket.SourceURL = tickets.GitHubIssueURL(repository, request.IssueNumber)
 		ticket.Body = issueText(issue, by, "Work on this issue.")
 	}

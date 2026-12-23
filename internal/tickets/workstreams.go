@@ -142,6 +142,8 @@ func (s *Store) ControlWorkstream(ctx context.Context, w config.Workstream, acti
 	var query string
 	var args []any
 	switch action {
+	case "dismiss-filing":
+		query = "sequence=sequence+1 WHERE paused=1"
 	case "pause":
 		query = "paused=1,claim='',expires='',next_due='',sequence=sequence+1 WHERE paused=0"
 	case "resume":
@@ -162,6 +164,9 @@ func (s *Store) ControlWorkstream(ctx context.Context, w config.Workstream, acti
 			return err
 		} else if n == 0 {
 			return ErrStreamChanged
+		}
+		if action == "dismiss-filing" {
+			return dismissFiling(ctx, q, w, now)
 		}
 		if action == "pause" {
 			if err := s.cancelSuperseded(ctx, q, w.Name, nil); err != nil {

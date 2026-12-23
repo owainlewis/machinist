@@ -245,7 +245,7 @@ func (s *Server) readWorkstream(w http.ResponseWriter, r *http.Request, _ string
 func (s *Server) controlWorkstream(w http.ResponseWriter, r *http.Request, actor string) {
 	def, ok := s.streamDefinition(r.PathValue("name"))
 	action := r.PathValue("action")
-	if !ok || (action != "scan" && action != "resume" && action != "pause") {
+	if !ok || (action != "dismiss-filing" && action != "scan" && action != "resume" && action != "pause") {
 		http.NotFound(w, r)
 		return
 	}

@@ -144,9 +144,18 @@ With `close: true`, the same check must pass twice on a later descendant.
 Comments, changed content, labels, issue events or a different author stop
 closure. Only the App's own issue can be closed. History stores the failed
 and passing evidence. The detail API includes the last 50 `regressions`.
-`filing` and `closing` are intents. Only `open` and `closed` confirm writes.
+`filing` and `closing` are intents. Only `open` and `closed` confirm writes. An `external` closure releases the
+incident without crediting the workstream for resolving it.
 A lost response triggers read-only reconciliation on subsequent scans.
 A missing report or `held` decision requires operator investigation. A held
 incident suspends further issue writes for that repository. GitHub issue
 updates have no transaction with a local pause or branch read. Pausing
 prevents new requests and cannot recall a request already sent.
+
+A new workflow pin places the existing report on hold. Resolve the old
+issue manually. A later scan observes the external closure and releases
+the slot. For an unconfirmed filing, pause and check GitHub for the exact
+report, including closed issues. Only if the report is missing, a full
+operator may send `POST /api/v1/workstreams/{name}/dismiss-filing` with the
+paused revision and sequence. This records a dismissal and never retries
+the same failed revision. It sends no request to GitHub. Resume separately.

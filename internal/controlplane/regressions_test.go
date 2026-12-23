@@ -73,11 +73,11 @@ func (f *fakeRegression) RoundTrip(req *http.Request) (*http.Response, error) {
 			if len(input) != 2 || strings.Contains(input["body"], "private") {
 				f.t.Fatal("unexpected disclosure")
 			}
-			managed, err := f.s.store.ManagedRegression(req.Context(), f.w.Repo, 42, regressionBot)
+			managed, err := f.s.store.ManagedRegression(req.Context(), f.w.Repo, 41+f.posts, regressionBot, input["body"])
 			if err != nil || !managed {
 				f.t.Fatal("no ownership reservation", err)
 			}
-			f.issue = map[string]any{"user": bot, "title": input["title"], "body": input["body"], "number": 42, "state": "open", "labels": []string{}, "comments": 0, "created_at": f.now, "updated_at": f.now}
+			f.issue = map[string]any{"user": bot, "title": input["title"], "body": input["body"], "number": 41 + f.posts, "state": "open", "labels": []string{}, "comments": 0, "created_at": f.now, "updated_at": f.now}
 		case path == "/issues/42" && req.Method == "PATCH":
 			f.patches++
 			if len(input) != 2 || input["state"] != "closed" || input["state_reason"] != "completed" {
@@ -128,7 +128,7 @@ func (f *fakeRegression) RoundTrip(req *http.Request) (*http.Response, error) {
 			data = []string{}
 		case path == "/issues":
 			data = []any{f.issue}
-		case path == "/issues/42":
+		case path == "/issues/42" || path == "/issues/43":
 			data = f.issue
 		default:
 			f.t.Fatalf("unexpected read %s", path)
@@ -221,7 +221,7 @@ func TestRegressionReconcilesLostResponses(t *testing.T) {
 }
 
 func TestRegressionFences(t *testing.T) {
-	for _, name := range []string{"duplicate", "partial", "flaky", "wrong step", "pause", "moved", "denied", "redirect", "close only"} {
+	for _, name := range []string{"duplicate", "partial", "flaky", "wrong step", "pause", "app replaced", "moved", "denied", "redirect", "close only"} {
 		t.Run(name, func(t *testing.T) {
 			f := newRegression(t)
 			switch name {
@@ -235,6 +235,8 @@ func TestRegressionFences(t *testing.T) {
 				f.wrongStep = true
 			case "pause":
 				f.beforeWrite = func() { f.control("pause") }
+			case "app replaced":
+				f.beforeWrite = func() { f.s.app = nil }
 			case "moved":
 				f.beforeWrite = func() { f.head = strings.Repeat("c", 40) }
 			case "denied":
@@ -277,5 +279,63 @@ func TestRegressionRespectsRevocationAndEdits(t *testing.T) {
 	f.scan("held")
 	if f.posts != 1 || f.patches != 0 {
 		t.Fatal("overrode human feedback")
+	}
+}
+
+func TestRegressionExternalClosureAllowsNextReport(t *testing.T) {
+	f := newRegression(t)
+	f.w.Regression.Close = false
+	f.reload()
+	f.scan("open")
+	f.issue["state"] = "closed"
+	f.issue["closed_by"] = issueActor{Login: "alice", Type: "User"}
+	f.scan("external")
+	f.head = strings.Repeat("c", 40)
+	f.now = f.now.Add(time.Hour)
+	if err := f.s.observeOne(t.Context(), f.w); err != nil {
+		t.Fatal(err)
+	}
+	if f.posts != 2 || f.patches != 0 {
+		t.Fatalf("writes %d/%d", f.posts, f.patches)
+	}
+	reports, err := f.s.store.Regressions(t.Context(), f.w)
+	if err != nil || len(reports) != 2 || reports[0].Number != 43 || reports[1].Status != "external" {
+		t.Fatal(reports, err)
+	}
+}
+
+func TestRegressionChangedPinHoldsUntilExternalClosure(t *testing.T) {
+	f := newRegression(t)
+	f.scan("open")
+	f.w.Regression.WorkflowBlob = strings.Repeat("d", 40)
+	f.reload()
+	f.scan("held")
+	f.issue["state"] = "closed"
+	f.scan("external")
+	if f.patches != 0 {
+		t.Fatal("changed policy closed the issue")
+	}
+}
+
+func TestRegressionMissingReportRequiresPausedAcknowledgement(t *testing.T) {
+	f := newRegression(t)
+	f.drop = true
+	f.scan("filing")
+	f.issue = nil
+	f.scan("filing")
+	ctx := t.Context()
+	v, err := f.s.store.Workstream(ctx, f.w, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.s.store.ControlWorkstream(ctx, f.w, "dismiss-filing", v.Sequence); !errors.Is(err, tickets.ErrStreamChanged) {
+		t.Fatal(err)
+	}
+	f.control("pause")
+	f.control("dismiss-filing")
+	f.control("resume")
+	f.scan("dismissed")
+	if f.posts != 1 {
+		t.Fatal("repeated ambiguous post")
 	}
 }

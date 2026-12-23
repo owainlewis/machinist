@@ -581,7 +581,7 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 		if err != nil {
 			return handledLater, err
 		}
-		managed, err := p.Store.ManagedRegression(ctx, repo, number, assignment.Author)
+		managed, err := p.Store.ManagedRegression(ctx, repo, number, assignment.Author, assignment.Body)
 		if err != nil {
 			return handledLater, err
 		}

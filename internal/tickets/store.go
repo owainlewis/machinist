@@ -432,6 +432,7 @@ type NewTicket struct {
 	Repo           string
 	BaseBranch     string
 	IssueNumber    int
+	IssueAuthor    string // Supplied by the GitHub issue read, never by an API caller.
 	Title          string
 	Body           string
 	Agent          string
@@ -1190,12 +1191,12 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 		}
 		now := s.now()
 		if request.IssueNumber > 0 {
-			managed, err := managedRegression(ctx, tx, request.Repo, request.IssueNumber, "")
+			managed, err := managedRegression(ctx, tx, request.Repo, request.IssueNumber, request.IssueAuthor, request.Body)
 			if err != nil {
 				return err
 			}
 			if managed {
-				return errors.New("issue reserved by Project Maintainer")
+				return ErrManagedRegression
 			}
 		}
 		if err = s.insertTicket(ctx, tx, request, id, runsOn, encodedVars, now); err != nil {

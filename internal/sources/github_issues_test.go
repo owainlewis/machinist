@@ -1355,6 +1355,11 @@ func TestTrackerSkipsManagedIssueAndKeepsStandaloneIntake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, author := range []string{"alice", "project[bot]", ""} {
+		if owned, err := p.store.ManagedRegression(ctx, w.Repo, 18, author, "Another report"); err != nil || owned {
+			t.Fatal("unrelated issue blocked", err)
+		}
+	}
 	r.Number = 17
 	if _, err = p.store.RecordRegression(ctx, w, claim, r, "open"); err != nil {
 		t.Fatal(err)

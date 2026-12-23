@@ -56,7 +56,7 @@ func (s *Server) maintainRegression(ctx context.Context, w config.Workstream, cl
 		return err
 	}
 	for _, r := range incidents {
-		if r.Status == "closed" {
+		if r.Status == "closed" || r.Status == "external" || r.Status == "dismissed" {
 			continue
 		}
 		if r.Actor != c.actor {
@@ -67,9 +67,7 @@ func (s *Server) maintainRegression(ctx context.Context, w config.Workstream, cl
 			return c.recoverFiling(ctx, r)
 		case "closing":
 			return c.confirmClosure(ctx, r)
-		case "held":
-			return nil
-		case "open":
+		case "held", "open":
 			return c.verify(ctx, r)
 		default:
 			return errRegression
@@ -87,10 +85,8 @@ func (s *Server) maintainRegression(ctx context.Context, w config.Workstream, cl
 	if err != nil || !ok {
 		return err
 	}
-	for _, r := range incidents {
-		if r.Failed.SHA == failed.SHA {
-			return nil
-		}
+	if known, err := s.store.RegressionKnown(ctx, w.Repo, failed.SHA); err != nil || known {
+		return err
 	}
 	if err := c.authorize(ctx, failed, "failure"); err != nil {
 		return err
@@ -137,7 +133,7 @@ func (c regressionClient) recoverFiling(ctx context.Context, r tickets.Regressio
 			return err
 		}
 		for _, i := range issues {
-			if i.matches(r) {
+			if i.Number > 0 && len(i.Pull) == 0 && i.User.Type == "Bot" && i.User.Login == r.Actor && strings.Contains(i.Body, "<!-- machinist-regression:"+r.Marker+" -->") {
 				return c.confirmFiling(ctx, r, i.Number)
 			}
 		}
@@ -162,11 +158,25 @@ func (c regressionClient) confirmFiling(ctx context.Context, r tickets.Regressio
 	if err != nil {
 		return err
 	}
-	if !i.matches(r) {
+	if i.User.Type != "Bot" || i.User.Login != r.Actor || !strings.Contains(i.Body, "<!-- machinist-regression:"+r.Marker+" -->") {
 		return errRegression
 	}
 	r.Number = n
-	_, err = c.server.store.RecordRegression(ctx, c.w, c.claim, r, "open")
+	if i.State == "closed" {
+		return c.external(ctx, r)
+	}
+	if i.State != "open" {
+		return errRegression
+	}
+	r, err = c.server.store.RecordRegression(ctx, c.w, c.claim, r, "open")
+	if err == nil && !i.matches(r) {
+		return c.hold(ctx, r)
+	}
+	return err
+}
+
+func (c regressionClient) external(ctx context.Context, r tickets.Regression) error {
+	_, err := c.server.store.RecordRegression(ctx, c.w, c.claim, r, "external")
 	return err
 }
 
@@ -190,13 +200,20 @@ func (c regressionClient) untouched(ctx context.Context, r tickets.Regression) (
 
 func (c regressionClient) verify(ctx context.Context, r tickets.Regression) error {
 	p := c.w.Regression
-	if !p.Close {
+	current, err := c.issue(ctx, r.Number)
+	if err != nil {
+		return err
+	}
+	if current.State == "closed" {
+		return c.external(ctx, r)
+	}
+	if !p.Close || r.Status == "held" {
 		return nil
 	}
 	original := r.Check
 	original.File, original.Close = p.File, p.Close
 	if original != p {
-		return errRegression
+		return c.hold(ctx, r)
 	}
 	clean, err := c.untouched(ctx, r)
 	if err != nil {
@@ -249,6 +266,9 @@ func (c regressionClient) confirmClosure(ctx context.Context, r tickets.Regressi
 	i, err := c.issue(ctx, r.Number)
 	if err != nil {
 		return err
+	}
+	if i.State == "closed" && i.ClosedBy.Login != "" && i.ClosedBy.Login != r.Actor {
+		return c.external(ctx, r)
 	}
 	if !i.matches(r) || i.State != "closed" || i.Reason != "completed" || i.ClosedBy.Type != "Bot" || i.ClosedBy.Login != r.Actor {
 		return c.hold(ctx, r)

@@ -62,6 +62,9 @@ func (c regressionClient) request(ctx context.Context, path string, input, outpu
 		req.Header.Set("Content-Type", "application/json")
 	}
 	client := http.Client{Timeout: 15 * time.Second, Transport: c.server.regressionTransport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if c.server.state().app != c.app {
+		return tickets.ErrStreamChanged
+	}
 	if current, ok := c.server.streamDefinition(c.w.Name); !ok || current != c.w {
 		return tickets.ErrStreamChanged
 	}

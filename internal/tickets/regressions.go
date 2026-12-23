@@ -18,7 +18,8 @@ var regressionSchema = []string{
  marker TEXT PRIMARY KEY, name TEXT NOT NULL REFERENCES workstreams(name), repo TEXT NOT NULL,
  actor TEXT NOT NULL, failed TEXT NOT NULL, number INTEGER NOT NULL, status TEXT NOT NULL,
  updated TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(repo,failed))`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS active_regression ON workstream_regressions(repo) WHERE status <> 'closed'`,
+	`CREATE INDEX IF NOT EXISTS regressions_by_stream ON workstream_regressions(name,updated)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS active_regression ON workstream_regressions(repo) WHERE status NOT IN ('closed','external','dismissed')`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS owned_regression ON workstream_regressions(repo,number) WHERE number>0`,
 }
 
@@ -41,7 +42,7 @@ type Regression struct {
 }
 
 func (s *Store) Regressions(ctx context.Context, w config.Workstream) ([]Regression, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT data FROM workstream_regressions WHERE name=? ORDER BY CASE WHEN status='closed' THEN 1 ELSE 0 END, updated DESC LIMIT 50`, w.Name)
+	rows, err := s.q().QueryContext(ctx, `SELECT data FROM workstream_regressions WHERE name=? ORDER BY CASE WHEN status IN ('closed','external','dismissed') THEN 1 ELSE 0 END, updated DESC LIMIT 50`, w.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -61,19 +62,68 @@ func (s *Store) Regressions(ctx context.Context, w config.Workstream) ([]Regress
 	return incidents, rows.Err()
 }
 
-// ManagedRegression gates tracker side effects before routing and comments.
-// While filing, defer assignments from the same bot (or an unknown author).
-func (s *Store) ManagedRegression(ctx context.Context, repo string, number int, author string) (bool, error) {
-	return managedRegression(ctx, s.q(), repo, number, author)
-}
-
-func managedRegression(ctx context.Context, q querier, repo string, number int, author string) (bool, error) {
+// Keep deduplication independent of the 50-row history shown in the UI.
+func (s *Store) RegressionKnown(ctx context.Context, repo, sha string) (bool, error) {
 	var found int
-	err := q.QueryRowContext(ctx, `SELECT 1 FROM workstream_regressions WHERE repo=? AND (number=? OR (number=0 AND (?='' OR lower(actor)=?))) LIMIT 1`, strings.ToLower(repo), number, author, strings.ToLower(author)).Scan(&found)
+	err := s.q().QueryRowContext(ctx, `SELECT 1 FROM workstream_regressions WHERE repo=? AND (failed=? OR status NOT IN ('closed','external','dismissed')) LIMIT 1`, strings.ToLower(repo), sha).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+var ErrManagedRegression = errors.New("issue reserved by Project Maintainer")
+
+// ManagedRegression gates tracker side effects before routing and comments.
+// Before the number is known, match the unique marker and creator. Other
+// assignments (even from the same App) must continue through intake.
+func (s *Store) ManagedRegression(ctx context.Context, repo string, number int, author, body string) (bool, error) {
+	return managedRegression(ctx, s.q(), repo, number, author, body)
+}
+
+func managedRegression(ctx context.Context, q querier, repo string, number int, author, body string) (bool, error) {
+	var found int
+	var marker, actor string
+	_, tail, _ := strings.Cut(body, "<!-- machinist-regression:")
+	candidate, _, _ := strings.Cut(tail, " -->")
+	if len(candidate) != 32 {
+		candidate = ""
+	}
+	err := q.QueryRowContext(ctx, `SELECT number,marker,actor FROM workstream_regressions WHERE repo=? AND (number=? OR (number=0 AND marker=?)) ORDER BY number DESC LIMIT 1`, strings.ToLower(repo), number, candidate).Scan(&found, &marker, &actor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return found > 0 || (author == "" || strings.EqualFold(author, actor)) && strings.Contains(body, "<!-- machinist-regression:"+marker+" -->"), nil
+}
+
+// A full operator can acknowledge a missing report while paused. Preserve
+// the attempt and its marker forever so this revision cannot be filed twice.
+func dismissFiling(ctx context.Context, q querier, w config.Workstream, now time.Time) error {
+	var raw string
+	err := q.QueryRowContext(ctx, `SELECT data FROM workstream_regressions WHERE name=? AND status='filing'`, w.Name).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrStreamChanged
+	}
+	if err != nil {
+		return err
+	}
+	var r Regression
+	if err = json.Unmarshal([]byte(raw), &r); err != nil {
+		return err
+	}
+	r.Status = "dismissed"
+	r.Updated = now
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if _, err = q.ExecContext(ctx, `UPDATE workstream_regressions SET status='dismissed',updated=?,data=? WHERE marker=?`, stamp(now), string(data), r.Marker); err != nil {
+		return err
+	}
+	return streamEvent(ctx, q, w, StreamEvent{Kind: "regression_dismissed", At: now, Regression: &r})
 }
 
 // RecordRegression atomically fences the active scan, records intent or
@@ -94,7 +144,7 @@ func (s *Store) RecordRegression(ctx context.Context, w config.Workstream, claim
 		}
 		r.Marker = marker
 		r.Check = w.Regression
-	case "filing->open":
+	case "filing->open", "filing->external":
 		if r.Number <= 0 {
 			return r, ErrStreamChanged
 		}
@@ -104,7 +154,7 @@ func (s *Store) RecordRegression(ctx context.Context, w config.Workstream, claim
 		if !check.Close || check != w.Regression || r.Verified == nil || r.Verified.Branch != r.Failed.Branch || r.Verified.SHA == r.Failed.SHA {
 			return r, ErrStreamChanged
 		}
-	case "open->held", "closing->held", "closing->closed":
+	case "open->external", "held->external", "closing->external", "open->held", "closing->held", "closing->closed":
 	default:
 		return r, ErrStreamChanged
 	}
