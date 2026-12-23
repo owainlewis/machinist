@@ -19,6 +19,7 @@ import (
 const regressionBot = "maintainer[bot]"
 
 type fakeRegression struct {
+	advance                                                       bool
 	actor                                                         string
 	t                                                             *testing.T
 	now                                                           time.Time
@@ -61,6 +62,9 @@ func (f *fakeRegression) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	path := strings.TrimPrefix(req.URL.Path, prefix)
 	p := f.w.Regression
+	if f.w.Finite() {
+		p = f.w.Acceptance
+	}
 	bot := issueActor{Login: regressionBot, Type: "Bot"}
 	var data any
 	if req.Method != "GET" {
@@ -126,6 +130,9 @@ func (f *fakeRegression) RoundTrip(req *http.Request) (*http.Response, error) {
 				step = "checkout"
 			}
 			data = map[string]any{"total_count": 1, "jobs": []any{map[string]any{"name": p.Job, "head_sha": f.head, "status": "completed", "conclusion": f.conclusion, "steps": []any{map[string]string{"name": step, "status": "completed", "conclusion": f.conclusion}}}}}
+			if f.advance && path == "/actions/runs/21/attempts/1/jobs" {
+				f.head = strings.Repeat("d", 40)
+			}
 		case strings.HasPrefix(path, "/compare/"):
 			data = map[string]string{"status": "ahead"}
 		case path == "/issues/42/events":
@@ -389,5 +396,57 @@ func TestCompareWithLargeDiff(t *testing.T) {
 		if result.decode(strings.NewReader(bad)) == nil {
 			t.Fatal("accepted", bad)
 		}
+	}
+}
+
+func TestFiniteObjectiveVerification(t *testing.T) {
+	f := newRegression(t)
+	f.w.Mode = "observe"
+	f.w.Acceptance = f.w.Regression
+	f.w.Acceptance.Close = false
+	f.w.Acceptance.File = false
+	f.w.Regression = config.RegressionPolicy{}
+	f.reload()
+	current := func() tickets.Workstream {
+		v, err := f.s.store.Workstream(t.Context(), f.w, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	f.scan("")
+	if v := current(); v.Paused || v.LastSuccess == nil || v.Completion != nil {
+		t.Fatal("empty queue finished migration")
+	}
+	f.conclusion = "success"
+	f.wrongStep = true
+	f.scan("")
+	if v := current(); v.Paused || v.Completion != nil {
+		t.Fatal("wrong acceptance step")
+	}
+	f.wrongStep = false
+	f.advance = true
+	f.scan("")
+	if v := current(); v.Paused || !v.Stale || v.Completion != nil {
+		t.Fatal("head changed while verifying")
+	}
+	f.advance = false
+	f.incomplete = true
+	f.scan("")
+	if v := current(); v.Paused || !v.Stale || v.Completion != nil {
+		t.Fatal("incomplete queue")
+	}
+	f.incomplete = false
+	f.scan("")
+	v := current()
+	if !v.Paused || v.Completion == nil || v.Completion.Proof.SHA != f.head || v.Completion.Proof.Runs != [2]int64{22, 21} || v.History[0].Kind != "completed" || v.NextDue != nil || f.posts+f.patches != 0 {
+		t.Fatal(v)
+	}
+	if err := f.s.store.ControlWorkstream(t.Context(), f.w, "resume", v.Sequence); !errors.Is(err, tickets.ErrStreamChanged) {
+		t.Fatal("restarted", err)
+	}
+	f.scan("")
+	if current().Sequence != v.Sequence {
+		t.Fatal("scan after completion")
 	}
 }

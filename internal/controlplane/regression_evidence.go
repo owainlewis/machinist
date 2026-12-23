@@ -182,10 +182,17 @@ func (c regressionClient) head(ctx context.Context) (tickets.Proof, error) {
 	return head, nil
 }
 
+func (c regressionClient) checkPolicy() config.RegressionPolicy {
+	if c.w.Finite() {
+		return c.w.Acceptance
+	}
+	return c.w.Regression
+}
+
 // Two different scheduled runs must agree on the current head. Rerunning one
 // attempt, a failing setup step or an identically named PR check cannot qualify.
 func (c regressionClient) proof(ctx context.Context, want string) (tickets.Proof, bool, error) {
-	p := c.w.Regression
+	p := c.checkPolicy()
 	h, err := c.head(ctx)
 	if err != nil {
 		return h, false, err
@@ -244,7 +251,7 @@ func (c regressionClient) step(ctx context.Context, r scheduledRun) (bool, error
 	}
 	jobs, steps := 0, 0
 	for _, job := range data.Jobs {
-		if job.Name != c.w.Regression.Job {
+		if job.Name != c.checkPolicy().Job {
 			continue
 		}
 		jobs++
@@ -252,7 +259,7 @@ func (c regressionClient) step(ctx context.Context, r scheduledRun) (bool, error
 			return false, nil
 		}
 		for _, step := range job.Steps {
-			if step.Name != c.w.Regression.Step {
+			if step.Name != c.checkPolicy().Step {
 				continue
 			}
 			if step.Status != "completed" || step.Conclusion != r.Conclusion {

@@ -75,3 +75,30 @@ func TestRegressionAuthority(t *testing.T) {
 		}
 	}
 }
+
+func TestFiniteRequiresReadOnlyProof(t *testing.T) {
+	var c Config
+	c.GitHub.Repositories = []string{"owner/repo"}
+	w := Workstream{Name: "migration", Repo: "owner/repo", Objective: "Retire v1", Mode: "observe", Every: time.Hour, Acceptance: RegressionPolicy{Name: "v2", WorkflowID: 1, WorkflowPath: ".github/workflows/tests.yml", WorkflowBlob: "0123456789abcdef0123456789abcdef01234567", Job: "test", Step: "migration"}}
+	c.Workstreams = []Workstream{w}
+	if c.ValidateWorkstreams() == nil {
+		t.Fatal("missing App")
+	}
+	c.GitHub.App = &GitHubApp{}
+	if err := c.ValidateWorkstreams(); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*Workstream){
+		func(v *Workstream) { v.Acceptance.Close = true },
+		func(v *Workstream) { v.Acceptance.File = true },
+		func(v *Workstream) { v.Acceptance.Step = "" },
+		func(v *Workstream) { v.Mode = "maintain"; v.Delivery.Repair = true },
+	} {
+		bad := w
+		change(&bad)
+		c.Workstreams[0] = bad
+		if c.ValidateWorkstreams() == nil || w.Revision() == bad.Revision() {
+			t.Fatal(bad)
+		}
+	}
+}

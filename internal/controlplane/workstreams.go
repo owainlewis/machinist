@@ -163,6 +163,10 @@ func (s *Server) observeOne(ctx context.Context, w config.Workstream) error {
 		return tickets.ErrStreamChanged
 	}
 	items, err := s.readQueue(read, w, token)
+	var acceptance *tickets.Proof
+	if err == nil && w.Finite() {
+		acceptance, err = s.checkAcceptance(read, w, token)
+	}
 	if err == nil && w.Mode == "maintain" && w.Delivery.Enabled() {
 		err = s.reconcileDelivery(read, w, token)
 	}
@@ -196,6 +200,8 @@ func (s *Server) observeOne(ctx context.Context, w config.Workstream) error {
 		failure = "GitHub delivery evidence temporarily unavailable"
 	case errors.Is(err, tickets.ErrDeliveryHeld):
 		failure = "Unable to confirm a pending pull request action"
+	case errors.Is(err, errRegression) && w.Finite():
+		failure = "Acceptance evidence unavailable. Check the workflow and GitHub App permissions"
 	case errors.Is(err, errRegression):
 		failure = "Regression evidence unavailable or action unconfirmed. Check workflow, App permissions and issue history"
 	case errors.Is(err, ghclient.ErrIncompleteQueue):
@@ -211,7 +217,7 @@ func (s *Server) observeOne(ctx context.Context, w config.Workstream) error {
 	if active, ok := s.streamDefinition(w.Name); !ok || active != w {
 		return tickets.ErrStreamChanged
 	}
-	if err := s.store.FinishScan(ctx, w, token, items, failure); err != nil {
+	if err := s.store.FinishObservation(ctx, w, token, items, failure, acceptance); err != nil {
 		return err
 	}
 	// A pause on another replica fences the scan without cancelling this
@@ -291,4 +297,30 @@ func (s *Server) controlWorkstream(w http.ResponseWriter, r *http.Request, actor
 	id, name := s.actorInfo(r, actor)
 	s.audit(r, "workstream."+action, id, name, def.Name, "succeeded")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// A successful empty scan is not a completion condition. Require two
+// distinct scheduled successes and a final read of the default branch.
+func (s *Server) checkAcceptance(ctx context.Context, w config.Workstream, claim string) (*tickets.Proof, error) {
+	app, ok := s.state().app.(regressionApp)
+	if !ok || !w.Finite() {
+		return nil, errObservationAuth
+	}
+	token, err := app.RegressionToken(ctx, w.Repo, false)
+	if err != nil || token == "" {
+		return nil, errObservationAuth
+	}
+	c := regressionClient{server: s, app: app, w: w, claim: claim, read: token}
+	proof, passed, err := c.proof(ctx, "success")
+	if err != nil || !passed {
+		return nil, err
+	}
+	current, err := c.head(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if proof.Branch != current.Branch || proof.SHA != current.SHA {
+		return nil, errRegression
+	}
+	return &proof, nil
 }
