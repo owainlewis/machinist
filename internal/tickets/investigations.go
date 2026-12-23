@@ -102,7 +102,7 @@ func (s *Store) cancelSuperseded(ctx context.Context, q querier, name string, cu
 // AdmitInvestigations serializes against pause, reload and scan completion.
 // A cancelled job still consumes a slot until its runner acknowledges or expires.
 func (s *Store) AdmitInvestigations(ctx context.Context, w config.Workstream) error {
-	if w.Investigator == "" || w.Mode != "observe" || w.RunnerLabel == "" {
+	if w.Investigator == "" || !w.CanInvestigate() || w.RunnerLabel == "" {
 		return nil
 	}
 	return s.inTx(ctx, func(q querier) error {
@@ -318,7 +318,7 @@ func (s *Store) readInvestigations(ctx context.Context, v *Workstream, detail bo
 func (s *Store) EligibleInvestigations(ctx context.Context, defs []config.Workstream) (map[string]bool, error) {
 	revisions := map[string]string{}
 	for _, w := range defs {
-		if w.Investigator != "" && w.Mode == "observe" {
+		if w.Investigator != "" && w.CanInvestigate() {
 			revisions[w.Name] = w.Revision()
 		}
 	}

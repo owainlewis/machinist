@@ -46,3 +46,32 @@ workstreams:
 		t.Fatal("duplicate definition accepted")
 	}
 }
+
+func TestRegressionAuthority(t *testing.T) {
+	var c Config
+	c.GitHub.Repositories = []string{"owner/repo"}
+	w := Workstream{Name: "maintain", Repo: "owner/repo", Objective: "Protect main", Mode: "maintain", Every: time.Hour, Regression: RegressionPolicy{Name: "unit", WorkflowID: 1, WorkflowPath: ".github/workflows/unit.yml", WorkflowBlob: "0123456789012345678901234567890123456789", Job: "test", Step: "unit", File: true}}
+	c.Workstreams = []Workstream{w}
+	if c.ValidateWorkstreams() == nil {
+		t.Fatal("accepted without an App")
+	}
+	c.GitHub.App = &GitHubApp{}
+	if err := c.ValidateWorkstreams(); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*Workstream){
+		func(w *Workstream) { w.Mode = "observe" },
+		func(w *Workstream) { w.Regression.File = false },
+		func(w *Workstream) { w.Regression.WorkflowBlob = "latest" },
+		func(w *Workstream) { w.Regression.WorkflowPath = ".github/workflows/../test.yml" },
+		func(w *Workstream) { w.Regression.Name = "@someone" },
+		func(w *Workstream) { w.Regression.Step = " " },
+	} {
+		invalid := w
+		change(&invalid)
+		c.Workstreams[0] = invalid
+		if c.ValidateWorkstreams() == nil || invalid.Revision() == w.Revision() {
+			t.Fatalf("invalid permission change: %+v", invalid)
+		}
+	}
+}

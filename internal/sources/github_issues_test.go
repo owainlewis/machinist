@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -1332,5 +1333,38 @@ func TestGitHubIssuesBaseLabelErrorDedupAndRecovery(t *testing.T) {
 	p.poll(t)
 	if listed := p.tickets(t); len(listed) != 1 || listed[0].BaseBranch != "release/next" {
 		t.Fatalf("tickets after fixing base label = %+v, want one job with base release/next", listed)
+	}
+}
+
+func TestTrackerSkipsManagedIssueAndKeepsStandaloneIntake(t *testing.T) {
+	p := newGHPolling(t)
+	ctx := t.Context()
+	p.poll(t)
+	w := config.Workstream{Name: "maintain", Repo: "owner/repo", Mode: "maintain", Every: time.Hour, Regression: config.RegressionPolicy{Name: "unit", WorkflowID: 42, WorkflowPath: ".github/workflows/test.yml", WorkflowBlob: strings.Repeat("a", 40), Job: "j", Step: "s", File: true}}
+	if err := p.store.ConfigureWorkstreams(ctx, []config.Workstream{w}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.ControlWorkstream(ctx, w, "resume", 0); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := p.store.ClaimScan(ctx, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.store.RecordRegression(ctx, w, claim, tickets.Regression{Actor: "project[bot]", Failed: tickets.Proof{SHA: strings.Repeat("b", 40)}}, "filing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Number = 17
+	if _, err = p.store.RecordRegression(ctx, w, claim, r, "open"); err != nil {
+		t.Fatal(err)
+	}
+	p.now = p.now.Add(time.Minute)
+	p.fake.addIssue(w.Repo, 17, "Managed", "Regression", "machinist", "alice", p.now)
+	p.fake.addIssue(w.Repo, 18, "Standalone", "Another report", "machinist", "alice", p.now)
+	p.poll(t)
+	jobs := p.tickets(t)
+	if len(jobs) != 1 || jobs[0].Title != "Standalone" {
+		t.Fatalf("jobs %+v", jobs)
 	}
 }

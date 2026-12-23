@@ -30,16 +30,18 @@ type Observation struct {
 	Decision string `json:"decision"`
 }
 type StreamEvent struct {
-	At        time.Time     `json:"at"`
-	Kind      string        `json:"kind"`
-	Revision  string        `json:"revision"`
-	Objective string        `json:"objective,omitempty"`
-	Error     string        `json:"error,omitempty"`
-	Changed   []Observation `json:"changed,omitempty"`
-	Removed   []int         `json:"removed,omitempty"`
-	Unchanged int           `json:"unchanged,omitempty"`
+	Regression *Regression   `json:"regression,omitempty"`
+	At         time.Time     `json:"at"`
+	Kind       string        `json:"kind"`
+	Revision   string        `json:"revision"`
+	Objective  string        `json:"objective,omitempty"`
+	Error      string        `json:"error,omitempty"`
+	Changed    []Observation `json:"changed,omitempty"`
+	Removed    []int         `json:"removed,omitempty"`
+	Unchanged  int           `json:"unchanged,omitempty"`
 }
 type Workstream struct {
+	Regressions    []Regression         `json:"regressions,omitempty"`
 	Sequence       int64                `json:"sequence"`
 	Investigations []Investigation      `json:"investigations,omitempty"`
 	Totals         *InvestigationTotals `json:"totals,omitempty"`
@@ -314,6 +316,10 @@ func (s *Store) Workstream(ctx context.Context, w config.Workstream, detail bool
 	if !detail {
 		view.Items = nil
 		return view, nil
+	}
+	view.Regressions, err = s.Regressions(ctx, w)
+	if err != nil {
+		return view, err
 	}
 	rows, err := s.q().QueryContext(ctx, "SELECT event FROM workstream_history WHERE name=? AND sequence<=? ORDER BY sequence DESC LIMIT 50", w.Name, sequence)
 	if err != nil {

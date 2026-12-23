@@ -97,6 +97,7 @@ type githubLabel struct {
 }
 
 type githubIssue struct {
+	User        githubUser      `json:"user"`
 	Number      int             `json:"number"`
 	State       string          `json:"state"`
 	Title       string          `json:"title"`
@@ -186,6 +187,7 @@ func (g *GitHubIssues) Assignments(ctx context.Context, since time.Time) ([]Assi
 					Issue:      issueRef,
 					Identifier: issueRef,
 					Title:      item.Title,
+					Author:     item.User.Login,
 					Body:       item.Body,
 					URL:        issueURL,
 					Repo:       repo,
