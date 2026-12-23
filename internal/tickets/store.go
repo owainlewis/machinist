@@ -2534,8 +2534,14 @@ func (s *Store) RenewLease(ctx context.Context, runID string, leaseUntil time.Ti
 		if ticket.Workstream != "" && run.StartedAt != nil {
 			// A repeating log line or heartbeat can never buy another ten minutes.
 			deadline := run.StartedAt.Add(InvestigationTimeout)
-			leaseUntil = s.now().Add(InvestigationLease)
-			if cancel || !s.now().Before(deadline) {
+			// A short period of contact must not mask a subsequent crash.
+			// Never reclaim while the original container could still be running.
+			now := s.now()
+			leaseUntil = run.StartedAt.Add(InvestigationLease)
+			if renewed := now.Add(2 * time.Minute); renewed.After(leaseUntil) {
+				leaseUntil = renewed
+			}
+			if cancel || !now.Before(deadline) {
 				cancel = true
 				return nil
 			}

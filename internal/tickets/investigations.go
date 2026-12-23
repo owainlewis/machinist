@@ -346,18 +346,22 @@ func (s *Store) EligibleInvestigations(ctx context.Context, defs []config.Workst
 // Settle known timeouts before the lost-lease sweep. A model that exhausts
 // its runtime is never paid to repeat the same attempt after container teardown.
 func (s *Store) expireInvestigations(ctx context.Context, cutoff time.Time) error {
-	rows, err := s.q().QueryContext(ctx, `SELECT id FROM runs WHERE status=? AND harness=? AND started_at<=?`, RunRunning, protocol.InvestigationHarness, stamp(cutoff.Add(-InvestigationTimeout)))
+	rows, err := s.q().QueryContext(ctx, `SELECT id,started_at,lease_expires_at FROM runs WHERE status=? AND harness=? AND started_at<=?`, RunRunning, protocol.InvestigationHarness, stamp(cutoff.Add(-InvestigationTimeout)))
 	if err != nil {
 		return err
 	}
 	var ids []string
 	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
+		var id, started, expiry string
+		if err = rows.Scan(&id, &started, &expiry); err != nil {
 			rows.Close()
 			return err
 		}
-		ids = append(ids, id)
+		// A delayed sweep must respect the original ordering of the
+		// deadlines. The ordinary lost-runner sweep handles earlier expiries.
+		if expiry >= stamp(parseTimeOrZero(started).Add(InvestigationTimeout)) {
+			ids = append(ids, id)
+		}
 	}
 	rows.Close()
 	if err = rows.Err(); err != nil {

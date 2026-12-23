@@ -87,7 +87,13 @@ func TestInvestigationRunner(t *testing.T) {
 	if time.Duration(a.TimeoutMillis)*time.Millisecond >= tickets.InvestigationLease {
 		t.Fatal("runner could overlap a new claim")
 	}
-	now = now.Add(tickets.InvestigationRuntime)
+	for range 2 {
+		now = now.Add(30 * time.Second)
+		if stop, err := e.Heartbeat(ctx, a.RunID); stop || err != nil {
+			t.Fatalf("early heartbeat %v %v", stop, err)
+		}
+	}
+	now = now.Add(tickets.InvestigationRuntime - time.Minute)
 	must(e.Tick(ctx))
 	if r, err := e.AssignInvestigation(ctx, "another", poll, defs); err != nil || r != nil {
 		t.Fatal("reassigned during teardown")
@@ -109,6 +115,19 @@ func TestInvestigationRunner(t *testing.T) {
 	}
 	if err = e.Complete(ctx, a.RunID, ok); !errors.Is(err, tickets.ErrRunNotActive) {
 		t.Fatal("accepted stale result")
+	}
+	// Lose the second runner before a heartbeat. No leader sweeps until
+	// after the absolute deadline, but the lease expired first.
+	now = now.Add(tickets.InvestigationTimeout + time.Second)
+	must(e.Tick(ctx))
+	lost, err := e.Store.Run(ctx, retry.RunID)
+	must(err)
+	if lost.Status != tickets.RunInterrupted {
+		t.Fatalf("late sweep: %s", lost.Status)
+	}
+	retry = pull()
+	if retry.TicketID != a.TicketID {
+		t.Fatal("lost assignment after leader change")
 	}
 	for elapsed := time.Duration(0); elapsed < tickets.InvestigationTimeout; elapsed += time.Second * 30 {
 		cancel, err := e.Heartbeat(ctx, retry.RunID)
