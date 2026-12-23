@@ -432,6 +432,7 @@ var postgresMigrations = []postgresMigration{
 	{version: 16, statements: investigationSchema},
 	{version: 17, statements: regressionSchema},
 	{version: 18, statements: deliverySchema},
+	{version: 19, statements: qualitySchema},
 }
 
 func postgresMaxOpenConns() (int, error) {

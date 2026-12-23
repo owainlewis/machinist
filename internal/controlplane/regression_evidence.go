@@ -82,6 +82,9 @@ func (c regressionClient) request(ctx context.Context, path string, input, outpu
 	if resp.StatusCode != 200 && !(method == http.MethodPost && resp.StatusCode == 201) {
 		return errRegression
 	}
+	if _, timeline := output.(*closureTimeline); timeline && resp.Header.Get("Link") != "" {
+		return errRegression
+	}
 	if status, ok := output.(*comparisonStatus); ok {
 		return status.decode(resp.Body)
 	}
