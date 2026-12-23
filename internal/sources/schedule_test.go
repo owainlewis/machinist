@@ -331,9 +331,13 @@ func TestManagedSchedulesFollowPauseAndKeepIndependentTriggers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	action("resume")
 	c.poll(t)
 	c.now = c.now.Add(time.Hour)
+	c.poll(t)
+	if got := c.tickets(t); len(got) != 0 {
+		t.Fatal("ran before first resume", got)
+	}
+	action("resume")
 	c.poll(t)
 	if got := c.tickets(t); len(got) != 1 || got[0].Source != "schedule:issues" {
 		t.Fatalf("9am: %+v", got)

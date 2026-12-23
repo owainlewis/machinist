@@ -914,18 +914,19 @@ func (s *Server) listAutomations(w http.ResponseWriter, r *http.Request, _ strin
 }
 
 type automationRequest struct {
-	Name       string            `json:"name"`
-	Repo       string            `json:"repo"`
-	BaseBranch string            `json:"base_branch,omitempty"`
-	Pipeline   string            `json:"pipeline"`
-	Preset     string            `json:"preset"`
-	Prompt     string            `json:"prompt"`
-	Schedule   string            `json:"schedule"`
-	Timezone   string            `json:"timezone"`
-	Harness    string            `json:"harness"`
-	Model      string            `json:"model"`
-	RunsOn     []string          `json:"runs_on,omitempty"`
-	Vars       map[string]string `json:"vars,omitempty"`
+	ExpectedUpdatedAt time.Time         `json:"expected_updated_at"`
+	Name              string            `json:"name"`
+	Repo              string            `json:"repo"`
+	BaseBranch        string            `json:"base_branch,omitempty"`
+	Pipeline          string            `json:"pipeline"`
+	Preset            string            `json:"preset"`
+	Prompt            string            `json:"prompt"`
+	Schedule          string            `json:"schedule"`
+	Timezone          string            `json:"timezone"`
+	Harness           string            `json:"harness"`
+	Model             string            `json:"model"`
+	RunsOn            []string          `json:"runs_on,omitempty"`
+	Vars              map[string]string `json:"vars,omitempty"`
 }
 
 func (s *Server) resolveConnectedRepo(r *http.Request, repo string) (string, error) {
@@ -1074,6 +1075,7 @@ func (s *Server) updateAutomation(w http.ResponseWriter, r *http.Request, tokenN
 		writeError(w, status, err)
 		return
 	}
+	automation.UpdatedAt = req.ExpectedUpdatedAt
 	updated, err := s.store.UpdateAutomation(r.Context(), automation)
 	if err != nil {
 		writeTicketError(w, err)

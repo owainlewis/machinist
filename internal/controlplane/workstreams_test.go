@@ -342,7 +342,26 @@ func TestManagedWorkstreamAPI(t *testing.T) {
 		call("DELETE", path, token, input, 403)
 	}
 	a := map[string]string{"name": "issues", "repo": "owner/repo", "pipeline": "default", "prompt": "Triage"}
+	a["schedule"] = "0 9 * * *"
 	call("POST", path+"/automations?sequence=1", f.token, a, 201)
+	var statuses struct {
+		Automations []struct {
+			Name      string `json:"name"`
+			UpdatedAt string `json:"updated_at"`
+		} `json:"automations"`
+	}
+	if err := json.Unmarshal(call("GET", "automations", f.token, nil, 200), &statuses); err != nil {
+		t.Fatal(err)
+	}
+	var version string
+	for _, entry := range statuses.Automations {
+		if entry.Name == "issues" {
+			version = entry.UpdatedAt
+		}
+	}
+	if version == "" {
+		t.Fatal("automation version missing")
+	}
 	a["name"] = "stale"
 	call("POST", path+"/automations?sequence=1", f.token, a, 409)
 	call("POST", "automations/issues/run", f.token, nil, 409)
@@ -355,5 +374,12 @@ func TestManagedWorkstreamAPI(t *testing.T) {
 	input["automations"] = []string{"issues"}
 	call("PUT", path, f.token, input, 204)
 	call("DELETE", path, f.token, map[string]int{"sequence": 5}, 204)
+	a["expected_updated_at"] = version
+	a["prompt"] = "stale edit"
+	call("PUT", "automations/issues", f.token, a, 409)
+	saved, err := f.store.Automation(ctx, "issues")
+	if err != nil || saved.Schedule != "" {
+		t.Fatal("detach restored previous schedule", saved, err)
+	}
 	call("GET", path, f.token, nil, 404)
 }

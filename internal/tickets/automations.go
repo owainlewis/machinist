@@ -161,9 +161,15 @@ func (s *Store) UpdateAutomation(ctx context.Context, a Automation) (Automation,
 		return Automation{}, err
 	}
 	now := stamp(s.now())
+	// Older clients omit the version. Both app editors supply it so an
+	// in-flight save cannot restart a schedule cleared by a workstream edit.
+	expected := ""
+	if !a.UpdatedAt.IsZero() {
+		expected = stamp(a.UpdatedAt)
+	}
 	result, err := s.q().ExecContext(ctx,
-		`UPDATE automations SET repo=?,base_branch=?,preset=?,prompt=?,schedule=?,timezone=?,harness=?,model=?,runs_on=?,vars=?,updated_at=? WHERE name=?`,
-		a.Repo, a.BaseBranch, pipeline, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, now, a.Name)
+		`UPDATE automations SET repo=?,base_branch=?,preset=?,prompt=?,schedule=?,timezone=?,harness=?,model=?,runs_on=?,vars=?,updated_at=? WHERE name=? AND (?='' OR updated_at=?)`,
+		a.Repo, a.BaseBranch, pipeline, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, now, a.Name, expected, expected)
 	if err != nil {
 		return Automation{}, err
 	}
@@ -172,6 +178,9 @@ func (s *Store) UpdateAutomation(ctx context.Context, a Automation) (Automation,
 		return Automation{}, err
 	}
 	if affected == 0 {
+		if expected != "" {
+			return Automation{}, ErrManagedConflict
+		}
 		return Automation{}, ErrNotFound
 	}
 	return s.Automation(ctx, a.Name)

@@ -204,7 +204,7 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
   await render("admin");
   assert.equal(signedOut, 2);
 
-  const managed = { name: "ws.0123456789abcdef", title: "Support", objective: "Handle issues", automations: ["one", "two"], paused: true, sequence: 4, jobs: 0 };
+  const managed = { name: "ws.0123456789abcdef", title: "Support", objective: "Handle issues", automations: ["one", "two", "file"], paused: true, sequence: 4, jobs: 0 };
   assert.equal(routeFromHash("#/workstreams/" + managed.name).page, managed.name);
   assert.equal(routeFromHash("#/jobs?workstream=" + managed.name).workstream, managed.name);
   const writes = [];
@@ -231,6 +231,9 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
   await act(async () => button("Edit workstream").click());
   const choices = document.querySelectorAll(".stream-choices input");
   assert.equal(choices.length, 2);
+  assert.equal(button("Save changes").disabled, true);
+  await act(async () => document.querySelector(".unavailable-member input").click());
+  assert.equal(button("Save changes").disabled, false);
   await act(async () => choices[0].click());
   assert.match(document.body.textContent, /manual only: one/);
   await act(async () => button("Save changes").click());

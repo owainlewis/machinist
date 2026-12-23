@@ -96,6 +96,10 @@ func exerciseManagedStreams(t *testing.T, s *Store) {
 	if _, _, err = s.CreateTicket(ctx, req); !errors.Is(err, ErrManagedConflict) {
 		t.Fatal("stale admission", err)
 	}
+	saved.Prompt = "Updated after unlink"
+	if _, err = s.UpdateAutomation(ctx, saved); !errors.Is(err, ErrManagedConflict) {
+		t.Fatal("stale edit after unlink", err)
+	}
 	_, err = s.SaveManagedStream(ctx, read(), "delete")
 	must(err)
 	for _, name := range []string{"triage", "repair"} {

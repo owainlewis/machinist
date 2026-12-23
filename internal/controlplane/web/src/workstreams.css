@@ -130,3 +130,4 @@
   .stream-editor { gap: 16px; margin: 0; }
   .stream-editor > .page-actions { position: sticky; bottom: calc(4.15rem + env(safe-area-inset-bottom)); background: var(--background); padding: 10px 0; border-top: 1px solid var(--border); }
 }
+.unavailable-member { display: flex; align-items: center; gap: 10px; padding: 10px 0; color: var(--warning); }

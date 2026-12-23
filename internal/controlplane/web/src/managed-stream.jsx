@@ -34,6 +34,9 @@ export function StreamEditor({ stream, onClose, onSignedOut }) {
   const [error, setError] = useState("");
   const library = useLibrary(onSignedOut);
   const choices = library.items?.filter(a => a.editable && (!a.workstream_id || a.workstream_id === stream.name));
+  // A file with the same name can hide a previously linked saved automation.
+  // Keep its membership visible so an admin can still remove the link.
+  const unavailable = library.items ? (stream.automations || []).filter(name => !choices.some(a => a.name === name)) : [];
   const detached = stream.automations?.filter(name => !selected.includes(name)) || [];
 
   async function submit(event) {
@@ -68,13 +71,17 @@ export function StreamEditor({ stream, onClose, onSignedOut }) {
           <input type="checkbox" checked={selected.includes(a.name)} onChange={e => setSelected(e.target.checked ? [...selected, a.name] : selected.filter(name => name !== a.name))} />
           <span>{a.name}<small>{a.repo}</small></span><small>{a.schedule || "Manual"}</small>
         </label>)}</div>}
-        {choices?.length === 0 && <p className="page-note">No unlinked automations saved in the app.</p>}
+        {unavailable.map(name => <label className="unavailable-member" key={name}>
+          <input type="checkbox" checked={selected.includes(name)} onChange={e => setSelected(e.target.checked ? [...selected, name] : selected.filter(item => item !== name))} />
+          {name} · Unavailable. Uncheck to unlink.
+        </label>)}
+        {choices?.length === 0 && !unavailable.length && <p className="page-note">No unlinked automations saved in the app.</p>}
       </fieldset>
       {detached.length > 0 && <p className="stream-warning" role="status">Saving will switch these unlinked automations to manual only: {detached.join(", ")}.</p>}
       {(!stream.name || stream.paused) && <p className="page-note">Linked automations stay paused until you resume the workstream.</p>}
       {error && <p role="alert">{error}</p>}
       <div className="page-actions">
-        <Button type="submit" disabled={!title.trim() || !objective.trim() || !library.items || saving}>{saving ? "Saving…" : stream.name ? "Save changes" : "Create workstream"}</Button>
+        <Button type="submit" disabled={!title.trim() || !objective.trim() || !library.items || saving || unavailable.some(name => selected.includes(name))}>{saving ? "Saving…" : stream.name ? "Save changes" : "Create workstream"}</Button>
         <Button variant="ghost" disabled={saving} onClick={onClose}>Cancel</Button>
       </div>
     </form>

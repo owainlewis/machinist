@@ -213,7 +213,7 @@ func (s *Schedule) Poll(ctx context.Context) error {
 	}
 	var failures []error
 	for _, automation := range all {
-		if automation.Cron == nil || automation.paused {
+		if automation.Cron == nil {
 			continue
 		}
 		if err := s.poll(ctx, automation); err != nil && !errors.Is(err, tickets.ErrManagedPaused) {
@@ -231,6 +231,10 @@ func (s *Schedule) poll(ctx context.Context, item resolvedAutomation) error {
 	}
 	if !found {
 		return s.Store.SetCursor(ctx, scheduleCursor, automation.Name, s.now())
+	}
+	// Establish first sight even while paused so resume coalesces missed ticks.
+	if item.paused {
+		return nil
 	}
 	occurrence := automation.Cron.Next(base)
 	if occurrence.After(s.now()) {
@@ -351,6 +355,7 @@ type LastTicket struct {
 
 // AutomationStatus is one automation as the UI shows it.
 type AutomationStatus struct {
+	UpdatedAt        *time.Time        `json:"updated_at,omitempty"`
 	WorkstreamID     string            `json:"workstream_id,omitempty"`
 	WorkstreamPaused bool              `json:"workstream_paused,omitempty"`
 	Name             string            `json:"name"`
@@ -393,7 +398,7 @@ func (s *Schedule) Status(ctx context.Context) ([]AutomationStatus, error) {
 			Vars:         maps.Clone(automation.Vars),
 			Prompt:       automation.Prompt,
 			Editable:     item.editable,
-			WorkstreamID: item.stream, WorkstreamPaused: item.paused,
+			WorkstreamID: item.stream, WorkstreamPaused: item.paused, UpdatedAt: item.version,
 		}
 		latest, latestErr := s.Store.LatestTicketBySource(ctx, source(automation))
 		hasLatest := latestErr == nil

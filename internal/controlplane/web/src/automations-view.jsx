@@ -320,7 +320,9 @@ export function AutomationEditorDialog({ automation, workstream, onlineHarnesses
         ? "/api/v1/workstreams/" + workstream.name + "/automations?sequence=" + workstream.sequence
         : "/api/v1/automations";
       const method = editing ? "PUT" : "POST";
-      await api(path, { method, body: automationPayload(form, { includeName: !editing, pipelineInputs: selectedPipeline ? declaredInputs : undefined }) });
+      const body = automationPayload(form, { includeName: !editing, pipelineInputs: selectedPipeline ? declaredInputs : undefined });
+      if (automation?.updated_at) body.expected_updated_at = automation.updated_at;
+      await api(path, { method, body });
       if (!mounted.current) return;
       onSaved?.();
       onClose();
