@@ -78,9 +78,9 @@ type Watch struct {
 	// Since is when the wait began for checks to appear, or for the branch
 	// update in OldHead to show.
 	Since time.Time `json:"since"`
-	// Seen are the checks that passed before the last branch update. Each
-	// must come back on the new head before the pull request may merge, or a
-	// look that sees none would merge without CI.
+	// Seen are checks expected on the watched head: those that passed before
+	// the last branch update, or that were observed during a retry cooldown.
+	// Each must be present before the pull request may merge.
 	Seen []string `json:"seen,omitempty"`
 	// OldHead is the head commit before the last branch update. Until GitHub
 	// reports a new head, gh still shows the old head's passed checks.
@@ -210,27 +210,41 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	}
 	names := make([]string, len(checks))
 	pending := 0
+	var failed *CheckFailedError
 	for i, check := range checks {
 		names[i] = check.Name
 		switch check.Bucket {
 		case "fail", "cancel":
-			failed := &CheckFailedError{Check: check.Name, Link: check.Link}
-			return Look{
-				Outcome: CheckFailed,
-				Watch:   watch,
-				Message: fmt.Sprintf("Left open: %s. %s", failed.Error(), pr.URL),
-				Log:     failed.Error(),
-				Steward: &Steward{
-					Reason: StewardCheckFailed,
-					Check:  check.Name,
-					Link:   check.Link,
-					Detail: failed.Error(),
-					PRURL:  pr.URL,
-				},
-			}, nil
+			if failed == nil {
+				failed = &CheckFailedError{Check: check.Name, Link: check.Link}
+			}
 		case "pending":
 			pending++
 		}
+	}
+	if failed != nil || !watch.RetryAfter.IsZero() {
+		// While waiting for a retry, a check that disappears is not a
+		// passing check. Remember every check observed on this head.
+		for _, name := range names {
+			if !slices.Contains(watch.Seen, name) {
+				watch.Seen = append(watch.Seen, name)
+			}
+		}
+	}
+	if failed != nil {
+		return Look{
+			Outcome: CheckFailed,
+			Watch:   watch,
+			Message: fmt.Sprintf("Left open: %s. %s", failed.Error(), pr.URL),
+			Log:     failed.Error(),
+			Steward: &Steward{
+				Reason: StewardCheckFailed,
+				Check:  failed.Check,
+				Link:   failed.Link,
+				Detail: failed.Error(),
+				PRURL:  pr.URL,
+			},
+		}, nil
 	}
 	missing := absent(watch.Seen, names)
 	switch {
@@ -387,8 +401,7 @@ func (err *CheckFailedError) Error() string {
 	return fmt.Sprintf("check %q failed", err.Check)
 }
 
-// missingChecksError names checks seen before a branch update that never
-// started on the updated branch.
+// missingChecksError names expected checks that are missing from the watched head.
 type missingChecksError struct{ Checks []string }
 
 func (err *missingChecksError) Error() string {
@@ -396,7 +409,7 @@ func (err *missingChecksError) Error() string {
 	for i, name := range err.Checks {
 		quoted[i] = strconv.Quote(name)
 	}
-	return fmt.Sprintf("the checks %s did not start on the updated branch", strings.Join(quoted, ", "))
+	return fmt.Sprintf("the checks %s are missing from the watched head", strings.Join(quoted, ", "))
 }
 
 // absent returns the names in want that are not in have.

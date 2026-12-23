@@ -503,9 +503,10 @@ func TestPRStewardRequeuesFailedCheckAndMergesWithoutCountingHumanReruns(t *test
 		t.Fatalf("prompt = %q", run.Prompt)
 	}
 
-	// Steward run fixes the failure and hands off new head sha2.
+	// Steward run fixes the failure and hands off new head sha2. A fresh
+	// watch must not retain expectations for checks on the old agent head.
 	pull.pr.HeadRefOid = "sha2"
-	pull.checks = []ship.Check{{Name: "Linux checks", Bucket: "pass"}}
+	pull.checks = []ship.Check{{Name: "Replacement checks", Bucket: "pass"}}
 	completion := succeed(protocol.OutcomeNoChange, "Fixed failing check")
 	completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2"}
 	if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
@@ -915,10 +916,55 @@ func TestPRStewardBackoffDoesNotSpendRetryIfCheckRecovers(t *testing.T) {
 	if got := ticketOf(t, e, ticket.ID); got.State != tickets.StatePRReady || got.StewardRetries != 0 || got.Shipping != first.Shipping {
 		t.Fatalf("cooldown spent or extended: %+v", got)
 	}
+	pull.checks = []ship.Check{{Name: "review", Bucket: "pending"}}
+	checkPRs(t, e)
+	if got := ticketOf(t, e, ticket.ID); got.State != tickets.StatePRReady || got.StewardRetries != 0 || len(pull.merged) != 0 {
+		t.Fatalf("pending check bypassed: %+v, merged=%v", got, pull.merged)
+	}
 	pull.checks = []ship.Check{{Name: "review", Bucket: "pass"}}
 	checkPRs(t, e)
 	if got := ticketOf(t, e, ticket.ID); got.State != tickets.StateDone || got.StewardRetries != 0 || len(pull.merged) != 1 {
 		t.Fatalf("recovery: %+v, merged=%v", got, pull.merged)
+	}
+}
+
+func TestPRStewardBackoffCannotMergeWhenAnObservedCheckDisappears(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		during []ship.Check
+		after  []ship.Check
+	}{
+		{name: "all checks disappear"},
+		{name: "failed check disappears", after: []ship.Check{{Name: "other", Bucket: "pass"}}},
+		{
+			name:   "pending check appears during cooldown then disappears",
+			during: []ship.Check{{Name: "review", Bucket: "pending"}, {Name: "other", Bucket: "pass"}, {Name: "late", Bucket: "pending"}},
+			after:  []ship.Check{{Name: "review", Bucket: "pass"}, {Name: "other", Bucket: "pass"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+			e.StewardRetries = 2
+			now := time.Now().UTC()
+			e.now = func() time.Time { return now }
+			pull.checks = []ship.Check{{Name: "review", Bucket: "fail"}, {Name: "other", Bucket: "pass"}}
+			checkPRs(t, e)
+			if tc.during != nil {
+				now = now.Add(time.Minute)
+				pull.checks = tc.during
+				checkPRs(t, e)
+			}
+			pull.checks = tc.after
+			now = now.Add(ship.StartGrace + time.Second)
+			checkPRs(t, e)
+			got := ticketOf(t, e, ticket.ID)
+			if got.State != tickets.StatePRReady || got.Shipping != "" || got.StewardRetries != 0 || len(pull.merged) != 0 {
+				t.Fatalf("merge or retry bypassed a missing check: %+v, merged=%v", got, pull.merged)
+			}
+			if message := lastMessage(t, e, ticket.ID); !strings.Contains(message, "missing from the watched head") {
+				t.Fatalf("missing-check outcome not reported: %q", message)
+			}
+		})
 	}
 }
 
