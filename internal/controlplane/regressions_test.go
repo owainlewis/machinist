@@ -391,3 +391,16 @@ func TestCompareWithLargeDiff(t *testing.T) {
 		}
 	}
 }
+
+func TestRegressionChangedPinHoldsFileOnlyReport(t *testing.T) {
+	f := newRegression(t)
+	f.w.Regression.Close = false
+	f.reload()
+	f.scan("open")
+	f.w.Regression.WorkflowBlob = strings.Repeat("c", 40)
+	f.reload()
+	f.scan("held")
+	if f.posts != 1 || f.patches != 0 {
+		t.Fatal("policy change triggered a write")
+	}
+}
