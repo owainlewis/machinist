@@ -82,7 +82,7 @@ export function StreamEditor({ stream, onClose, onSignedOut }) {
       {error && <p role="alert">{error}</p>}
       <div className="page-actions">
         <Button type="submit" disabled={!title.trim() || !objective.trim() || !library.items || saving || unavailable.some(name => selected.includes(name))}>{saving ? "Saving…" : stream.name ? "Save changes" : "Create workstream"}</Button>
-        <Button variant="ghost" disabled={saving} onClick={onClose}>Cancel</Button>
+        <Button type="button" variant="ghost" disabled={saving} onClick={onClose}>Cancel</Button>
       </div>
     </form>
   </div>;
@@ -156,7 +156,7 @@ export function ManagedDetail({ stream, admin, role, edit, busy, act, refresh, r
         <Button variant="destructive" disabled={busy} onClick={() => { setRemove(null); act("delete", remove); }}>Confirm deletion</Button>
         <Button variant="ghost" disabled={busy} onClick={() => setRemove(null)}>Cancel</Button>
       </div>
-    </section> : <button className="stream-back" disabled={busy} onClick={() => setRemove(stream)}><Trash2 size={14} />Delete workstream</button>)}
+    </section> : <button type="button" className="stream-back" disabled={busy} onClick={() => setRemove(stream)}><Trash2 size={14} />Delete workstream</button>)}
     {dialog && dialog.type !== "run" && <AutomationEditorDialog automation={dialog.automation} workstream={dialog.stream} onlineHarnesses={online} onSaved={refresh} onClose={() => setDialog(null)} onSignedOut={onSignedOut} />}
     {dialog?.type === "run" && <RunAutomationDialog automation={dialog.automation} running={running} onlineHarnesses={online} onSignedOut={onSignedOut} onClose={() => { setDialog(null); refresh(); }} />}
   </>;

@@ -143,6 +143,14 @@ func (s *Store) CreateStreamAutomation(ctx context.Context, a Automation, stream
 	return s.Automation(ctx, a.Name)
 }
 
+// A detach and the preceding edit may share a clock tick.
+func nextAutomationVersion(now, previous time.Time) string {
+	if !now.After(previous) {
+		now = previous.Add(time.Nanosecond)
+	}
+	return stamp(now)
+}
+
 // UpdateAutomation updates an existing UI-managed automation by name.
 func (s *Store) UpdateAutomation(ctx context.Context, a Automation) (Automation, error) {
 	if err := protocol.ValidateBaseBranch(a.BaseBranch); err != nil {
@@ -160,7 +168,7 @@ func (s *Store) UpdateAutomation(ctx context.Context, a Automation) (Automation,
 	if err != nil {
 		return Automation{}, err
 	}
-	now := stamp(s.now())
+	now := nextAutomationVersion(s.now(), a.UpdatedAt)
 	// Older clients omit the version. Both app editors supply it so an
 	// in-flight save cannot restart a schedule cleared by a workstream edit.
 	expected := ""

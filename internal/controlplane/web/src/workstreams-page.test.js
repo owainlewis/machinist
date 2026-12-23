@@ -229,6 +229,9 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
   await render("admin", managed.name);
   assert.equal(button("Run").disabled, true);
   await act(async () => button("Edit workstream").click());
+  await act(async () => button("Cancel").click());
+  assert.deepEqual(writes, []);
+  await act(async () => button("Edit workstream").click());
   const choices = document.querySelectorAll(".stream-choices input");
   assert.equal(choices.length, 2);
   assert.equal(button("Save changes").disabled, true);

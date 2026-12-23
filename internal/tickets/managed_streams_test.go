@@ -59,7 +59,7 @@ func exerciseManagedStreams(t *testing.T, s *Store) {
 	if _, err = s.DeleteAutomation(ctx, "repair"); !errors.Is(err, ErrLinkedAutomation) {
 		t.Fatal("deleted linked automation", err)
 	}
-	req := NewTicket{Source: "schedule:triage", Agent: "default", Repo: a.Repo, Body: "Triage", SourceKey: "test1", SavedAutomationVersion: &saved.UpdatedAt}
+	req := NewTicket{Source: "schedule:triage", Agent: "default", Repo: a.Repo, Body: "Triage", SourceKey: "test1", SavedAutomationVersion: &saved.UpdatedAt, SavedAutomationStream: id}
 	if _, _, err = s.CreateTicket(ctx, req); !errors.Is(err, ErrManagedPaused) {
 		t.Fatal("admitted while paused", err)
 	}
@@ -78,7 +78,7 @@ func exerciseManagedStreams(t *testing.T, s *Store) {
 	if w.Jobs != 1 || w.Paused {
 		t.Fatal(w)
 	}
-	now = now.Add(time.Minute)
+	// Keep the same clock tick across detach, admission and the stale editor save.
 	w.Automations = []string{"missing"}
 	if _, err = s.SaveManagedStream(ctx, w, "edit"); !errors.Is(err, ErrManagedConflict) {
 		t.Fatal("missing automation", err)

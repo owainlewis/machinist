@@ -423,6 +423,7 @@ type Run struct {
 // NewTicket is one piece of intake. SourceKey makes it idempotent.
 type NewTicket struct {
 	SavedAutomationVersion *time.Time
+	SavedAutomationStream  string
 	Source                 string
 	// Origin is where the job came from, such as web or linear. Empty works
 	// it out from Source and SourceKey.
@@ -1184,7 +1185,7 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 	err = s.inTx(ctx, func(tx querier) error {
 		var stream string
 		if request.SavedAutomationVersion != nil {
-			owner, err := s.automationOwner(ctx, tx, strings.TrimPrefix(request.Source, sourceSchedulePrefix), *request.SavedAutomationVersion)
+			owner, err := s.automationOwner(ctx, tx, strings.TrimPrefix(request.Source, sourceSchedulePrefix), request.SavedAutomationStream, *request.SavedAutomationVersion)
 			if err != nil {
 				return err
 			}

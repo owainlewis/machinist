@@ -154,7 +154,12 @@ func (s *Store) SaveManagedStream(ctx context.Context, w ManagedStream, action s
 			if slices.Contains(w.Automations, name) {
 				continue
 			}
-			if _, err := q.ExecContext(ctx, `UPDATE automations SET schedule='',timezone='',updated_at=? WHERE name=?`, stamp(s.now()), name); err != nil {
+			var previous string
+			if err := q.QueryRowContext(ctx, "SELECT updated_at FROM automations WHERE name=?"+s.forUpdate(), name).Scan(&previous); err != nil {
+				return err
+			}
+			version := nextAutomationVersion(s.now(), parseTimeOrZero(previous))
+			if _, err := q.ExecContext(ctx, `UPDATE automations SET schedule='',timezone='',updated_at=? WHERE name=?`, version, name); err != nil {
 				return err
 			}
 			if _, err := q.ExecContext(ctx, `DELETE FROM workstream_members WHERE stream=? AND automation=?`, w.Name, name); err != nil {
@@ -192,7 +197,7 @@ func (s *Store) SaveManagedStream(ctx context.Context, w ManagedStream, action s
 
 // Lock the parent before the saved automation, as in SaveManagedStream. Reject
 // stale scheduler snapshots, including an occurrence read before a detach.
-func (s *Store) automationOwner(ctx context.Context, q querier, name string, version time.Time) (string, error) {
+func (s *Store) automationOwner(ctx context.Context, q querier, name, expected string, version time.Time) (string, error) {
 	var id string
 	var paused int
 	err := q.QueryRowContext(ctx, `SELECT id,paused FROM automation_workstreams WHERE id=(SELECT stream FROM workstream_members WHERE automation=?)`+s.forUpdate(), name).Scan(&id, &paused)
@@ -214,7 +219,7 @@ func (s *Store) automationOwner(ctx context.Context, q querier, name string, ver
 	if err := q.QueryRowContext(ctx, `SELECT COALESCE((SELECT stream FROM workstream_members WHERE automation=?),'')`, name).Scan(&current); err != nil {
 		return "", err
 	}
-	if current != id || !parseTimeOrZero(updated).Equal(version) {
+	if current != expected || current != id || !parseTimeOrZero(updated).Equal(version) {
 		return "", ErrManagedConflict
 	}
 	return id, nil

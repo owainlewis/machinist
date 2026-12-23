@@ -316,6 +316,7 @@ func (s *Schedule) create(ctx context.Context, item resolvedAutomation, by, occu
 	return s.Store.CreateTicket(ctx, tickets.NewTicket{
 		Source:                 source(automation),
 		SavedAutomationVersion: item.version,
+		SavedAutomationStream:  item.stream,
 		Origin:                 tickets.OriginSchedule,
 		Repo:                   repo,
 		BaseBranch:             baseBranch,
