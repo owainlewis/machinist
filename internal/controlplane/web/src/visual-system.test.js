@@ -93,6 +93,18 @@ test("dashboard stat tile sparklines render as a clipped, subtle, full-width bac
   assert.match(styles, /\.sparkline polyline \{[^}]*stroke: var\(--info\);[^}]*stroke-opacity: \.36;/);
 });
 
+test("the app and browser tab share a black-and-white mark independent of the accent", async () => {
+  const read = path => readFile(new URL(path, import.meta.url), "utf8");
+  const [brand, page, icon, styles] = await Promise.all([
+    read("./components/ui/brand.jsx"), read("../index.html"), read("../public/favicon.svg"), read("./styles.css"),
+  ]);
+  assert.match(brand, /<img [^>]*src="\/favicon\.svg"/);
+  assert.match(page, /rel="icon" href="\/favicon\.svg"/);
+  assert.deepEqual(new Set([...icon.matchAll(/fill="([^"]+)"/g)].map(match => match[1])), new Set(["#fff", "#000"]));
+  assert.doesNotMatch(icon, /opacity/);
+  assert.doesNotMatch(styles, /\.sign-in\s*\{[^}]*--primary\s*:/);
+});
+
 test("sign-in OAuth button uses defined theme tokens and styles.css has no undefined CSS variables", async () => {
   const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
   assert.match(styles, /\.sign-in-oauth-btn \{[^}]*background: var\(--foreground\);[^}]*color: var\(--background\);/);

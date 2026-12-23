@@ -61,23 +61,23 @@
   --foreground: #f3f3f4;
   --muted-foreground: #adadb2;
   --faint: #919197;
-  --primary: #ff874c;
-  --primary-foreground: #1b100a;
-  --success: #4cc38a;
-  --success-soft: rgb(76 195 138 / .12);
-  --warning: #e5b044;
-  --warning-soft: rgb(229 176 68 / .12);
-  --info: #8cb9ff;
-  --info-soft: rgb(140 185 255 / .14);
-  --review: #c2afff;
-  --review-soft: rgb(194 175 255 / .14);
-  --danger: #ea7b73;
-  --danger-soft: rgb(234 123 115 / .13);
-  --ring: #ff874c;
-  --chart-1: #ff874c;
-  --chart-2: #d8b07b;
-  --chart-3: #4cc38a;
-  --chart-4: #8cb9ff;
+  --primary: #e6e6e6;
+  --primary-foreground: #111111;
+  --ring: var(--primary);
+  --success: #9ab9a6;
+  --warning: #cbb695;
+  --info: #a9baca;
+  --review: #bab7c4;
+  --danger: #d7a09b;
+  --success-soft: color-mix(in srgb, var(--success) 9%, transparent);
+  --warning-soft: color-mix(in srgb, var(--warning) 9%, transparent);
+  --info-soft: color-mix(in srgb, var(--info) 9%, transparent);
+  --review-soft: color-mix(in srgb, var(--review) 9%, transparent);
+  --danger-soft: color-mix(in srgb, var(--danger) 10%, transparent);
+  --chart-1: var(--primary);
+  --chart-2: var(--warning);
+  --chart-3: #799989;
+  --chart-4: #829cb5;
 }
 
 * { border-color: var(--border); scrollbar-color: var(--border) transparent; scrollbar-width: thin; }
@@ -122,8 +122,7 @@ code { font-size: .92em; }
 .app-main { min-width: 0; flex: 1; }
 .app-sidebar { position: sticky; top: 0; z-index: 20; display: flex; width: 194px; height: 100vh; flex: none; flex-direction: column; gap: 2px; border-right: 1px solid var(--border); background: var(--sidebar); padding: 16px 10px; }
 .brand { display: flex; align-items: center; gap: 9px; padding: 4px 8px 14px; }
-.brand-mark { display: grid; width: 22px; height: 22px; flex: none; place-items: center; border-radius: 6px; color: var(--primary-foreground); background: var(--primary); box-shadow: inset 0 1px 0 rgb(255 255 255 / .18); }
-.brand-mark svg { width: 100%; height: 100%; }
+.brand-mark { width: 22px; height: 22px; flex: none; }
 .brand-wordmark { font-size: 14px; font-weight: 600; letter-spacing: -.018em; }
 .primary-nav { display: flex; flex-direction: column; gap: 2px; }
 .sidebar-foot { display: flex; flex-direction: column; gap: 2px; margin-top: auto; }
@@ -635,15 +634,6 @@ span.retry-as-new { display: inline-flex; }
 .daily .table-scroll, .daily .table-scroll table { margin-top: 0; }
 
 /* Sign-in. */
-/* The public sign-in screen shares the site and favicon palette. */
-.sign-in {
-  --background: #131418;
-  --surface: #181a1f;
-  --border: #292b33;
-  --primary: #6e49c9;
-  --primary-foreground: #ffffff;
-  background: var(--background);
-}
 .sign-in { display: grid; min-height: 100vh; place-items: center; padding: 16px; }
 .sign-in-card { display: flex; width: min(100%, 380px); flex-direction: column; align-items: stretch; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); padding: 28px; }
 .sign-in-card form { display: flex; flex-direction: column; align-items: stretch; }
