@@ -23,8 +23,9 @@ import (
 
 const tickInterval = time.Second
 
-// maxAttempts caps the runs of one job. A run only repeats when its runner was
-// lost, so a runner that keeps dying cannot retry a job forever.
+// maxAttempts caps agent runs per human request, including lost runners and
+// PR Steward retries. An explicitly higher Steward allowance may extend this
+// cap for a job being stewarded.
 const maxAttempts = 3
 
 // ErrInvalidCompletion means a runner sent a state Machinist does not know.
@@ -427,9 +428,12 @@ func (e *Engine) advance(ctx context.Context, ticket tickets.Ticket) error {
 	if err != nil {
 		return err
 	}
-	if attempts >= maxAttempts {
-		message := fmt.Sprintf("Stopped after %d attempts, because the runner was lost each time.", maxAttempts)
-		return e.apply(ctx, ticket.ID, tickets.StateWorking, tickets.Transition{State: tickets.StateFailed, Message: message})
+	limit := maxAttempts
+	if ticket.StewardRetries > 0 {
+		limit = stewardAttemptLimit(e.stewardRetries())
+	}
+	if attempts >= limit {
+		return e.apply(ctx, ticket.ID, tickets.StateWorking, tickets.Transition{State: tickets.StateFailed, Message: attemptLimitMessage(limit)})
 	}
 	cfg := e.configForTicket(ticket.ID, ticket.UpdatedAt)
 	if _, ok := cfg.factory.Preset(ticket.Agent); !ok {
@@ -440,6 +444,15 @@ func (e *Engine) advance(ctx context.Context, ticket tickets.Ticket) error {
 		return nil
 	}
 	return err
+}
+
+// Include the original run when honoring a configured Steward retry allowance.
+func stewardAttemptLimit(retries int) int {
+	return max(maxAttempts, 1+retries)
+}
+
+func attemptLimitMessage(limit int) string {
+	return fmt.Sprintf("Stopped after %d attempts without new human input. Retry the job to continue.", limit)
 }
 
 func missingPresetMessage(preset string) string {

@@ -254,7 +254,19 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	}
 	if look.Steward != nil {
 		maxRetries := e.stewardRetries()
-		if maxRetries > 0 && ticket.StewardRetries < maxRetries {
+		canRetry := maxRetries > 0 && ticket.StewardRetries < maxRetries
+		if canRetry {
+			attempts, err := e.Store.TurnsSinceHuman(ctx, ticket.ID)
+			if err != nil {
+				return err
+			}
+			limit := stewardAttemptLimit(maxRetries)
+			if attempts >= limit {
+				canRetry = false
+				look.Message += " " + attemptLimitMessage(limit)
+			}
+		}
+		if canRetry {
 			// A failed check can recover without changing the code. Keep the
 			// runner free, continue polling, and only spend a retry if the
 			// PR still needs repair when the persisted cooldown expires.

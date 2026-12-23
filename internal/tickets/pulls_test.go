@@ -295,11 +295,14 @@ func TestStewardRequeuePersistsCountAcrossRestartsAndSkipsHumanTouches(t *testin
 	store.SetClock(func() time.Time { return now })
 
 	ticket := createTicket(t, store, "k-steward")
-	if _, _, err := store.Apply(ctx, ticket.ID, StateWorking, Transition{
-		State:     StatePRReady,
-		PRNumber:  42,
-		Shipping:  `{"head":"sha1"}`,
-		MergeGate: &MergeGate{Decision: "approve", Risk: "low", Reason: "Safe."},
+	claim := claimRun(t, store, ticket)
+	if _, _, err := store.CompleteRun(ctx, RunCompletion{RunID: claim.Run.ID, Status: RunSucceeded}, func(Ticket, string) Transition {
+		return Transition{
+			State:     StatePRReady,
+			PRNumber:  42,
+			Shipping:  `{"head":"sha1"}`,
+			MergeGate: &MergeGate{Decision: "approve", Risk: "low", Reason: "Safe."},
+		}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -329,8 +332,8 @@ func TestStewardRequeuePersistsCountAcrossRestartsAndSkipsHumanTouches(t *testin
 	if last.Kind != EntryCI || last.Author != "machinist" || last.Body != `PR Steward (attempt 1/2): check "test" failed.` {
 		t.Fatalf("last entry = %+v", last)
 	}
-	// TurnsSinceHuman resets on EntryCI so lost-runner counting starts fresh.
-	if turns, err := store.TurnsSinceHuman(ctx, ticket.ID); err != nil || turns != 0 {
+	// EntryCI is automatic, so it must not reset the original attempt budget.
+	if turns, err := store.TurnsSinceHuman(ctx, ticket.ID); err != nil || turns != 1 {
 		t.Fatalf("TurnsSinceHuman = %d, err = %v", turns, err)
 	}
 
@@ -350,12 +353,16 @@ func TestStewardRequeuePersistsCountAcrossRestartsAndSkipsHumanTouches(t *testin
 		t.Fatalf("reloaded = %+v, err = %v", reloaded, err)
 	}
 
+	// The attempt count persists too, even before the next CI entry is consumed.
+	if turns, err := store.TurnsSinceHuman(ctx, ticket.ID); err != nil || turns != 1 {
+		t.Fatalf("TurnsSinceHuman after restart = %d, err = %v", turns, err)
+	}
+
 	// Complete steward run 1 and hand off PR again.
 	now = now.Add(time.Minute)
-	if _, _, err := store.Apply(ctx, ticket.ID, StateWorking, Transition{
-		State:    StatePRReady,
-		PRNumber: 42,
-		Shipping: `{"head":"sha2"}`,
+	claim = claimRun(t, store, ticket)
+	if _, _, err := store.CompleteRun(ctx, RunCompletion{RunID: claim.Run.ID, Status: RunSucceeded}, func(Ticket, string) Transition {
+		return Transition{State: StatePRReady, PRNumber: 42, Shipping: `{"head":"sha2"}`}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -373,13 +380,15 @@ func TestStewardRequeuePersistsCountAcrossRestartsAndSkipsHumanTouches(t *testin
 	if err != nil || !requeued || updated.StewardRetries != 2 {
 		t.Fatalf("attempt 2: updated = %+v, requeued = %v, err = %v", updated, requeued, err)
 	}
+	if turns, err := store.TurnsSinceHuman(ctx, ticket.ID); err != nil || turns != 2 {
+		t.Fatalf("TurnsSinceHuman after second CI entry = %d, err = %v", turns, err)
+	}
 
 	// Hand off PR again and verify attempt 3/2 is rejected at the cap.
 	now = now.Add(time.Minute)
-	if _, _, err := store.Apply(ctx, ticket.ID, StateWorking, Transition{
-		State:    StatePRReady,
-		PRNumber: 42,
-		Shipping: `{"head":"sha3"}`,
+	claim = claimRun(t, store, ticket)
+	if _, _, err := store.CompleteRun(ctx, RunCompletion{RunID: claim.Run.ID, Status: RunSucceeded}, func(Ticket, string) Transition {
+		return Transition{State: StatePRReady, PRNumber: 42, Shipping: `{"head":"sha3"}`}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -412,6 +421,9 @@ func TestStewardRequeuePersistsCountAcrossRestartsAndSkipsHumanTouches(t *testin
 	rerun, err := store.Rerun(ctx, ticket.ID, "alice")
 	if err != nil || rerun.StewardRetries != 0 {
 		t.Fatalf("human rerun = %+v, err = %v", rerun, err)
+	}
+	if turns, err := store.TurnsSinceHuman(ctx, ticket.ID); err != nil || turns != 0 {
+		t.Fatalf("TurnsSinceHuman after manual rerun = %d, err = %v", turns, err)
 	}
 }
 
