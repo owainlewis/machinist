@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
@@ -30,16 +31,23 @@ type Observation struct {
 	Decision string `json:"decision"`
 }
 type StreamEvent struct {
-	At        time.Time     `json:"at"`
-	Kind      string        `json:"kind"`
-	Revision  string        `json:"revision"`
-	Objective string        `json:"objective,omitempty"`
-	Error     string        `json:"error,omitempty"`
-	Changed   []Observation `json:"changed,omitempty"`
-	Removed   []int         `json:"removed,omitempty"`
-	Unchanged int           `json:"unchanged,omitempty"`
+	Completion *CompletionEvidence `json:"completion,omitempty"`
+	Delivery   *Delivery           `json:"delivery,omitempty"`
+	Regression *Regression         `json:"regression,omitempty"`
+	At         time.Time           `json:"at"`
+	Kind       string              `json:"kind"`
+	Revision   string              `json:"revision"`
+	Objective  string              `json:"objective,omitempty"`
+	Error      string              `json:"error,omitempty"`
+	Changed    []Observation       `json:"changed,omitempty"`
+	Removed    []int               `json:"removed,omitempty"`
+	Unchanged  int                 `json:"unchanged,omitempty"`
 }
 type Workstream struct {
+	Completion     *CompletionEvidence  `json:"completion,omitempty"`
+	Quality        *Quality             `json:"quality,omitempty"`
+	Outcomes       *MonthlyOutcomes     `json:"outcomes,omitempty"`
+	Regressions    []Regression         `json:"regressions,omitempty"`
 	Sequence       int64                `json:"sequence"`
 	Investigations []Investigation      `json:"investigations,omitempty"`
 	Totals         *InvestigationTotals `json:"totals,omitempty"`
@@ -95,7 +103,7 @@ func (s *Store) ConfigureWorkstreams(ctx context.Context, defs []config.Workstre
 		for _, w := range defs {
 			delete(removed, w.Name)
 			result, err := q.ExecContext(ctx, `INSERT INTO workstreams(name,repo,revision) VALUES(?,?,?)
-   ON CONFLICT(name) DO UPDATE SET revision=excluded.revision, paused=1,claim='',expires='',next_due='',sequence=workstreams.sequence+1
+   ON CONFLICT(name) DO UPDATE SET revision=excluded.revision, paused=1,last_success='',claim='',expires='',next_due='',sequence=workstreams.sequence+1
    WHERE workstreams.repo=excluded.repo AND workstreams.revision<>excluded.revision`, w.Name, w.Repo, w.Revision())
 			if err != nil {
 				return err
@@ -117,6 +125,11 @@ func (s *Store) ConfigureWorkstreams(ctx context.Context, defs []config.Workstre
 			if err := s.cancelSuperseded(ctx, q, w.Name, nil); err != nil {
 				return err
 			}
+			if w.Delivery.Enabled() {
+				if _, err := q.ExecContext(ctx, `INSERT INTO delivery_repositories(repo,name) VALUES(?,?) ON CONFLICT(repo) DO NOTHING`, strings.ToLower(w.Repo), w.Name); err != nil {
+					return err
+				}
+			}
 			if err := streamEvent(ctx, q, w, StreamEvent{Kind: "configured", At: s.now(), Objective: w.Objective}); err != nil {
 				return err
 			}
@@ -129,7 +142,7 @@ func (s *Store) ConfigureWorkstreams(ctx context.Context, defs []config.Workstre
 				return err
 			}
 		}
-		return nil
+		return validateOwners(ctx, q, defs)
 	})
 }
 
@@ -140,11 +153,17 @@ func (s *Store) ControlWorkstream(ctx context.Context, w config.Workstream, acti
 	var query string
 	var args []any
 	switch action {
+	case "dismiss-filing":
+		query = "sequence=sequence+1 WHERE paused=1"
 	case "pause":
 		query = "paused=1,claim='',expires='',next_due='',sequence=sequence+1 WHERE paused=0"
 	case "resume":
 		query = "paused=0,next_due=?,sequence=sequence+1 WHERE paused=1"
 		args = []any{stamp(now)}
+		if w.Finite() {
+			query += " AND NOT EXISTS(SELECT 1 FROM workstream_completions WHERE name=? AND revision=?)"
+			args = append(args, w.Name, w.Revision())
+		}
 	case "scan":
 		query = "next_due=?,sequence=sequence+1 WHERE paused=0 AND expires<=? AND next_due>?"
 		args = []any{stamp(now), stamp(now), stamp(now)}
@@ -160,6 +179,9 @@ func (s *Store) ControlWorkstream(ctx context.Context, w config.Workstream, acti
 			return err
 		} else if n == 0 {
 			return ErrStreamChanged
+		}
+		if action == "dismiss-filing" {
+			return dismissFiling(ctx, q, w, now)
 		}
 		if action == "pause" {
 			if err := s.cancelSuperseded(ctx, q, w.Name, nil); err != nil {
@@ -232,6 +254,10 @@ func reconcile(previous []Observation, items []ghclient.QueueItem, e *StreamEven
 // FinishScan fences stale leaders and commits the complete snapshot and its
 // decision log together. Failed observations never retire previous items.
 func (s *Store) FinishScan(ctx context.Context, w config.Workstream, claim string, items []ghclient.QueueItem, failure string) error {
+	return s.FinishObservation(ctx, w, claim, items, failure, nil)
+}
+
+func (s *Store) FinishObservation(ctx context.Context, w config.Workstream, claim string, items []ghclient.QueueItem, failure string, acceptance *Proof) error {
 	if claim == "" {
 		return ErrStreamChanged
 	}
@@ -281,6 +307,11 @@ func (s *Store) FinishScan(ctx context.Context, w config.Workstream, claim strin
 				return err
 			}
 		}
+		if failure == "" && acceptance != nil {
+			if err := s.finishObjective(ctx, q, w, &e, *acceptance); err != nil {
+				return err
+			}
+		}
 		return streamEvent(ctx, q, w, e)
 	})
 }
@@ -303,6 +334,11 @@ func (s *Store) Workstream(ctx context.Context, w config.Workstream, detail bool
 	view.Scanning = parseTimeOrZero(expiry.String).After(now)
 	view.Queued = !view.Paused && !view.Scanning && view.NextDue != nil && !view.NextDue.After(now)
 	view.Stale = view.LastError != "" || view.LastSuccess == nil || now.After(view.LastSuccess.Add(w.Every+ScanTimeout))
+	if w.Finite() {
+		if err = s.readCompletion(ctx, &view, detail, &snapshot); err != nil {
+			return view, err
+		}
+	}
 	if err = json.Unmarshal([]byte(snapshot), &view.Items); err != nil {
 		return view, err
 	}
@@ -314,6 +350,19 @@ func (s *Store) Workstream(ctx context.Context, w config.Workstream, detail bool
 	if !detail {
 		view.Items = nil
 		return view, nil
+	}
+	if p, err := s.QualityPlan(ctx, w); err != nil {
+		return view, err
+	} else if p.Merges+len(p.Pending)+len(p.Unavailable)+len(p.Stable)+len(p.Reopened) > 0 {
+		view.Quality = &p.Quality
+	}
+	view.Outcomes, err = s.monthlyOutcomes(ctx, w, now)
+	if err != nil {
+		return view, err
+	}
+	view.Regressions, err = s.Regressions(ctx, w)
+	if err != nil {
+		return view, err
 	}
 	rows, err := s.q().QueryContext(ctx, "SELECT event FROM workstream_history WHERE name=? AND sequence<=? ORDER BY sequence DESC LIMIT 50", w.Name, sequence)
 	if err != nil {
@@ -350,7 +399,7 @@ func (s *Store) ValidateBindings(ctx context.Context, defs []config.Workstream) 
 			return fmt.Errorf("workstreams.%s: cannot change repository", w.Name)
 		}
 	}
-	return nil
+	return validateOwners(ctx, s.q(), defs)
 }
 
 // CheckScan fences subsequent pages even when another replica receives pause.

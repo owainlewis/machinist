@@ -394,3 +394,34 @@ func TestMergeRemovesStaleOutcomeLabelsOnRerun(t *testing.T) {
 		t.Fatalf("expected stale label removal (keeping unrelated 'bug' label), got %q", calls[3])
 	}
 }
+
+func TestDeliveryPolicyProofRequiresMatchingHeadAndCleanTripwire(t *testing.T) {
+	for _, test := range []struct {
+		head, path string
+		ok         bool
+	}{
+		{"head", "lib/parser.go", true},
+		{"stale", "lib/parser.go", false},
+		{"head", ".machinist/merge-policy.md", false},
+		{"head", ".github/workflows/main.yml", false},
+	} {
+		git := func(_ context.Context, out io.Writer, args ...string) (string, error) {
+			switch args[0] {
+			case "rev-parse":
+				if strings.Join(args, " ") != "rev-parse HEAD origin/HEAD origin/HEAD:.machinist/merge-policy.md" {
+					t.Fatal(args)
+				}
+				_, _ = io.WriteString(out, "head\nbase\npolicy\n")
+			case "diff":
+				_, _ = io.WriteString(out, test.path+"\x00")
+			default:
+				t.Fatal(args)
+			}
+			return "", nil
+		}
+		base, blob := reviewedPolicy(t.Context(), git, test.head)
+		if (base == "base" && blob == "policy") != test.ok {
+			t.Fatalf("%s: %q %q", test.path, base, blob)
+		}
+	}
+}

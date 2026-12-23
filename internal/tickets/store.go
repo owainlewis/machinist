@@ -432,6 +432,7 @@ type NewTicket struct {
 	Repo           string
 	BaseBranch     string
 	IssueNumber    int
+	IssueAuthor    string // Supplied by the GitHub issue read, never by an API caller.
 	Title          string
 	Body           string
 	Agent          string
@@ -558,7 +559,7 @@ func openSQLite(path string) (*Store, error) {
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxIdleTime(0)
 	db.SetConnMaxLifetime(0)
-	if _, err = db.Exec(schema + ";" + strings.Join(workstreamSchema, ";") + ";" + strings.Join(investigationSchema, ";")); err != nil {
+	if _, err = db.Exec(schema + ";" + strings.Join(workstreamSchema, ";") + ";" + strings.Join(investigationSchema, ";") + ";" + strings.Join(regressionSchema, ";") + ";" + strings.Join(deliverySchema, ";") + ";" + strings.Join(qualitySchema, ";") + ";" + strings.Join(completionSchema, ";")); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -1189,6 +1190,15 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 			return err
 		}
 		now := s.now()
+		if request.IssueNumber > 0 {
+			managed, err := managedRegression(ctx, tx, request.Repo, request.IssueNumber, request.IssueAuthor, request.Body)
+			if err != nil {
+				return err
+			}
+			if managed {
+				return ErrManagedRegression
+			}
+		}
 		if err = s.insertTicket(ctx, tx, request, id, runsOn, encodedVars, now); err != nil {
 			return err
 		}
@@ -2544,8 +2554,14 @@ func (s *Store) RenewLease(ctx context.Context, runID string, leaseUntil time.Ti
 		if ticket.Workstream != "" && run.StartedAt != nil {
 			// A repeating log line or heartbeat can never buy another ten minutes.
 			deadline := run.StartedAt.Add(InvestigationTimeout)
-			leaseUntil = s.now().Add(InvestigationLease)
-			if cancel || !s.now().Before(deadline) {
+			// A short period of contact must not mask a subsequent crash.
+			// Never reclaim while the original container could still be running.
+			now := s.now()
+			leaseUntil = run.StartedAt.Add(InvestigationLease)
+			if renewed := now.Add(2 * time.Minute); renewed.After(leaseUntil) {
+				leaseUntil = renewed
+			}
+			if cancel || !now.Before(deadline) {
 				cancel = true
 				return nil
 			}

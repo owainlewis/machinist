@@ -189,6 +189,27 @@ func (a *App) ObservationToken(ctx context.Context, repository string) (string, 
 	return minted.value, err
 }
 
+// RegressionToken never shares permissions or cache entries with a runner.
+func (a *App) RegressionToken(ctx context.Context, repository string, write bool) (string, error) {
+	permissions := map[string]string{"actions": "read", "contents": "read", "issues": "read"}
+	if write {
+		permissions = map[string]string{"issues": "write"}
+	}
+	minted, err := a.mint(ctx, repository, permissions)
+	return minted.value, err
+}
+
+// DeliveryToken keeps administration reads and merge authority out of
+// runner tokens. Neither credential is cached.
+func (a *App) DeliveryToken(ctx context.Context, repo string, write bool) (string, error) {
+	permissions := map[string]string{"contents": "read", "pull_requests": "read", "checks": "read", "statuses": "read", "administration": "read"}
+	if write {
+		permissions = map[string]string{"contents": "write"}
+	}
+	t, err := a.mint(ctx, repo, permissions)
+	return t.value, err
+}
+
 func (a *App) mint(ctx context.Context, repository string, permissions map[string]string) (token, error) {
 	if !githubauth.ValidRepositoryName(repository) {
 		return token{}, fmt.Errorf("invalid repository %q", repository)

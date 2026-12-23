@@ -46,20 +46,22 @@ const (
 
 // Server is the one control plane of a deployment. It never starts an agent.
 type Server struct {
-	mu             sync.RWMutex
-	reloadMu       sync.Mutex
-	config         config.Config
-	store          *tickets.Store
-	engine         *engine.Engine
-	client         *ghclient.Client
-	intake         *sources.Intake
-	schedule       *sources.Schedule
-	observeQueue   func(context.Context, string) ([]ghclient.QueueItem, error)
-	scanMu         sync.Mutex
-	scans          map[string]context.CancelFunc
-	schedulerLease context.Context // valid only while leader, protected by reloadMu
-	version        string
-	log            io.Writer
+	mu                  sync.RWMutex
+	reloadMu            sync.Mutex
+	config              config.Config
+	store               *tickets.Store
+	engine              *engine.Engine
+	client              *ghclient.Client
+	intake              *sources.Intake
+	schedule            *sources.Schedule
+	regressionTransport http.RoundTripper
+	deliveryTransport   http.RoundTripper
+	observeQueue        func(context.Context, string) ([]ghclient.QueueItem, error)
+	scanMu              sync.Mutex
+	scans               map[string]context.CancelFunc
+	schedulerLease      context.Context // valid only while leader, protected by reloadMu
+	version             string
+	log                 io.Writer
 	// linear takes work from Linear, when it is on.
 	linear        *sources.Poller
 	linearChanged chan struct{}
@@ -301,6 +303,8 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 			return nil, err
 		}
 	}
+	ticketEngine.Supervise = server.supervise
+	ticketEngine.MergeDelivery = server.mergeDelivery
 	schedule.Observe = server.observeDue
 	return server, nil
 }

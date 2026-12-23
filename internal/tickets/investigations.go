@@ -52,6 +52,9 @@ func evidenceKey(repo string, o Observation) string {
 
 func (s *Store) cancelSuperseded(ctx context.Context, q querier, name string, current []Observation) error {
 	if current == nil {
+		if err := s.cancelRepairs(ctx, q, name); err != nil {
+			return err
+		}
 		if _, err := q.ExecContext(ctx, "DELETE FROM workstream_backlogs WHERE name=?", name); err != nil {
 			return err
 		}
@@ -102,7 +105,7 @@ func (s *Store) cancelSuperseded(ctx context.Context, q querier, name string, cu
 // AdmitInvestigations serializes against pause, reload and scan completion.
 // A cancelled job still consumes a slot until its runner acknowledges or expires.
 func (s *Store) AdmitInvestigations(ctx context.Context, w config.Workstream) error {
-	if w.Investigator == "" || w.Mode != "observe" || w.RunnerLabel == "" {
+	if w.Investigator == "" || !w.CanInvestigate() || w.RunnerLabel == "" {
 		return nil
 	}
 	return s.inTx(ctx, func(q querier) error {
@@ -115,11 +118,11 @@ func (s *Store) AdmitInvestigations(ctx context.Context, w config.Workstream) er
 		if err != nil {
 			return err
 		}
-		var recent int
-		if err = q.QueryRowContext(ctx, "SELECT COUNT(*) FROM workstream_investigations WHERE name=? AND created_at>?", w.Name, stamp(now.Add(-time.Hour))).Scan(&recent); err != nil {
+		room, err := streamCapacity(ctx, q, w.Name, now)
+		if err != nil {
 			return err
 		}
-		if recent >= HourlyInvestigations {
+		if room <= 0 {
 			return nil
 		}
 		rows, err := q.QueryContext(ctx, `SELECT i.number FROM workstream_investigations i JOIN tickets t ON t.id=i.ticket_id
@@ -139,10 +142,6 @@ func (s *Store) AdmitInvestigations(ctx context.Context, w config.Workstream) er
 		rows.Close()
 		if err = rows.Err(); err != nil {
 			return err
-		}
-		room := min(MaxInvestigations-len(active), HourlyInvestigations-recent)
-		if room <= 0 {
-			return nil
 		}
 		var items []Observation
 		if err = json.Unmarshal([]byte(raw), &items); err != nil {
@@ -318,7 +317,7 @@ func (s *Store) readInvestigations(ctx context.Context, v *Workstream, detail bo
 func (s *Store) EligibleInvestigations(ctx context.Context, defs []config.Workstream) (map[string]bool, error) {
 	revisions := map[string]string{}
 	for _, w := range defs {
-		if w.Investigator != "" && w.Mode == "observe" {
+		if w.Investigator != "" && w.CanInvestigate() {
 			revisions[w.Name] = w.Revision()
 		}
 	}
@@ -346,18 +345,22 @@ func (s *Store) EligibleInvestigations(ctx context.Context, defs []config.Workst
 // Settle known timeouts before the lost-lease sweep. A model that exhausts
 // its runtime is never paid to repeat the same attempt after container teardown.
 func (s *Store) expireInvestigations(ctx context.Context, cutoff time.Time) error {
-	rows, err := s.q().QueryContext(ctx, `SELECT id FROM runs WHERE status=? AND harness=? AND started_at<=?`, RunRunning, protocol.InvestigationHarness, stamp(cutoff.Add(-InvestigationTimeout)))
+	rows, err := s.q().QueryContext(ctx, `SELECT id,started_at,lease_expires_at FROM runs WHERE status=? AND harness=? AND started_at<=?`, RunRunning, protocol.InvestigationHarness, stamp(cutoff.Add(-InvestigationTimeout)))
 	if err != nil {
 		return err
 	}
 	var ids []string
 	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
+		var id, started, expiry string
+		if err = rows.Scan(&id, &started, &expiry); err != nil {
 			rows.Close()
 			return err
 		}
-		ids = append(ids, id)
+		// A delayed sweep must respect the original ordering of the
+		// deadlines. The ordinary lost-runner sweep handles earlier expiries.
+		if expiry >= stamp(parseTimeOrZero(started).Add(InvestigationTimeout)) {
+			ids = append(ids, id)
+		}
 	}
 	rows.Close()
 	if err = rows.Err(); err != nil {

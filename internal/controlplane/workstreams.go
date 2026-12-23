@@ -163,7 +163,26 @@ func (s *Server) observeOne(ctx context.Context, w config.Workstream) error {
 		return tickets.ErrStreamChanged
 	}
 	items, err := s.readQueue(read, w, token)
-	if errors.Is(read.Err(), context.Canceled) {
+	var acceptance *tickets.Proof
+	if err == nil && w.Finite() {
+		acceptance, err = s.checkAcceptance(read, w, token)
+	}
+	if err == nil && w.Mode == "maintain" && w.Delivery.Enabled() {
+		err = s.reconcileDelivery(read, w, token)
+	}
+	if err == nil && w.Mode == "maintain" && w.Regression.Valid() {
+		err = s.maintainRegression(read, w, token, items)
+	}
+	if err == nil && w.Mode == "maintain" {
+		// The lease reserves ten seconds for finalization. Historical metrics
+		// must not use that time or invalidate current queue evidence.
+		check, stop := context.WithTimeout(read, 8*time.Second)
+		if qualityErr := s.measureQuality(check, w, token); qualityErr != nil && read.Err() == nil {
+			fmt.Fprintf(s.log, "machinist: workstream %s: historical evidence unavailable\n", w.Name)
+		}
+		stop()
+	}
+	if errors.Is(read.Err(), context.Canceled) || errors.Is(err, tickets.ErrStreamChanged) {
 		return tickets.ErrStreamChanged
 	}
 	var ghErr *ghclient.Error
@@ -177,6 +196,14 @@ func (s *Server) observeOne(ctx context.Context, w config.Workstream) error {
 		failure = "GitHub read timed out. Check connectivity and queue size"
 	case ghclient.IsRateLimit(err):
 		failure = "GitHub rate limit reached"
+	case errors.Is(err, errDeliveryUnavailable):
+		failure = "GitHub delivery evidence temporarily unavailable"
+	case errors.Is(err, tickets.ErrDeliveryHeld):
+		failure = "Unable to confirm a pending pull request action"
+	case errors.Is(err, errRegression) && w.Finite():
+		failure = "Acceptance evidence unavailable. Check the workflow and GitHub App permissions"
+	case errors.Is(err, errRegression):
+		failure = "Regression evidence unavailable or action unconfirmed. Check workflow, App permissions and issue history"
 	case errors.Is(err, ghclient.ErrIncompleteQueue):
 		failure = "Incomplete GitHub queue"
 	case err != nil:
@@ -185,15 +212,20 @@ func (s *Server) observeOne(ctx context.Context, w config.Workstream) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if failure != "" {
-		fmt.Fprintf(s.log, "machinist: workstream %s: %s. Will retry on schedule\n", w.Name, failure)
-	}
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
 	if active, ok := s.streamDefinition(w.Name); !ok || active != w {
 		return tickets.ErrStreamChanged
 	}
-	return s.store.FinishScan(ctx, w, token, items, failure)
+	if err := s.store.FinishObservation(ctx, w, token, items, failure, acceptance); err != nil {
+		return err
+	}
+	// A pause on another replica fences the scan without cancelling this
+	// context. Report only failures that were accepted into scan history.
+	if failure != "" {
+		fmt.Fprintf(s.log, "machinist: workstream %s: %s. Will retry on schedule\n", w.Name, failure)
+	}
+	return nil
 }
 
 func (s *Server) listWorkstreams(w http.ResponseWriter, r *http.Request, _ string) {
@@ -235,7 +267,7 @@ func (s *Server) readWorkstream(w http.ResponseWriter, r *http.Request, _ string
 func (s *Server) controlWorkstream(w http.ResponseWriter, r *http.Request, actor string) {
 	def, ok := s.streamDefinition(r.PathValue("name"))
 	action := r.PathValue("action")
-	if !ok || (action != "scan" && action != "resume" && action != "pause") {
+	if !ok || (action != "dismiss-filing" && action != "scan" && action != "resume" && action != "pause") {
 		http.NotFound(w, r)
 		return
 	}
@@ -265,4 +297,30 @@ func (s *Server) controlWorkstream(w http.ResponseWriter, r *http.Request, actor
 	id, name := s.actorInfo(r, actor)
 	s.audit(r, "workstream."+action, id, name, def.Name, "succeeded")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// A successful empty scan is not a completion condition. Require two
+// distinct scheduled successes and a final read of the default branch.
+func (s *Server) checkAcceptance(ctx context.Context, w config.Workstream, claim string) (*tickets.Proof, error) {
+	app, ok := s.state().app.(regressionApp)
+	if !ok || !w.Finite() {
+		return nil, errObservationAuth
+	}
+	token, err := app.RegressionToken(ctx, w.Repo, false)
+	if err != nil || token == "" {
+		return nil, errObservationAuth
+	}
+	c := regressionClient{server: s, app: app, w: w, claim: claim, read: token}
+	proof, passed, err := c.proof(ctx, "success")
+	if err != nil || !passed {
+		return nil, err
+	}
+	current, err := c.head(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if proof.Branch != current.Branch || proof.SHA != current.SHA {
+		return nil, errRegression
+	}
+	return &proof, nil
 }

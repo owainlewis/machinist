@@ -123,3 +123,152 @@ func TestWorkstreamConcurrentClaim(t *testing.T) {
 		t.Fatalf("claims = %d", winners)
 	}
 }
+
+func TestDeliveryBindingsAndMonthlyAttribution(t *testing.T) {
+	ctx := t.Context()
+	s := openStore(t)
+	now := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return now })
+	w := config.Workstream{Name: "maintain", Repo: "owner/repo", Mode: "maintain", Objective: "Tests", Every: time.Hour, Delivery: config.DeliveryPolicy{Repair: true}}
+	if err := s.ConfigureWorkstreams(ctx, []config.Workstream{w}); err != nil {
+		t.Fatal(err)
+	}
+	renamed := w
+	renamed.Name = "new-name"
+	if err := s.ConfigureWorkstreams(ctx, []config.Workstream{renamed}); err == nil {
+		t.Fatal("transferred delivery authority")
+	}
+	for _, row := range []struct {
+		head, result string
+		at           time.Time
+	}{
+		{"a", "unconfirmed", now},
+		{"b", "approved_merge", now.Add(time.Hour)},
+		{"c", "merged", now.AddDate(0, -1, 0)},
+	} {
+		if _, err := s.q().ExecContext(ctx, `INSERT INTO workstream_delivery(repo,number,head,action,name,ticket,actor,approved,created,result,confirmed)
+ VALUES(?,42,?,'merge',?,'job','ci[bot]',1,?,?,?)`, w.Repo, row.head, w.Name, stamp(row.at), row.result, stamp(row.at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := s.monthlyOutcomes(ctx, w, now.Add(time.Hour))
+	if err != nil || len(m.Approved) != 1 || m.Approved[0] != 42 || len(m.Merged) != 0 || len(m.Unconfirmed) != 0 {
+		t.Fatal(m, err)
+	}
+	m, err = s.monthlyOutcomes(ctx, w, now.AddDate(0, 1, 0))
+	if err != nil || len(m.Approved)+len(m.Unconfirmed)+len(m.Merged) != 0 {
+		t.Fatal(m, err)
+	}
+}
+
+func TestDeliveryCapacityCountsOnlyActiveRepairGeneration(t *testing.T) {
+	ctx := t.Context()
+	s := openStore(t)
+	now := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return now })
+	w := config.Workstream{Name: "maintain", Repo: "owner/repo", Mode: "maintain", Objective: "Tests", Every: time.Hour, Delivery: config.DeliveryPolicy{Repair: true}}
+	if err := s.ConfigureWorkstreams(ctx, []config.Workstream{w}); err != nil {
+		t.Fatal(err)
+	}
+	job := createTicket(t, s, "active-repair")
+	q := s.q()
+	for _, head := range []string{"a", "b", "c"} {
+		if _, err := q.ExecContext(ctx, `INSERT INTO workstream_delivery(repo,number,head,action,name,ticket,actor,approved,created)
+ VALUES(?,42,?,'repair',?,?,'ci[bot]',0,?)`, w.Repo, head, w.Name, job.ID, stamp(now)); err != nil {
+			t.Fatal(err)
+		}
+		if err := insertEntry(ctx, q, job.ID, EntryCI, authorMachinist, "repair", nil, now); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Minute)
+	}
+	if room, err := streamCapacity(ctx, q, w.Name, now); err != nil || room != MaxInvestigations-1 {
+		t.Fatal(room, err)
+	}
+	if err := insertEntry(ctx, q, job.ID, EntryComment, "operator", "rerun", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if room, err := streamCapacity(ctx, q, w.Name, now); err != nil || room != MaxInvestigations {
+		t.Fatal(room, err)
+	}
+}
+
+func TestFiniteWaitsForInvestigations(t *testing.T) {
+	ctx := t.Context()
+	s := openStore(t)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return now })
+	w := config.Workstream{Name: "migrate", Repo: "owner/repo", Every: time.Hour, Mode: "observe", Objective: "Retire v1", Investigator: "codex", RunnerLabel: "sandbox", Acceptance: config.RegressionPolicy{Name: "v2", WorkflowID: 1, WorkflowPath: ".github/workflows/tests.yml", WorkflowBlob: "0123456789abcdef0123456789abcdef01234567", Job: "test", Step: "migration"}}
+	items := []ghclient.QueueItem{{Kind: "issue", Number: 1, Title: "Migrate", UpdatedAt: now}}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	view := func() Workstream { t.Helper(); v, err := s.Workstream(ctx, w, true); must(err); return v }
+	scan := func(p *Proof) {
+		t.Helper()
+		now = now.Add(time.Hour)
+		claim, err := s.ClaimScan(ctx, w)
+		must(err)
+		must(s.FinishObservation(ctx, w, claim, items, "", p))
+		must(s.AdmitInvestigations(ctx, w))
+	}
+	proof := Proof{Branch: "main", SHA: "1111111111111111111111111111111111111111", Runs: [2]int64{1, 2}, Attempts: [2]int{1, 1}}
+	must(s.ConfigureWorkstreams(ctx, []config.Workstream{w}))
+	must(s.ControlWorkstream(ctx, w, "resume", 0))
+	scan(nil)
+	items = append(items, ghclient.QueueItem{Kind: "issue", Number: 2, Title: "Second", UpdatedAt: now})
+	scan(&proof)
+	v := view()
+	if v.Completion != nil || len(v.Investigations) != 1 || v.History[0].Kind != "settling" {
+		t.Fatal(v)
+	}
+	_, err := s.Cancel(ctx, v.Investigations[0].ID, "test")
+	must(err)
+	_, err = s.q().ExecContext(ctx, "INSERT INTO workstream_delivery(repo,number,head,action,name,ticket,actor,approved,created,result) VALUES(?,42,'abc','merge',?,'t1','app',0,?,'')", w.Repo, w.Name, stamp(now))
+	must(err)
+	scan(&proof)
+	if view().Completion != nil {
+		t.Fatal("finished with pending request")
+	}
+	_, err = s.q().ExecContext(ctx, "UPDATE workstream_delivery SET result='unconfirmed',confirmed=? WHERE name=?", stamp(now), w.Name)
+	must(err)
+	scan(&proof)
+	if view().Completion == nil {
+		t.Fatal("no completion")
+	}
+	must(s.ConfigureWorkstreams(ctx, nil))
+	must(s.ConfigureWorkstreams(ctx, []config.Workstream{w}))
+	now = now.AddDate(0, 3, 0)
+	v = view()
+	if v.Stale || !v.Paused || v.Completion == nil || v.Completion.Proof != proof {
+		t.Fatal(v)
+	}
+	if err := s.ControlWorkstream(ctx, w, "resume", v.Sequence); !errors.Is(err, ErrStreamChanged) {
+		t.Fatal(err)
+	}
+	w.Objective = "Retire v2"
+	must(s.ConfigureWorkstreams(ctx, []config.Workstream{w}))
+	if v = view(); !v.Paused || v.Completion != nil {
+		t.Fatal("new objective inherited completion")
+	}
+	must(s.ControlWorkstream(ctx, w, "resume", v.Sequence))
+	items = []ghclient.QueueItem{{Kind: "pr", Number: 99, Title: "Later work", UpdatedAt: now}}
+	scan(nil)
+	if view().PRs != 1 {
+		t.Fatal("did not scan changed definition")
+	}
+	w.Objective = "Retire v1"
+	must(s.ConfigureWorkstreams(ctx, []config.Workstream{w}))
+	v = view()
+	if v.Completion == nil || v.PRs != 0 || v.Issues != 2 || len(v.Items) != 2 || v.Items[0].Number != 1 || v.LastSuccess == nil || !v.LastSuccess.Equal(v.Completion.At) {
+		t.Fatal("wrong restored queue", v)
+	}
+	summary, err := s.Workstream(ctx, w, false)
+	must(err)
+	if summary.Completion == nil || len(summary.Items) != 0 || summary.PRs != 0 || summary.Issues != 2 {
+		t.Fatal("wrong summary", summary)
+	}
+}

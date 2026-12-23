@@ -317,3 +317,23 @@ func TestObservationTokenIsReadOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestRegressionTokensAreScopedAndSeparate(t *testing.T) {
+	app, fake := newApp(t)
+	for _, write := range []bool{false, true} {
+		if _, err := app.RegressionToken(t.Context(), "owner/repo", write); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(fake.tokenRequests) != 2 {
+		t.Fatal("unexpected token reuse")
+	}
+	for i, body := range fake.tokenRequests {
+		repo, _ := json.Marshal(body["repositories"])
+		perms, _ := json.Marshal(body["permissions"])
+		want := []string{`{"actions":"read","contents":"read","issues":"read"}`, `{"issues":"write"}`}
+		if string(repo) != `["repo"]` || string(perms) != want[i] {
+			t.Fatalf("token %s %s", repo, perms)
+		}
+	}
+}

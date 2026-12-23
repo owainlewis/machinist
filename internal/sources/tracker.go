@@ -28,6 +28,7 @@ var ErrTooManyReplies = errors.New("too many replies to read at once")
 
 // Assignment is an issue that was handed to Machinist in a tracker.
 type Assignment struct {
+	Author string // Issue creator, independent of the actor assigning it.
 	// Key is stable for the issue, such as linear:<issue id>. One issue starts
 	// one job, ever.
 	Key string
@@ -575,6 +576,19 @@ const (
 // reached and the assignment waits for a later poll.
 func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, error) {
 	name := p.Tracker.Name()
+	if name == "github" {
+		repo, number, err := parseGitHubIssue(assignment.Issue)
+		if err != nil {
+			return handledLater, err
+		}
+		managed, err := p.Store.ManagedRegression(ctx, repo, number, assignment.Author, assignment.Body)
+		if err != nil {
+			return handledLater, err
+		}
+		if managed {
+			return handledSkipped, nil
+		}
+	}
 	repository, routeReason := p.Rules.Route(assignment)
 	if routeReason != "" {
 		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, routeReason)
