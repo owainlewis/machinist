@@ -19,6 +19,7 @@ import (
 const regressionBot = "maintainer[bot]"
 
 type fakeRegression struct {
+	actor                                                         string
 	t                                                             *testing.T
 	now                                                           time.Time
 	s                                                             *Server
@@ -31,6 +32,9 @@ type fakeRegression struct {
 }
 
 func (f *fakeRegression) Identity(context.Context) (githubapp.Identity, error) {
+	if f.actor != "" {
+		return githubapp.Identity{Name: f.actor}, nil
+	}
 	return githubapp.Identity{Name: regressionBot}, nil
 }
 func (f *fakeRegression) Installed(context.Context, string) error { return nil }
@@ -337,5 +341,19 @@ func TestRegressionMissingReportRequiresPausedAcknowledgement(t *testing.T) {
 	f.scan("dismissed")
 	if f.posts != 1 {
 		t.Fatal("repeated ambiguous post")
+	}
+}
+
+func TestRegressionNewActorCanOnlyObservePreviousReport(t *testing.T) {
+	f := newRegression(t)
+	f.scan("open")
+	f.actor = "replacement[bot]"
+	f.head = strings.Repeat("c", 40)
+	f.conclusion = "success"
+	f.scan("held")
+	f.issue["state"] = "closed"
+	f.scan("external")
+	if f.patches != 0 {
+		t.Fatal("new App inherited closure authority")
 	}
 }

@@ -59,9 +59,6 @@ func (s *Server) maintainRegression(ctx context.Context, w config.Workstream, cl
 		if r.Status == "closed" || r.Status == "external" || r.Status == "dismissed" {
 			continue
 		}
-		if r.Actor != c.actor {
-			return errRegression
-		}
 		switch r.Status {
 		case "filing":
 			return c.recoverFiling(ctx, r)
@@ -206,6 +203,11 @@ func (c regressionClient) verify(ctx context.Context, r tickets.Regression) erro
 	}
 	if current.State == "closed" {
 		return c.external(ctx, r)
+	}
+	// Replacing the App can never transfer closure authority. The new
+	// installation may still observe the previous report's resolution.
+	if r.Actor != c.actor && r.Status == "open" {
+		return c.hold(ctx, r)
 	}
 	if !p.Close || r.Status == "held" {
 		return nil
