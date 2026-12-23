@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -225,11 +224,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	if failed != nil || !watch.RetryAfter.IsZero() {
 		// While waiting for a retry, a check that disappears is not a
 		// passing check. Remember every check observed on this head.
-		for _, name := range names {
-			if !slices.Contains(watch.Seen, name) {
-				watch.Seen = append(watch.Seen, name)
-			}
-		}
+		watch.Seen = append(watch.Seen, absent(names, watch.Seen)...)
 	}
 	if failed != nil {
 		return Look{
@@ -412,12 +407,18 @@ func (err *missingChecksError) Error() string {
 	return fmt.Sprintf("the checks %s are missing from the watched head", strings.Join(quoted, ", "))
 }
 
-// absent returns the names in want that are not in have.
+// absent returns the names in want that are missing from have, counting duplicates.
 func absent(want, have []string) []string {
+	remaining := make(map[string]int, len(have))
+	for _, name := range have {
+		remaining[name]++
+	}
 	var missing []string
 	for _, name := range want {
-		if !slices.Contains(have, name) {
+		if remaining[name] == 0 {
 			missing = append(missing, name)
+		} else {
+			remaining[name]--
 		}
 	}
 	return missing

@@ -1031,12 +1031,18 @@ func TestPRStewardBackoffDoesNotSpendRetryIfCheckRecovers(t *testing.T) {
 
 func TestPRStewardBackoffCannotMergeWhenAnObservedCheckDisappears(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		during []ship.Check
-		after  []ship.Check
+		name    string
+		initial []ship.Check
+		during  []ship.Check
+		after   []ship.Check
 	}{
 		{name: "all checks disappear"},
 		{name: "failed check disappears", after: []ship.Check{{Name: "other", Bucket: "pass"}}},
+		{
+			name:    "failed check with a passing namesake disappears",
+			initial: []ship.Check{{Name: "review", Bucket: "fail"}, {Name: "review", Bucket: "pass"}},
+			after:   []ship.Check{{Name: "review", Bucket: "pass"}},
+		},
 		{
 			name:   "pending check appears during cooldown then disappears",
 			during: []ship.Check{{Name: "review", Bucket: "pending"}, {Name: "other", Bucket: "pass"}, {Name: "late", Bucket: "pending"}},
@@ -1048,7 +1054,10 @@ func TestPRStewardBackoffCannotMergeWhenAnObservedCheckDisappears(t *testing.T) 
 			e.StewardRetries = 2
 			now := time.Now().UTC()
 			e.now = func() time.Time { return now }
-			pull.checks = []ship.Check{{Name: "review", Bucket: "fail"}, {Name: "other", Bucket: "pass"}}
+			pull.checks = tc.initial
+			if pull.checks == nil {
+				pull.checks = []ship.Check{{Name: "review", Bucket: "fail"}, {Name: "other", Bucket: "pass"}}
+			}
 			checkPRs(t, e)
 			if tc.during != nil {
 				now = now.Add(time.Minute)
