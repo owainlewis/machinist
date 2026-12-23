@@ -154,6 +154,23 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
   assert.ok(!button("Resume") && !button("Pause") && !button("Check now"));
   await act(async () => button("History").click());
   assert.match(document.body.textContent, /Objective verified/);
+  await render("admin");
+  assert.match(document.querySelector(".stream-index").textContent, /Finished/);
+  const incomplete = { ...finished, acceptance: { ...finished.acceptance, workflow_blob: undefined },
+    completion: {}, history: [{ at, kind: "settling" }] };
+  globalThis.fetch = async () => Response.json(incomplete);
+  await render("admin", "maintain");
+  assert.match(document.body.textContent, /Pin unavailable/);
+  assert.match(document.body.textContent, /Evidence unavailable/);
+  assert.match(document.body.textContent, /Finishedunknown/);
+  assert.equal(button("Resume"), undefined);
+  await act(async () => button("History").click());
+  assert.match(document.body.textContent, /waiting for outstanding work/);
+  await render("admin");
+  globalThis.fetch = async () => Response.json({ ...finished, completion: undefined, paused: false });
+  await render("admin", "maintain");
+  assert.match(document.body.textContent, /Finishes after two scheduled checks/);
+  assert.ok(button("Pause"));
 
   globalThis.fetch = async () => Response.json({ workstreams: null });
   await render("viewer");

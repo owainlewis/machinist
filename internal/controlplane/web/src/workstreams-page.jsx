@@ -48,7 +48,7 @@ function Overview({ streams, admin }) {
         <a href={"#/workstreams/" + s.name}>
           <div><strong>{s.name}</strong><p>{s.repo} · {permission(s)}</p></div>
           <div className="stream-objective">{s.objective}</div>
-          <div><Health stream={s} /><p>{s.completion ? "Finished" : "Last success"} <Stamp value={s.completion?.at || s.last_success} fallback="pending" /></p></div>
+          <div><Health stream={s} /><p>{s.completion ? "Finished" : "Last success"} <Stamp value={s.completion ? s.completion.at : s.last_success} fallback={s.completion ? "unknown" : "pending"} /></p></div>
           <div className="stream-count">{s.last_success ? <>{s.stale && "Last known · "}{s.open_prs} PRs · {s.open_issues} issues</> : "Coverage unknown"}</div>
           <ChevronRight size={15} aria-hidden="true" />
         </a>
@@ -276,14 +276,14 @@ function Detail({ stream, admin, act, busy }) {
         <div><dt>Permission</dt><dd>{permission(s)}</dd></div>
         <div><dt>Check every</dt><dd>{!(minutes > 0) ? "Unknown" : minutes % 60 === 0 ? minutes / 60 + "h" : minutes + "m"}</dd></div>
         <div><dt>Last success</dt><dd><Stamp value={s.last_success} /></dd></div>
-        {s.completion ? <div><dt>Finished</dt><dd><Stamp value={s.completion.at} /></dd></div>
+        {s.completion ? <div><dt>Finished</dt><dd><Stamp value={s.completion.at} fallback="unknown" /></dd></div>
           : <div><dt>Next check</dt><dd>{s.paused ? "Paused" : s.scanning ? "In progress" : s.queued ? "Queued" : s.next_due ? new Date(s.next_due).toLocaleString() : "Pending"}</dd></div>}
       </dl>
     </section>
     {s.acceptance && <section className="stream-policy stream-report" aria-label="Acceptance check">
       <div><CircleDot size={15} aria-hidden="true" /><strong>{s.acceptance.name}</strong>
         <span>{s.acceptance.job} / {s.acceptance.step}</span>
-        <code title={s.acceptance.workflow_blob}>Pinned {s.acceptance.workflow_blob?.slice(0, 8)}</code>
+        <code title={s.acceptance.workflow_blob}>{s.acceptance.workflow_blob ? "Pinned " + s.acceptance.workflow_blob.slice(0, 8) : "Pin unavailable"}</code>
       </div>
       {s.completion ? <Evidence repo={s.repo} proof={s.completion.proof} label="Verified" />
         : <p>Finishes after two scheduled checks pass on the same default branch commit and outstanding work settles.</p>}
