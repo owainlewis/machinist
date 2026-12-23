@@ -2534,6 +2534,7 @@ func (s *Store) RenewLease(ctx context.Context, runID string, leaseUntil time.Ti
 		if ticket.Workstream != "" && run.StartedAt != nil {
 			// A repeating log line or heartbeat can never buy another ten minutes.
 			deadline := run.StartedAt.Add(InvestigationTimeout)
+			leaseUntil = s.now().Add(InvestigationLease)
 			if cancel || !s.now().Before(deadline) {
 				cancel = true
 				return nil
@@ -2550,7 +2551,11 @@ func (s *Store) RenewLease(ctx context.Context, runID string, leaseUntil time.Ti
 
 // ExpireLeases marks running runs whose lease has passed as interrupted.
 func (s *Store) ExpireLeases(ctx context.Context) (int64, error) {
-	now := stamp(s.now())
+	cutoff := s.now()
+	if err := s.expireInvestigations(ctx, cutoff); err != nil {
+		return 0, err
+	}
+	now := stamp(cutoff)
 	result, err := s.q().ExecContext(ctx, `UPDATE runs SET status=?,ended_at=? WHERE status=? AND lease_expires_at<=?`, RunInterrupted, now, RunRunning, now)
 	if err != nil {
 		return 0, err

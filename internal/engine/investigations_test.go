@@ -84,7 +84,7 @@ func TestInvestigationRunner(t *testing.T) {
 	bad.Ship = &protocol.Ship{}
 	bad.Triggers = []protocol.TriggerRequest{{Step: "triage", Preset: "default"}}
 	must(e.Complete(ctx, c.RunID, bad))
-	now = now.Add(LeaseDuration + time.Second)
+	now = now.Add(tickets.InvestigationLease + time.Second)
 	must(e.Tick(ctx))
 	retry := pull()
 	if retry.TicketID != a.TicketID || retry.RunID == a.RunID {
@@ -107,12 +107,17 @@ func TestInvestigationRunner(t *testing.T) {
 		t.Fatal("heartbeat extended deadline")
 	}
 	must(e.Tick(ctx))
-	final := pull()
-	if final.TicketID != a.TicketID {
-		t.Fatal("wrong retry")
+	expired, err := e.Store.Run(ctx, retry.RunID)
+	must(err)
+	if expired.Status != tickets.RunTimedOut {
+		t.Fatalf("expected timeout, got %s", expired.Status)
 	}
-	now = now.Add(LeaseDuration + time.Second)
-	must(e.Tick(ctx))
+	if err = e.Complete(ctx, retry.RunID, ok); !errors.Is(err, tickets.ErrRunNotActive) {
+		t.Fatal("late result accepted after timeout")
+	}
+	if again, err := e.AssignInvestigation(ctx, "worker", poll, defs); err != nil || again != nil {
+		t.Fatal("retried expired investigation")
+	}
 	must(e.Store.AdmitInvestigations(ctx, w))
 	must(e.Tick(ctx))
 	last := pull()

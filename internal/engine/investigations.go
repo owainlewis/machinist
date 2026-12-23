@@ -79,7 +79,7 @@ func (e *Engine) AssignInvestigation(ctx context.Context, name string, poll prot
 	if err != nil || len(ids) == 0 {
 		return nil, err
 	}
-	claim, err := e.Store.ClaimRun(ctx, name, []string{protocol.InvestigationHarness}, e.now().Add(LeaseDuration), func(t tickets.Ticket) bool {
+	claim, err := e.Store.ClaimRun(ctx, name, []string{protocol.InvestigationHarness}, e.now().Add(tickets.InvestigationLease), func(t tickets.Ticket) bool {
 		return ids[t.ID] && t.Workstream != "" && len(t.RunsOn) > 0 && HasAll(poll.Labels, t.RunsOn) && slices.Contains(poll.Harnesses, t.Harness)
 	})
 	if err != nil || claim == nil {
