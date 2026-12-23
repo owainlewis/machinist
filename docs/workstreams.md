@@ -105,3 +105,60 @@ issue resolution. Filter `GET /api/v1/tickets?workstream=maintain-example`
 to page through matching jobs. The run API exposes `workstream` and `progress`
 alongside the existing `state`. Progress uses the same CI and human-review
 distinction as MCP.
+
+## Delegate a regression check
+
+Only use a scheduled GitHub Actions test reviewed for public reporting. Do
+not select a security check, a check that depends on mutable third-party
+code, or one that could disclose confidential information. Give the App
+Actions read and Issues write in addition to the observation permissions.
+Keep the stable repository, objective and interval. Replace the mode and
+add a policy like this inside its workstream definition.
+
+```yaml
+mode: maintain
+regression:
+  name: parser-tests
+  workflow_id: 123456
+  workflow_path: .github/workflows/parser.yml
+  workflow_blob: "0123456789abcdef0123456789abcdef01234567"
+  job: Test parser
+  step: Run tests
+  file: true
+  close: false
+```
+
+Use your workflow ID, the Git blob SHA of the reviewed YAML, and exact
+job and step names. Choose a public identifier for `name`. File and close
+default to false. Enable at least one or stay in observe mode. Changes
+pause the workstream until a full operator resumes it. This mode never
+starts workflows or grants write access to the investigating agent.
+
+The latest two distinct scheduled runs on the current default branch head
+must both fail at that step. A matching identifier in an open issue or PR
+title suppresses filing. The report contains only the public identifier,
+commit, run and attempt IDs and an ownership marker. Only one incident can
+be active per repository. Tracker assignments on owned issues are ignored.
+
+With `close: true`, the same check must pass twice on a later descendant.
+Comments, changed content, labels, issue events or a different author stop
+closure. Only the App's own issue can be closed. History stores the failed
+and passing evidence. The detail API includes the last 50 `regressions`.
+`filing` and `closing` are intents. Only `open` and `closed` confirm writes. An `external` closure releases the
+incident without crediting the workstream for resolving it.
+A lost response triggers read-only reconciliation on subsequent scans.
+A missing report or `held` decision requires operator investigation. A held
+incident suspends further issue writes for that repository. GitHub issue
+updates have no transaction with a local pause or branch read. Pausing
+prevents new requests and cannot recall a request already sent.
+
+A new workflow pin places the existing report on hold. Resolve the old
+issue manually. A later scan observes the external closure and releases
+the slot. For an unconfirmed filing, pause and check GitHub for the exact
+report, including closed issues. Only if the report is missing, a full
+operator may send `POST /api/v1/workstreams/{name}/dismiss-filing` with the
+paused revision and sequence. This records a dismissal and never retries
+the same failed revision. It sends no request to GitHub. Resume separately.
+
+Keep the original workstream name while a report is outstanding. A second
+name for that repository cannot take over a pending incident.

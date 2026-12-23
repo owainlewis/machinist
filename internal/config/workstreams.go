@@ -11,15 +11,42 @@ import (
 )
 
 // Workstream defines an explicitly enrolled repository. The objective never
-// grants authority. Only read-only Project Maintainer is accepted.
+// grants authority. Each external action requires its own permission.
 type Workstream struct {
-	Investigator string        `yaml:"investigator,omitempty" json:"investigator,omitempty"`
-	RunnerLabel  string        `yaml:"runner_label,omitempty" json:"runner_label,omitempty"`
-	Name         string        `yaml:"name" json:"name"`
-	Repo         string        `yaml:"repo" json:"repo"`
-	Objective    string        `yaml:"objective" json:"objective"`
-	Mode         string        `yaml:"mode" json:"mode"`
-	Every        time.Duration `yaml:"every" json:"every_ns"`
+	Regression   RegressionPolicy `yaml:"regression,omitempty" json:"regression,omitzero"`
+	Investigator string           `yaml:"investigator,omitempty" json:"investigator,omitempty"`
+	RunnerLabel  string           `yaml:"runner_label,omitempty" json:"runner_label,omitempty"`
+	Name         string           `yaml:"name" json:"name"`
+	Repo         string           `yaml:"repo" json:"repo"`
+	Objective    string           `yaml:"objective" json:"objective"`
+	Mode         string           `yaml:"mode" json:"mode"`
+	Every        time.Duration    `yaml:"every" json:"every_ns"`
+}
+
+// RegressionPolicy pins the reviewed workflow file and the exact test.
+// Name is a public, non-sensitive identifier suitable for an issue title.
+type RegressionPolicy struct {
+	Name         string `yaml:"name" json:"name"`
+	WorkflowID   int64  `yaml:"workflow_id" json:"workflow_id"`
+	WorkflowPath string `yaml:"workflow_path" json:"workflow_path"`
+	WorkflowBlob string `yaml:"workflow_blob" json:"workflow_blob"`
+	Job          string `yaml:"job" json:"job"`
+	Step         string `yaml:"step" json:"step"`
+	File         bool   `yaml:"file" json:"file"`
+	Close        bool   `yaml:"close" json:"close"`
+}
+
+func (p RegressionPolicy) Valid() bool {
+	return streamName.MatchString(p.Name) && p.WorkflowID > 0 &&
+		workflowFile.MatchString(p.WorkflowPath) && blobSHA.MatchString(p.WorkflowBlob) &&
+		strings.TrimSpace(p.Job) != "" && strings.TrimSpace(p.Step) != "" && (p.File || p.Close)
+}
+
+var workflowFile = regexp.MustCompile(`^\.github/workflows/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.ya?ml$`)
+var blobSHA = regexp.MustCompile("^[a-f0-9]{40}$")
+
+func (w Workstream) CanInvestigate() bool {
+	return w.Mode == "observe" || w.Mode == "maintain" && w.Regression.Valid()
 }
 
 var streamName = regexp.MustCompile("^[a-z][a-z0-9_-]{0,62}$")
@@ -50,8 +77,17 @@ func (c Config) ValidateWorkstreams() error {
 				return fmt.Errorf("workstreams.%s: investigator requires a lowercase runner_label", w.Name)
 			}
 		}
-		if w.Mode != "observe" {
-			return fmt.Errorf("workstreams.%s: mode must be observe", w.Name)
+		switch w.Mode {
+		case "observe":
+			if w.Regression != (RegressionPolicy{}) {
+				return fmt.Errorf("workstreams.%s: observe forbids regression policy", w.Name)
+			}
+		case "maintain":
+			if c.GitHub.App == nil || !w.Regression.Valid() {
+				return fmt.Errorf("workstreams.%s: maintain requires a GitHub App and a pinned regression check with explicit permissions", w.Name)
+			}
+		default:
+			return fmt.Errorf("workstreams.%s: mode must be observe or maintain", w.Name)
 		}
 		if w.Every < 5*time.Minute || w.Every > 24*time.Hour {
 			return fmt.Errorf("workstreams.%s: every must be between 5m and 24h", w.Name)

@@ -30,16 +30,18 @@ type Observation struct {
 	Decision string `json:"decision"`
 }
 type StreamEvent struct {
-	At        time.Time     `json:"at"`
-	Kind      string        `json:"kind"`
-	Revision  string        `json:"revision"`
-	Objective string        `json:"objective,omitempty"`
-	Error     string        `json:"error,omitempty"`
-	Changed   []Observation `json:"changed,omitempty"`
-	Removed   []int         `json:"removed,omitempty"`
-	Unchanged int           `json:"unchanged,omitempty"`
+	Regression *Regression   `json:"regression,omitempty"`
+	At         time.Time     `json:"at"`
+	Kind       string        `json:"kind"`
+	Revision   string        `json:"revision"`
+	Objective  string        `json:"objective,omitempty"`
+	Error      string        `json:"error,omitempty"`
+	Changed    []Observation `json:"changed,omitempty"`
+	Removed    []int         `json:"removed,omitempty"`
+	Unchanged  int           `json:"unchanged,omitempty"`
 }
 type Workstream struct {
+	Regressions    []Regression         `json:"regressions,omitempty"`
 	Sequence       int64                `json:"sequence"`
 	Investigations []Investigation      `json:"investigations,omitempty"`
 	Totals         *InvestigationTotals `json:"totals,omitempty"`
@@ -129,7 +131,7 @@ func (s *Store) ConfigureWorkstreams(ctx context.Context, defs []config.Workstre
 				return err
 			}
 		}
-		return nil
+		return validateRegressionOwners(ctx, q, defs)
 	})
 }
 
@@ -140,6 +142,8 @@ func (s *Store) ControlWorkstream(ctx context.Context, w config.Workstream, acti
 	var query string
 	var args []any
 	switch action {
+	case "dismiss-filing":
+		query = "sequence=sequence+1 WHERE paused=1"
 	case "pause":
 		query = "paused=1,claim='',expires='',next_due='',sequence=sequence+1 WHERE paused=0"
 	case "resume":
@@ -160,6 +164,9 @@ func (s *Store) ControlWorkstream(ctx context.Context, w config.Workstream, acti
 			return err
 		} else if n == 0 {
 			return ErrStreamChanged
+		}
+		if action == "dismiss-filing" {
+			return dismissFiling(ctx, q, w, now)
 		}
 		if action == "pause" {
 			if err := s.cancelSuperseded(ctx, q, w.Name, nil); err != nil {
@@ -315,6 +322,10 @@ func (s *Store) Workstream(ctx context.Context, w config.Workstream, detail bool
 		view.Items = nil
 		return view, nil
 	}
+	view.Regressions, err = s.Regressions(ctx, w)
+	if err != nil {
+		return view, err
+	}
 	rows, err := s.q().QueryContext(ctx, "SELECT event FROM workstream_history WHERE name=? AND sequence<=? ORDER BY sequence DESC LIMIT 50", w.Name, sequence)
 	if err != nil {
 		return view, err
@@ -350,7 +361,7 @@ func (s *Store) ValidateBindings(ctx context.Context, defs []config.Workstream) 
 			return fmt.Errorf("workstreams.%s: cannot change repository", w.Name)
 		}
 	}
-	return nil
+	return validateRegressionOwners(ctx, s.q(), defs)
 }
 
 // CheckScan fences subsequent pages even when another replica receives pause.

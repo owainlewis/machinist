@@ -432,6 +432,7 @@ type NewTicket struct {
 	Repo           string
 	BaseBranch     string
 	IssueNumber    int
+	IssueAuthor    string // Supplied by the GitHub issue read, never by an API caller.
 	Title          string
 	Body           string
 	Agent          string
@@ -558,7 +559,7 @@ func openSQLite(path string) (*Store, error) {
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxIdleTime(0)
 	db.SetConnMaxLifetime(0)
-	if _, err = db.Exec(schema + ";" + strings.Join(workstreamSchema, ";") + ";" + strings.Join(investigationSchema, ";")); err != nil {
+	if _, err = db.Exec(schema + ";" + strings.Join(workstreamSchema, ";") + ";" + strings.Join(investigationSchema, ";") + ";" + strings.Join(regressionSchema, ";")); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -1189,6 +1190,15 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 			return err
 		}
 		now := s.now()
+		if request.IssueNumber > 0 {
+			managed, err := managedRegression(ctx, tx, request.Repo, request.IssueNumber, request.IssueAuthor, request.Body)
+			if err != nil {
+				return err
+			}
+			if managed {
+				return ErrManagedRegression
+			}
+		}
 		if err = s.insertTicket(ctx, tx, request, id, runsOn, encodedVars, now); err != nil {
 			return err
 		}

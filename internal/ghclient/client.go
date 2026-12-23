@@ -338,6 +338,9 @@ func hasTransientTransportMessage(message string) bool {
 }
 
 type Issue struct {
+	User struct {
+		Login string `json:"login"`
+	} `json:"user"`
 	Title       string          `json:"title"`
 	Body        string          `json:"body"`
 	PullRequest json.RawMessage `json:"pull_request"`

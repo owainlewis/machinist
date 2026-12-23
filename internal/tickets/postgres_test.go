@@ -603,8 +603,12 @@ func TestPostgresMigrationV13AddsEventTypeIndex(t *testing.T) {
 	}
 }
 
-func TestPostgresMigrationV16AddsInvestigations(t *testing.T) {
+func TestPostgresMigrationsV16AndV17(t *testing.T) {
 	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 17 || !strings.Contains(strings.Join(last.statements, "\n"), "CREATE TABLE IF NOT EXISTS workstream_regressions (") {
+		t.Fatal("missing v17 regression migration")
+	}
+	last = postgresMigrations[len(postgresMigrations)-2]
 	if last.version != 16 || !strings.Contains(strings.Join(last.statements, "\n"), "CREATE TABLE IF NOT EXISTS workstream_investigations (") {
 		t.Fatal("missing v16 investigation migration")
 	}
