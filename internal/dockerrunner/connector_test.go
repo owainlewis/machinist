@@ -20,6 +20,7 @@ import (
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
+	"github.com/owainlewis/machinist/internal/tickets"
 )
 
 const fixtureRun = "run_0123456789abcdef01234567"
@@ -1320,5 +1321,12 @@ func TestWriteRequestFilePropagatesChownErrorWhenRoot(t *testing.T) {
 	})
 	if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "chown run request") {
 		t.Fatalf("writeRequestFile err = %v, want wrapped chown error", err)
+	}
+}
+
+func TestInvestigationShutdownBeforeRetry(t *testing.T) {
+	const delivery = 30 * time.Second
+	if total := delivery + defaultSetupAllowance + tickets.InvestigationRuntime + defaultCancelGrace; total >= tickets.InvestigationLease {
+		t.Fatalf("cold start plus teardown %s can outlive investigation lease %s", total, tickets.InvestigationLease)
 	}
 }

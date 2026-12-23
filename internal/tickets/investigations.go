@@ -21,8 +21,9 @@ const (
 	HourlyInvestigations = 10
 	InvestigationTimeout = 10 * time.Minute
 	// Keep the runner's hard runtime below even its initial lease. Leave a
-	// minute each for teardown and reporting before the server deadline.
-	InvestigationRuntime = 8 * time.Minute
+	// two-minute Docker setup allowance plus one minute each for teardown
+	// and reporting before the server deadline.
+	InvestigationRuntime = 6 * time.Minute
 	InvestigationLease   = 9 * time.Minute
 	QueueDeadline        = 15 * time.Minute
 )
@@ -363,7 +364,7 @@ func (s *Store) expireInvestigations(ctx context.Context, cutoff time.Time) erro
 		return err
 	}
 	for _, id := range ids {
-		_, _, err = s.CompleteRun(ctx, RunCompletion{RunID: id, Status: RunTimedOut}, func(Ticket, string) Transition {
+		_, _, err = s.completeRun(ctx, true, RunCompletion{RunID: id, Status: RunTimedOut}, func(Ticket, string) Transition {
 			return Transition{State: StateFailed, Message: "Investigation exceeded its deadline."}
 		})
 		if err != nil && !errors.Is(err, ErrRunNotActive) && !errors.Is(err, ErrNotFound) {

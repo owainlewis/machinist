@@ -2571,6 +2571,11 @@ func (s *Store) ExpireLeases(ctx context.Context) (int64, error) {
 // an open pull request to working. It returns the updated ticket and true when
 // a transition was applied.
 func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decide func(Ticket, string) Transition) (Ticket, bool, error) {
+	return s.completeRun(ctx, false, completion, decide)
+}
+
+// Only the internal deadline sweep may settle an expired investigation.
+func (s *Store) completeRun(ctx context.Context, deadlineSweep bool, completion RunCompletion, decide func(Ticket, string) Transition) (Ticket, bool, error) {
 	var updated Ticket
 	var transitioned bool
 	err := s.inTx(ctx, func(tx querier) error {
@@ -2592,7 +2597,7 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 		if run.Status != RunRunning {
 			return ErrRunNotActive
 		}
-		if ticket.Workstream != "" && completion.Status != RunTimedOut && !run.CancelRequested {
+		if ticket.Workstream != "" && !deadlineSweep && !run.CancelRequested {
 			if err := checkInvestigationLease(ctx, tx, run.ID, s.now()); err != nil {
 				return err
 			}
