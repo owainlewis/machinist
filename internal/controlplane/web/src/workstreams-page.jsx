@@ -164,7 +164,7 @@ function Outcomes({ stream }) {
 }
 
 const eventNames = {
-  delivery_repair: "Repair queued", delivery_merge: "Merge requested",
+  delivery_repair: "Repair queued", delivery_merge: "Merge reserved",
   delivery_approved_merge: "Merged after human approval", delivery_merged: "Merge verified",
   delivery_external: "Settled outside Machinist", delivery_unconfirmed: "Merge unconfirmed",
   delivery_unknown: "Merge attribution unknown", configured: "Definition saved", pause: "Paused", resume: "Resumed", scan: "Check requested", observed: "Queue checked", incomplete: "Check incomplete" };
@@ -175,8 +175,8 @@ function Timeline({ stream }) {
       <div><strong>{outcomes[event.regression?.status] || eventNames[event.kind] || event.kind}</strong><Stamp value={event.at} /></div>
       {event.delivery && <p className="stream-delivery">
         <a href={"https://github.com/" + stream.repo + "/pull/" + event.delivery.number} target="_blank" rel="noreferrer">PR #{event.delivery.number}</a>
-        {" · "}<a href={"#/jobs/" + event.delivery.ticket}>Open job</a>
-        {" · "}<code>{event.delivery.head?.slice(0, 8)}</code>
+        {event.delivery.ticket && <> · <a href={"#/jobs/" + event.delivery.ticket}>Open job</a></>}
+        {event.delivery.head && <> · <code>{event.delivery.head.slice(0, 8)}</code></>}
         {event.delivery.landed && <> → <a href={"https://github.com/" + stream.repo + "/commit/" + event.delivery.landed} target="_blank" rel="noreferrer"><code>{event.delivery.landed.slice(0, 8)}</code></a></>}
       </p>}
       {event.regression && <Report repo={stream.repo} report={event.regression} />}
