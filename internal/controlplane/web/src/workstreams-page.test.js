@@ -117,6 +117,18 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
   await act(async () => button("Confirm report is missing").click());
   assert.equal(calls.at(-1)[0], "/api/v1/workstreams/maintain/dismiss-filing");
 
+  await render("admin");
+  globalThis.fetch = async () => Response.json({ ...stream, delivery: { merge: true, repair: true, policy_blob: "12345678" },
+    outcomes: { month: "2026-12", merged: [57, 84], approved: [71], verified: [72] },
+    history: [{ kind: "delivery_approved_merge", at, delivery: { number: 71, ticket: "t_a", head: "b103", landed: "eabe" } }] });
+  await render("viewer", "maintain");
+  assert.match(document.body.textContent, /Repair PRs · Merge PRs/);
+  assert.match(document.body.textContent, /Human approval required/);
+  assert.match(document.querySelector(".stream-outcomes").textContent, /2Merged by policy.*1Human-approved merges/);
+  assert.ok(document.querySelector('.stream-outcomes a[href="https://github.com/org/demo/issues/72"]'));
+  await act(async () => button("History").click());
+  assert.ok(document.querySelector('.stream-delivery a[href="https://github.com/org/demo/commit/eabe"]'));
+
   globalThis.fetch = async () => Response.json({ workstreams: null });
   await render("viewer");
   assert.match(document.body.textContent, /An administrator/);

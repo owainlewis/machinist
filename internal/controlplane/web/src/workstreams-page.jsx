@@ -15,10 +15,14 @@ function Stamp({ value, fallback = "Never" }) {
 function permission(stream) {
   if (stream.mode === "observe") return "Observe only";
   const policy = stream.regression;
-  if (stream.mode !== "maintain" || !policy) return "Unknown";
-  if (policy.file && policy.close) return "File and close bugs";
-  if (policy.file) return "File bugs";
-  return policy.close ? "Close verified bugs" : "Unknown";
+  if (stream.mode !== "maintain") return "Unknown";
+  const grants = [];
+  if (policy?.file && policy.close) grants.push("File and close bugs");
+  else if (policy?.file) grants.push("File bugs");
+  else if (policy?.close) grants.push("Close verified bugs");
+  if (stream.delivery?.repair) grants.push("Repair PRs");
+  if (stream.delivery?.merge) grants.push("Merge PRs");
+  return grants.join(" · ") || "Unknown";
 }
 
 function Health({ stream }) {
@@ -135,12 +139,46 @@ function RegressionPolicy({ stream, admin, busy, act }) {
   </section>;
 }
 
-const eventNames = { configured: "Definition saved", pause: "Paused", resume: "Resumed", scan: "Check requested", observed: "Queue checked", incomplete: "Check incomplete" };
+function Outcomes({ stream }) {
+  const m = stream.outcomes;
+  if (!m) return null;
+  const groups = [
+    ["Merged by policy", m.merged, "pull"],
+    ["Human-approved merges", m.approved, "pull"],
+    ["Verified closures", m.verified, "issues"],
+    ["External decisions", m.external, "pull"],
+    ["Unconfirmed", m.unconfirmed, "pull"],
+  ];
+  if (!stream.delivery && !stream.regression && !groups.some(([, ids]) => ids?.length)) return null;
+  return <section className="stream-outcomes" aria-label="Monthly outcomes">
+    <strong>{m.month} · UTC</strong>
+    <div>{groups.map(([label, ids, path]) => {
+      const count = ids?.length || 0;
+      const metric = <><b>{count}</b>{label}</>;
+      return count ? <details key={label}>
+        <summary>{metric}</summary>
+        <p>{ids.map(n => <a key={n} href={"https://github.com/" + stream.repo + "/" + path + "/" + n} target="_blank" rel="noreferrer">#{n}</a>)}</p>
+      </details> : <span key={label}>{metric}</span>;
+    })}</div>
+  </section>;
+}
+
+const eventNames = {
+  delivery_repair: "Repair queued", delivery_merge: "Merge requested",
+  delivery_approved_merge: "Merged after human approval", delivery_merged: "Merge verified",
+  delivery_external: "Settled outside Machinist", delivery_unconfirmed: "Merge unconfirmed",
+  delivery_unknown: "Merge attribution unknown", configured: "Definition saved", pause: "Paused", resume: "Resumed", scan: "Check requested", observed: "Queue checked", incomplete: "Check incomplete" };
 
 function Timeline({ stream }) {
   return <ol className="stream-events">
     {(stream.history || []).map((event, i) => <li key={stream.sequence == null ? i : stream.sequence - i}>
       <div><strong>{outcomes[event.regression?.status] || eventNames[event.kind] || event.kind}</strong><Stamp value={event.at} /></div>
+      {event.delivery && <p className="stream-delivery">
+        <a href={"https://github.com/" + stream.repo + "/pull/" + event.delivery.number} target="_blank" rel="noreferrer">PR #{event.delivery.number}</a>
+        {" · "}<a href={"#/jobs/" + event.delivery.ticket}>Open job</a>
+        {" · "}<code>{event.delivery.head?.slice(0, 8)}</code>
+        {event.delivery.landed && <> → <a href={"https://github.com/" + stream.repo + "/commit/" + event.delivery.landed} target="_blank" rel="noreferrer"><code>{event.delivery.landed.slice(0, 8)}</code></a></>}
+      </p>}
       {event.regression && <Report repo={stream.repo} report={event.regression} />}
       {event.objective && <p>{event.objective}</p>}
       {event.error && <p className="stream-warning">{event.error}</p>}
@@ -214,6 +252,13 @@ function Detail({ stream, admin, act, busy }) {
         <div><dt>Next check</dt><dd>{s.paused ? "Paused" : s.scanning ? "In progress" : s.queued ? "Queued" : s.next_due ? new Date(s.next_due).toLocaleString() : "Pending"}</dd></div>
       </dl>
     </section>
+    {s.delivery && <section className="stream-policy" aria-label="PR policy">
+      <div><GitPullRequest size={15} aria-hidden="true" /><strong>Owned PRs</strong>
+        {s.delivery.merge && <><span>{s.delivery.internal_only ? "Human review may be waived for verified private teams" : "Human approval required"}</span>
+          <code title={s.delivery.policy_blob}>Policy {s.delivery.policy_blob?.slice(0, 8) || "unknown"}</code></>}
+      </div>
+    </section>}
+    <Outcomes stream={s} />
     <RegressionPolicy stream={s} admin={admin} act={act} busy={busy} />
     {(s.last_error || (s.stale && s.last_success)) && <p className="stream-warning" role="status">
       {s.last_error || (s.paused ? "Checks paused" : "Scan overdue")}. {s.last_success ? "Showing the last complete queue." : "Coverage is unknown."}
