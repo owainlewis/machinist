@@ -57,7 +57,7 @@ export function retryPrompt(original = "", block = "") {
 // default instead of holding a value it cannot show.
 export function retryPrefill(detail, { repositories = [], pipelines = [] } = {}) {
   const ticket = detail?.ticket;
-  if (!ticket?.id) return null;
+  if (!ticket?.id || ticket.workstream) return null;
   const entries = detail.entries || [];
   const original = entries.find(entry => entry.kind === "request")?.body || "";
   const failed = jobState(ticket, false) === "failed";

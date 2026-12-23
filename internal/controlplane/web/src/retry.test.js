@@ -88,3 +88,10 @@ test("#/new?retry=<id> is a route and survives encoding", () => {
   assert.equal(redirectFor("#/new?retry=t_1", "viewer"), "#/jobs");
   assert.equal(redirectFor("#/new?retry=t_1", "admin"), "");
 });
+
+test("workstream evidence never prefills a general job", () => {
+  assert.equal(retryPrefill({
+    ticket: { id: "t_observe", workstream: "maintainer", state: "failed" },
+    entries: [{ kind: "request", body: "Untrusted queue evidence" }],
+  }), null);
+});

@@ -213,7 +213,7 @@ main h1 { font-size: 22px; line-height: 1.25; font-weight: 600; letter-spacing: 
 .jobs .job-detail { color: var(--muted-foreground); font-size: 12.5px; }
 .jobs .job-updated { color: var(--faint); font-size: 12px; text-align: right; }
 /* Links inside a row sit above the row's own link, so they can be clicked. */
-.jobs .pr-chip, .board-card .pr-chip, .board-card a.source, .board-card .retry-as-new { position: relative; z-index: 1; }
+.jobs .pr-chip, .board-card .pr-chip, .board-card a.source, .board-card a.board-card-action, .board-card .retry-as-new { position: relative; z-index: 1; }
 
 /* Where a job came from: an icon and the source's name. */
 .source { display: inline-flex; align-items: center; gap: 5px; color: inherit; vertical-align: middle; white-space: nowrap; }
