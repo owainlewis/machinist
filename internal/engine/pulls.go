@@ -254,7 +254,19 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	}
 	if look.Steward != nil {
 		maxRetries := e.stewardRetries()
-		if maxRetries > 0 && ticket.StewardRetries < maxRetries {
+		canRetry := maxRetries > 0 && ticket.StewardRetries < maxRetries
+		if canRetry {
+			attempts, err := e.Store.TurnsSinceHuman(ctx, ticket.ID)
+			if err != nil {
+				return err
+			}
+			limit := stewardAttemptLimit(maxRetries)
+			if attempts >= limit {
+				canRetry = false
+				look.Message += " " + attemptLimitMessage(limit)
+			}
+		}
+		if canRetry {
 			attempt := ticket.StewardRetries + 1
 			prompt := stewardPrompt(ticket.Repo, number, attempt, maxRetries, ticket.BaseBranch, look.Steward)
 			_, requeued, err := e.Store.StewardRequeue(ctx, ticket, tickets.StewardRequeueRequest{

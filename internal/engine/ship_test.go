@@ -511,6 +511,107 @@ func TestPRStewardRequeuesFailedCheckAndMergesWithoutCountingHumanReruns(t *test
 	}
 }
 
+// Losing a runner during a Steward repair must not start a new budget. At
+// the shared cap, a green PR can still merge and a red PR stays open for a
+// person without requeueing the agent.
+func TestPRStewardSharesAttemptLimitWithLostRunnerRecovery(t *testing.T) {
+	for _, bucket := range []string{"fail", "pass"} {
+		t.Run(bucket, func(t *testing.T) {
+			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+			e.StewardRetries = 2
+			pull.checks = []ship.Check{{Name: "test", Bucket: "fail"}}
+			checkPRs(t, e)
+
+			lost := assignRun(t, e)
+			if err := e.Complete(t.Context(), lost.RunID, protocol.Completion{State: tickets.RunCancelled}); err != nil {
+				t.Fatal(err)
+			}
+			last := assignRun(t, e)
+			pull.pr.HeadRefOid = "sha2"
+			pull.checks = []ship.Check{{Name: "test", Bucket: bucket}}
+			completion := succeed(protocol.OutcomeNoChange, "Tried repair")
+			completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2"}
+			if err := e.Complete(t.Context(), last.RunID, completion); err != nil {
+				t.Fatal(err)
+			}
+
+			checkPRs(t, e)
+			got := ticketOf(t, e, ticket.ID)
+			if bucket == "pass" {
+				if got.State != tickets.StateDone || got.PRState != tickets.PRMerged || len(pull.merged) != 1 {
+					t.Fatalf("last allowed attempt should still merge: %+v, merged=%v", got, pull.merged)
+				}
+				return
+			}
+			if got.State != tickets.StateFailed || got.PRState != tickets.PROpen || got.StewardRetries != 1 || got.Shipping != "" || len(pull.merged) != 0 {
+				t.Fatalf("spent shared budget should leave PR open: %+v, merged=%v", got, pull.merged)
+			}
+			if msg := lastMessage(t, e, ticket.ID); !strings.Contains(msg, "Stopped after 3 attempts") || !strings.Contains(msg, "test") {
+				t.Fatalf("message = %q", msg)
+			}
+			for range 3 {
+				checkPRs(t, e)
+				if err := e.Tick(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runs, err := e.Store.Runs(t.Context(), ticket.ID)
+			if err != nil || len(runs) != 3 {
+				t.Fatalf("runs = %+v, err = %v", runs, err)
+			}
+			if _, err := e.Store.Rerun(t.Context(), ticket.ID, "alice"); err != nil {
+				t.Fatal(err)
+			}
+			// A genuinely new human request gets a new budget and can run.
+			assignRun(t, e)
+		})
+	}
+}
+
+func TestPRStewardLostRunnersStopAtSharedAttemptLimit(t *testing.T) {
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e.StewardRetries = 2
+	pull.checks = []ship.Check{{Name: "test", Bucket: "fail"}}
+	checkPRs(t, e)
+	for range 2 {
+		run := assignRun(t, e)
+		if err := e.Complete(t.Context(), run.RunID, protocol.Completion{State: tickets.RunCancelled}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := ticketOf(t, e, ticket.ID)
+	runs, err := e.Store.Runs(t.Context(), ticket.ID)
+	if err != nil || len(runs) != 3 || got.State != tickets.StateFailed || got.PRNumber != 42 {
+		t.Fatalf("ticket = %+v, runs = %+v, err = %v", got, runs, err)
+	}
+}
+
+func TestPRStewardHigherExplicitRetryAllowanceHonored(t *testing.T) {
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e.StewardRetries = 5
+	pull.checks = []ship.Check{{Name: "test", Bucket: "fail"}}
+	for attempt := 1; attempt <= 5; attempt++ {
+		checkPRs(t, e)
+		run := assignRun(t, e)
+		head := "sha" + string(rune('1'+attempt))
+		pull.pr.HeadRefOid = head
+		completion := succeed(protocol.OutcomeNoChange, "Tried fix")
+		completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: head}
+		if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkPRs(t, e)
+	got := ticketOf(t, e, ticket.ID)
+	runs, err := e.Store.Runs(t.Context(), ticket.ID)
+	if err != nil || len(runs) != 6 || got.State != tickets.StateFailed || got.StewardRetries != 5 || got.PRState != tickets.PROpen {
+		t.Fatalf("ticket = %+v, runs = %+v, err = %v", got, runs, err)
+	}
+}
+
 func TestPRStewardRequeuesMergeConflicts(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

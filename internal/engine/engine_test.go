@@ -434,6 +434,8 @@ func TestStoppedRunnerRequeuesWithoutBotheringAPerson(t *testing.T) {
 
 func TestALostRunnerIsRetriedAtMostThreeTimes(t *testing.T) {
 	e := newEngine(t)
+	// Higher Steward allowance is not permission to retry a lost-only job.
+	e.StewardRetries = 5
 	ticket := newTicket(t, e, "api")
 	for range maxAttempts {
 		request := assignRun(t, e)
