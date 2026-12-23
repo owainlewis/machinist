@@ -160,7 +160,7 @@ func newDelivery(t *testing.T) *deliveryFake {
 	r.DefaultBranchRef.Target.OID = strings.Repeat("a", 40)
 	r.DefaultBranchRef.BranchProtectionRule = deliveryProtection{
 		IsAdminEnforced: true, RequiresStatusChecks: true, RequiresStrictStatusChecks: true, RequiresConversationResolution: true, RequiredStatusCheckContexts: []string{"unit"},
-		RequiresApprovingReviews: true, RequiredApprovingReviewCount: 1, DismissesStaleReviews: true,
+		RequiresApprovingReviews: new(true), RequiredApprovingReviewCount: new(1), DismissesStaleReviews: true,
 	}
 	r.Policy = gitObject{OID: policy.PolicyBlob, Type: "Blob"}
 	p := &r.PullRequest
@@ -219,7 +219,8 @@ func TestDeliveryRepairsAndVerifies(t *testing.T) {
 	f.bucket = "pass"
 	f.check(tickets.StateDone)
 	v, err := f.s.store.Workstream(t.Context(), f.w, true)
-	if err != nil || f.writes != 1 || v.History[0].Kind != "delivery_approved_merge" || v.History[2].Kind != "delivery_repair" {
+	if err != nil || f.writes != 1 || v.History[0].Kind != "delivery_approved_merge" || v.History[2].Kind != "delivery_repair" ||
+		v.Outcomes == nil || len(v.Outcomes.Approved) != 1 || v.Outcomes.Approved[0] != 42 || len(v.Outcomes.Merged) > 0 {
 		t.Fatal(v.History, err)
 	}
 }
@@ -318,8 +319,8 @@ func TestDeliveryInternalOnlyRequiresVerifiedExposure(t *testing.T) {
 	r := &f.repo
 	r.Visibility = "PRIVATE"
 	rule := &r.DefaultBranchRef.BranchProtectionRule
-	rule.RequiresApprovingReviews = false
-	rule.RequiredApprovingReviewCount = 0
+	rule.RequiresApprovingReviews = new(false)
+	rule.RequiredApprovingReviewCount = new(0)
 	r.PullRequest.ReviewDecision = ""
 	r.PullRequest.LatestReviews = deliveryPage[deliveryReview]{new(0), []deliveryReview{}}
 	p := f.w.Delivery
@@ -351,5 +352,74 @@ func TestDeliveryRemovedPolicyCannotRestoreOrdinaryMerge(t *testing.T) {
 	}
 	if f.writes != 0 {
 		t.Fatal("merge after removal")
+	}
+}
+
+func TestDeliveryRetriesUnavailableEvidenceBeforeMutation(t *testing.T) {
+	for _, name := range []string{"network", "review", "new revision"} {
+		t.Run(name, func(t *testing.T) {
+			f := newDelivery(t)
+			ctx := t.Context()
+			switch name {
+			case "network":
+				f.offline = true
+			case "review":
+				f.repo.PullRequest.ReviewDecision = "REVIEW_REQUIRED"
+			case "new revision":
+				f.w.Objective = "Updated policy"
+				f.s.config.Workstreams = []config.Workstream{f.w}
+				if err := f.s.store.ConfigureWorkstreams(ctx, f.s.config.Workstreams); err != nil {
+					t.Fatal(err)
+				}
+				v, err := f.s.store.Workstream(ctx, f.w, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = f.s.store.ControlWorkstream(ctx, f.w, "resume", v.Sequence); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_ = f.s.engine.CheckPRs(ctx)
+			pending, err := f.s.store.Ticket(ctx, f.ticket.ID)
+			if err != nil || pending.Shipping == "" || f.writes != 0 {
+				t.Fatalf("lost watch: %+v %v", pending, err)
+			}
+			f.offline = false
+			f.repo.PullRequest.ReviewDecision = "APPROVED"
+			if name == "new revision" {
+				claim, err := f.s.store.ClaimScan(ctx, f.w)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = f.s.store.FinishScan(ctx, f.w, claim, nil, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.check(tickets.StateDone)
+			if f.writes != 1 {
+				t.Fatal("did not resume")
+			}
+		})
+	}
+}
+func TestDeliveryMalformedProtection(t *testing.T) {
+	f := newDelivery(t)
+	f.repo.Visibility = "PRIVATE"
+	f.w.Delivery.InternalOnly = true
+	for _, raw := range []string{`{}`, `{"requiresApprovingReviews":false,"requiredApprovingReviewCount":1}`, `{"requiresApprovingReviews":false}`} {
+		rule := &f.repo.DefaultBranchRef.BranchProtectionRule
+		rule.RequiredApprovingReviewCount = nil
+		rule.RequiresApprovingReviews = nil
+		if err := json.Unmarshal([]byte(raw), rule); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := f.repo.eligible(f.w.Delivery, f.ticket, f.watch); ok {
+			t.Fatal(raw)
+		}
+	}
+	f.repo.DefaultBranchRef.BranchProtectionRule.RequiredApprovingReviewCount = new(0)
+	f.repo.PullRequest.LatestReviews.Nodes[0] = deliveryReview{}
+	if _, ok := f.repo.eligible(f.w.Delivery, f.ticket, f.watch); ok {
+		t.Fatal("blank review")
 	}
 }

@@ -232,6 +232,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		}
 		checkoutIdx = stepIndex(request.Steps, "checkout")
 	}
+	var proof reviewProof
 	restored := false
 	deadline := time.Now().Add(time.Duration(request.TimeoutMillis) * time.Millisecond)
 	for index, step := range request.Steps {
@@ -338,6 +339,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		workspace.Environment = freshToken(ctx, request, workspace.Environment)
 		beforeResult, _ := readControlFile(workspace.Control, "result.md")
 		stderr := &lastLine{}
+		before := proof.begin(ctx, workspace, step.Name)
 		result, err := runStep(ctx, request, step, workspace, dataDirectory, log, time.Until(deadline), stderr)
 		if result.State == "" {
 			result.State = StateFailed
@@ -370,6 +372,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			}
 			break
 		}
+		proof.finish(ctx, workspace, step.Name, before)
 		if resumeIdx >= 0 && index == checkoutIdx && index < resumeIdx && !restored {
 			if restoreErr := restoreCheckpoint(ctx, workspace, request.Checkpoint, log); restoreErr != nil {
 				output.State = StateFailed
@@ -393,6 +396,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 	output.Patch = savedPatch(workspace.Control)
 	if output.State == StateSucceeded {
 		output.Ship = handedOver(workspace.Control)
+		proof.verify(ctx, workspace, output.Ship)
 	}
 	return output
 }

@@ -18,7 +18,8 @@ var deliverySchema = []string{
 	`CREATE TABLE IF NOT EXISTS workstream_delivery (
  repo TEXT NOT NULL, number INTEGER NOT NULL, head TEXT NOT NULL, action TEXT NOT NULL, name TEXT NOT NULL REFERENCES workstreams(name),
  ticket TEXT NOT NULL, actor TEXT NOT NULL, approved INTEGER NOT NULL, created TEXT NOT NULL,
- result TEXT NOT NULL DEFAULT '', landed TEXT NOT NULL DEFAULT '', PRIMARY KEY(repo,number,head,action))`,
+ confirmed TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '', landed TEXT NOT NULL DEFAULT '', PRIMARY KEY(repo,number,head,action))`,
+	`CREATE INDEX IF NOT EXISTS delivery_confirmations ON workstream_delivery(name,confirmed)`,
 	`CREATE INDEX IF NOT EXISTS delivery_history ON workstream_delivery(name,created)`,
 }
 
@@ -56,6 +57,25 @@ type DeliveryRequest struct {
 	Delivery
 }
 
+var ErrDeliveryCapacity = errors.New("Project Maintainer is at capacity")
+
+// The stream row serializes admission for both investigation jobs and
+// steward retries. Count each active repair generation only once.
+func streamCapacity(ctx context.Context, q querier, name string, now time.Time) (int, error) {
+	var recent, active int
+	since := stamp(now.Add(-time.Hour))
+	if err := q.QueryRowContext(ctx, `SELECT
+ (SELECT COUNT(*) FROM workstream_investigations WHERE name=? AND created_at>?) +
+ (SELECT COUNT(*) FROM workstream_delivery WHERE name=? AND action='repair' AND created>?),
+ (SELECT COUNT(*) FROM workstream_investigations i JOIN tickets t ON t.id=i.ticket_id
+ WHERE i.name=? AND (t.state=? OR EXISTS(SELECT 1 FROM runs r WHERE r.ticket_id=t.id AND r.status=?))) +
+ (SELECT COUNT(*) FROM (`+activeRepairs+`) active)`,
+		name, since, name, since, name, StateWorking, RunRunning, name, EntryCI, EntryCI, EntryRequest, EntryComment, EntryReview).Scan(&recent, &active); err != nil {
+		return 0, err
+	}
+	return min(MaxInvestigations-active, HourlyInvestigations-recent), nil
+}
+
 var ErrDeliveryHeld = errors.New("Project Maintainer held this action for review")
 
 // Lock the stream before the job, in the same order as pause and reload.
@@ -83,15 +103,12 @@ func (s *Store) reserveDelivery(ctx context.Context, q querier, d DeliveryReques
 		return ErrDeliveryHeld
 	}
 	if d.Action == "repair" {
-		var active, recent int
-		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM workstream_delivery d JOIN tickets t ON t.id=d.ticket WHERE d.name=? AND d.action='repair' AND t.state IN ('working','waiting')`, w.Name).Scan(&active); err != nil {
+		room, err := streamCapacity(ctx, q, w.Name, now)
+		if err != nil {
 			return err
 		}
-		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM workstream_delivery WHERE name=? AND action='repair' AND created>?`, w.Name, stamp(now.Add(-time.Hour))).Scan(&recent); err != nil {
-			return err
-		}
-		if active >= MaxInvestigations || recent >= HourlyInvestigations {
-			return ErrDeliveryHeld
+		if room <= 0 {
+			return ErrDeliveryCapacity
 		}
 	}
 	approved := 0
@@ -164,7 +181,7 @@ func (s *Store) SettleMerge(ctx context.Context, w config.Workstream, d Delivery
 		} else if n != 1 {
 			return ErrStreamChanged
 		}
-		result, err = q.ExecContext(ctx, `UPDATE workstream_delivery SET result=?,landed=? WHERE name=? AND number=? AND head=? AND action='merge' AND result=''`, d.Result, d.Landed, w.Name, d.Number, d.Head)
+		result, err = q.ExecContext(ctx, `UPDATE workstream_delivery SET result=?,landed=?,confirmed=? WHERE name=? AND number=? AND head=? AND action='merge' AND result=''`, d.Result, d.Landed, stamp(s.now()), w.Name, d.Number, d.Head)
 		if err != nil {
 			return err
 		}
@@ -177,13 +194,15 @@ func (s *Store) SettleMerge(ctx context.Context, w config.Workstream, d Delivery
 	})
 }
 
+const activeRepairs = `SELECT DISTINCT d.ticket FROM workstream_delivery d JOIN tickets t ON d.ticket=t.id
+ WHERE d.name=? AND d.action='repair' AND (t.state IN ('working','waiting') OR EXISTS (SELECT 1 FROM runs r WHERE r.ticket_id=t.id AND r.status='running'))
+ AND EXISTS(SELECT 1 FROM ticket_entries e WHERE e.ticket_id=d.ticket AND e.kind=? AND e.created_at=d.created AND NOT EXISTS(
+ SELECT 1 FROM ticket_entries later WHERE later.ticket_id=e.ticket_id AND later.id>e.id AND later.kind IN (?,?,?,?)))`
+
 // Only cancel a job whose latest instructions still belong to the repair.
 // A subsequent human rerun belongs to the operator.
 func (s *Store) cancelRepairs(ctx context.Context, q querier, name string) error {
-	rows, err := q.QueryContext(ctx, `SELECT DISTINCT d.ticket FROM workstream_delivery d JOIN tickets t ON d.ticket=t.id
- WHERE d.name=? AND d.action='repair' AND t.state IN ('working','waiting')
- AND EXISTS(SELECT 1 FROM ticket_entries e WHERE e.ticket_id=d.ticket AND e.kind=? AND e.created_at=d.created AND NOT EXISTS(
- SELECT 1 FROM ticket_entries later WHERE later.ticket_id=e.ticket_id AND later.id>e.id AND later.kind IN (?,?,?,?))) ORDER BY d.ticket`, name, EntryCI, EntryCI, EntryRequest, EntryComment, EntryReview)
+	rows, err := q.QueryContext(ctx, activeRepairs+` ORDER BY d.ticket`, name, EntryCI, EntryCI, EntryRequest, EntryComment, EntryReview)
 	if err != nil {
 		return err
 	}
@@ -212,4 +231,53 @@ func (s *Store) cancelRepairs(ctx context.Context, q querier, name string) error
 		}
 	}
 	return nil
+}
+
+// MonthlyOutcomes uses the UTC month of provider confirmation. Return the
+// actual subjects, so counts can always be checked against source records.
+type MonthlyOutcomes struct {
+	Month       string `json:"month"`
+	Merged      []int  `json:"merged,omitempty"`
+	Approved    []int  `json:"approved,omitempty"`
+	Verified    []int  `json:"verified,omitempty"`
+	External    []int  `json:"external,omitempty"`
+	Unconfirmed []int  `json:"unconfirmed,omitempty"`
+}
+
+func (s *Store) monthlyOutcomes(ctx context.Context, w config.Workstream, now time.Time) (*MonthlyOutcomes, error) {
+	start := time.Date(now.UTC().Year(), now.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
+	from, until := stamp(start), stamp(start.AddDate(0, 1, 0))
+	rows, err := s.q().QueryContext(ctx, `SELECT number,result FROM workstream_delivery WHERE name=? AND action='merge' AND confirmed>=? AND confirmed<?
+ UNION SELECT number,'verified' FROM workstream_regressions WHERE name=? AND status='closed' AND updated>=? AND updated<?
+ ORDER BY number`, w.Name, from, until, w.Name, from, until)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	m := &MonthlyOutcomes{Month: start.Format("2006-01")}
+	var previous int
+	for rows.Next() {
+		var number int
+		var result string
+		if err := rows.Scan(&number, &result); err != nil {
+			return nil, err
+		}
+		if number == previous {
+			continue
+		}
+		previous = number
+		switch result {
+		case "verified":
+			m.Verified = append(m.Verified, number)
+		case "merged":
+			m.Merged = append(m.Merged, number)
+		case "approved_merge":
+			m.Approved = append(m.Approved, number)
+		case "external":
+			m.External = append(m.External, number)
+		default:
+			m.Unconfirmed = append(m.Unconfirmed, number)
+		}
+	}
+	return m, rows.Err()
 }

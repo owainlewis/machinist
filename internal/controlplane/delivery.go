@@ -11,6 +11,8 @@ import (
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
+var errDeliveryUnavailable = errors.New("waiting for GitHub delivery evidence")
+
 func (s *Server) deliveryClient(ctx context.Context, w config.Workstream) (deliveryClient, error) {
 	app, ok := s.state().app.(deliveryApp)
 	if !ok {
@@ -70,11 +72,17 @@ func (s *Server) supervise(ctx context.Context, t tickets.Ticket, watch ship.Wat
 		return nil, err
 	}
 	r, err := c.inspect(ctx, t.PRNumber)
-	if err != nil || !r.owned(t, watch, c.actor) {
+	if err != nil {
+		return nil, err
+	}
+	if !r.owned(t, watch, c.actor) {
 		return nil, tickets.ErrDeliveryHeld
 	}
 	d := tickets.Delivery{Number: t.PRNumber, Head: watch.Head, Ticket: t.ID, Actor: c.actor, Action: action}
 	if action == "merge" {
+		if r.PullRequest.ReviewDecision == "REVIEW_REQUIRED" {
+			return nil, errDeliveryUnavailable
+		}
 		approved, ok := r.eligible(w.Delivery, t, watch)
 		if !ok {
 			return nil, tickets.ErrDeliveryHeld
@@ -99,6 +107,9 @@ func (s *Server) mergeDelivery(ctx context.Context, t tickets.Ticket, d tickets.
 		return "", tickets.ErrDeliveryHeld
 	}
 	fresh, err := s.supervise(ctx, t, watch, "merge")
+	if errors.Is(err, errDeliveryUnavailable) || errors.Is(err, tickets.ErrStreamChanged) {
+		return "", &ship.TransientError{Err: err}
+	}
 	if err != nil || fresh == nil || *fresh != d {
 		return "", tickets.ErrDeliveryHeld
 	}

@@ -43,6 +43,7 @@ type StreamEvent struct {
 	Unchanged  int           `json:"unchanged,omitempty"`
 }
 type Workstream struct {
+	Outcomes       *MonthlyOutcomes     `json:"outcomes,omitempty"`
 	Regressions    []Regression         `json:"regressions,omitempty"`
 	Sequence       int64                `json:"sequence"`
 	Investigations []Investigation      `json:"investigations,omitempty"`
@@ -99,7 +100,7 @@ func (s *Store) ConfigureWorkstreams(ctx context.Context, defs []config.Workstre
 		for _, w := range defs {
 			delete(removed, w.Name)
 			result, err := q.ExecContext(ctx, `INSERT INTO workstreams(name,repo,revision) VALUES(?,?,?)
-   ON CONFLICT(name) DO UPDATE SET revision=excluded.revision, paused=1,claim='',expires='',next_due='',sequence=workstreams.sequence+1
+   ON CONFLICT(name) DO UPDATE SET revision=excluded.revision, paused=1,last_success='',claim='',expires='',next_due='',sequence=workstreams.sequence+1
    WHERE workstreams.repo=excluded.repo AND workstreams.revision<>excluded.revision`, w.Name, w.Repo, w.Revision())
 			if err != nil {
 				return err
@@ -328,6 +329,10 @@ func (s *Store) Workstream(ctx context.Context, w config.Workstream, detail bool
 	if !detail {
 		view.Items = nil
 		return view, nil
+	}
+	view.Outcomes, err = s.monthlyOutcomes(ctx, w, now)
+	if err != nil {
+		return view, err
 	}
 	view.Regressions, err = s.Regressions(ctx, w)
 	if err != nil {

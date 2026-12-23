@@ -195,9 +195,11 @@ steward retry budget and can run once per head. Automatic branch updates
 are held because they change the reviewed revision.
 
 For merge, set `github.auto_merge: true` explicitly and pin the Git blob ID of
-`.machinist/merge-policy.md` on the default branch. Use a trusted reviewer,
-the repository policy, and `machinist merge --require-gate` on the reviewed
-checkout. The updated runner checks the head and deterministic tripwire.
+`.machinist/merge-policy.md` on the default branch. Use trusted steps named `review` and `merge-gate` that write fresh
+`review.json` and `merge-gate.json` files in the same run. Commit before
+review. Keep the checkout clean and unchanged during both steps and run
+`machinist merge --require-gate` on that head. Skipping the steps on
+checkpoint resume cannot restore merge authority. The updated runner checks the head and deterministic tripwire.
 A missing proof, denied gate or verdict other than accepted and low-risk
 approval stops shipping. A changed base requires a fresh review.
 

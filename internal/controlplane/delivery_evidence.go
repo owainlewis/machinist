@@ -51,8 +51,9 @@ type gitObject struct {
 	Type string `json:"__typename"`
 }
 type deliveryProtection struct {
-	IsAdminEnforced, RequiresApprovingReviews, DismissesStaleReviews                 bool
-	RequiredApprovingReviewCount                                                     int
+	RequiresApprovingReviews                                                         *bool
+	IsAdminEnforced, DismissesStaleReviews                                           bool
+	RequiredApprovingReviewCount                                                     *int
 	RequiresStatusChecks, RequiresStrictStatusChecks, RequiresConversationResolution bool
 	RequiredStatusCheckContexts                                                      []string
 }
@@ -158,7 +159,7 @@ func (r deliveryRepo) eligible(policy config.DeliveryPolicy, t tickets.Ticket, w
 	}
 	humans := map[string]bool{}
 	for _, review := range p.LatestReviews.Nodes {
-		if review.State == "CHANGES_REQUESTED" {
+		if review.Author.Login == "" || review.Author.Type == "" || (review.State != "APPROVED" && review.State != "COMMENTED" && review.State != "DISMISSED") {
 			return false, false
 		}
 		if review.State == "APPROVED" && review.AuthorCanPushToRepository && review.Author.Type == "User" && review.Author.Login != "" && review.Commit.OID == watch.Head {
@@ -169,8 +170,14 @@ func (r deliveryRepo) eligible(policy config.DeliveryPolicy, t tickets.Ticket, w
 	if r.Visibility != "PRIVATE" && r.Visibility != "PUBLIC" && r.Visibility != "INTERNAL" {
 		return false, false
 	}
-	if !internal || protection.RequiresApprovingReviews {
-		if !protection.RequiresApprovingReviews || !protection.DismissesStaleReviews || protection.RequiredApprovingReviewCount < 1 || len(humans) < protection.RequiredApprovingReviewCount || p.ReviewDecision != "APPROVED" {
+	if protection.RequiresApprovingReviews == nil || protection.RequiredApprovingReviewCount == nil {
+		return false, false
+	}
+	if !*protection.RequiresApprovingReviews && *protection.RequiredApprovingReviewCount != 0 {
+		return false, false
+	}
+	if !internal || *protection.RequiresApprovingReviews {
+		if !*protection.RequiresApprovingReviews || !protection.DismissesStaleReviews || *protection.RequiredApprovingReviewCount < 1 || len(humans) < *protection.RequiredApprovingReviewCount || p.ReviewDecision != "APPROVED" {
 			return false, false
 		}
 	}
@@ -207,9 +214,12 @@ func (c deliveryClient) request(ctx context.Context, method, path, token string,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return tickets.ErrDeliveryHeld
+		return errDeliveryUnavailable
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 500 || resp.StatusCode == 429 || resp.StatusCode == 403 && resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		return errDeliveryUnavailable
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil || resp.StatusCode != 200 || json.Unmarshal(raw, output) != nil {
 		return tickets.ErrDeliveryHeld

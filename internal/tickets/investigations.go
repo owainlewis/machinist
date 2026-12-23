@@ -118,11 +118,11 @@ func (s *Store) AdmitInvestigations(ctx context.Context, w config.Workstream) er
 		if err != nil {
 			return err
 		}
-		var recent int
-		if err = q.QueryRowContext(ctx, "SELECT COUNT(*) FROM workstream_investigations WHERE name=? AND created_at>?", w.Name, stamp(now.Add(-time.Hour))).Scan(&recent); err != nil {
+		room, err := streamCapacity(ctx, q, w.Name, now)
+		if err != nil {
 			return err
 		}
-		if recent >= HourlyInvestigations {
+		if room <= 0 {
 			return nil
 		}
 		rows, err := q.QueryContext(ctx, `SELECT i.number FROM workstream_investigations i JOIN tickets t ON t.id=i.ticket_id
@@ -142,10 +142,6 @@ func (s *Store) AdmitInvestigations(ctx context.Context, w config.Workstream) er
 		rows.Close()
 		if err = rows.Err(); err != nil {
 			return err
-		}
-		room := min(MaxInvestigations-len(active), HourlyInvestigations-recent)
-		if room <= 0 {
-			return nil
 		}
 		var items []Observation
 		if err = json.Unmarshal([]byte(raw), &items); err != nil {
