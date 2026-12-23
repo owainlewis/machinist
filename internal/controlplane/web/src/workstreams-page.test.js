@@ -119,6 +119,7 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
 
   await render("admin");
   globalThis.fetch = async () => Response.json({ ...stream, delivery: { merge: true, repair: true, policy_blob: "12345678" },
+    quality: { reopened: [19], stable: [21, 24], pending: [72], unavailable: [31], merges: 3, reverts: [{ number: 84, sha: "123456789" }], sampled: at },
     outcomes: { month: "2026-12", merged: [57, 84], approved: [71], verified: [72] },
     history: [{ kind: "delivery_approved_merge", at, delivery: { number: 71, ticket: "t_a", head: "b103", landed: "eabe" } }] });
   await render("viewer", "maintain");
@@ -128,6 +129,16 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
   assert.ok(document.querySelector('.stream-outcomes a[href="https://github.com/org/demo/issues/72"]'));
   await act(async () => button("History").click());
   assert.ok(document.querySelector('.stream-delivery a[href="https://github.com/org/demo/commit/eabe"]'));
+
+  const quality = document.querySelector(".stream-quality");
+  assert.match(quality.textContent, /1 of 3 reopened within 30 days.*1 pending.*1 missing evidence.*1 detected revert/);
+  assert.ok(quality.querySelector('a[href="https://github.com/org/demo/commit/123456789"]'));
+  assert.ok(quality.querySelector('a[href="https://github.com/org/demo/issues/19"]'));
+  await render("admin");
+  globalThis.fetch = async () => Response.json({ ...stream, quality: { pending: [72], merges: 1 } });
+  await render("viewer", "maintain");
+  assert.doesNotMatch(document.querySelector(".stream-quality").textContent, /reopened within|0 detected/);
+  assert.match(document.querySelector(".stream-quality").textContent, /Awaiting revert check/);
 
   globalThis.fetch = async () => Response.json({ workstreams: null });
   await render("viewer");

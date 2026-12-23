@@ -139,6 +139,31 @@ function RegressionPolicy({ stream, admin, busy, act }) {
   </section>;
 }
 
+function Quality({ stream }) {
+  const { reopened = [], stable = [], pending = [], unavailable = [], reverts = [], merges, sampled } = stream.quality;
+  const observed = reopened.length + stable.length;
+  const repo = "https://github.com/" + stream.repo;
+  const issues = [["Reopened", reopened], ["Stayed closed", stable], ["Pending", pending], ["Missing evidence", unavailable]];
+  return <details className="stream-quality">
+    <summary>
+      <strong>Quality · 90 days</strong>
+      {observed > 0 && <span>{reopened.length} of {observed} reopened within 30 days</span>}
+      {pending.length > 0 && <span>{pending.length} pending</span>}
+      {unavailable.length > 0 && <span>{unavailable.length} missing evidence</span>}
+      {merges > 0 && <span>{sampled || reverts.length ? reverts.length + " detected " + (reverts.length === 1 ? "revert" : "reverts") : "Awaiting revert check"}</span>}
+    </summary>
+    {issues.map(([name, numbers]) => numbers.length > 0 && <div key={name}>
+      {name}{numbers.map(n => <a key={n} href={repo + "/issues/" + n} target="_blank" rel="noreferrer">#{n}</a>)}
+    </div>)}
+    {merges > 0 && <p>Checks for explicit revert messages in the latest 100 default branch commits.
+      {sampled && <> Last checked <Stamp value={sampled} /></>}</p>}
+    {reverts.map(r => <div key={r.number}>
+      <a href={repo + "/pull/" + r.number} target="_blank" rel="noreferrer">#{r.number}</a>
+      named in <a href={repo + "/commit/" + r.sha} target="_blank" rel="noreferrer">{r.sha.slice(0, 8)}</a>
+    </div>)}
+  </details>;
+}
+
 function Outcomes({ stream }) {
   const m = stream.outcomes;
   if (!m) return null;
@@ -259,6 +284,7 @@ function Detail({ stream, admin, act, busy }) {
       </div>
     </section>}
     <Outcomes stream={s} />
+    {s.quality && <Quality stream={s} />}
     <RegressionPolicy stream={s} admin={admin} act={act} busy={busy} />
     {(s.last_error || (s.stale && s.last_success)) && <p className="stream-warning" role="status">
       {s.last_error || (s.paused ? "Checks paused" : "Scan overdue")}. {s.last_success ? "Showing the last complete queue." : "Coverage is unknown."}
