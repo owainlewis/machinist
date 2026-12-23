@@ -55,7 +55,8 @@
 
 .stream-policy { border-bottom: 1px solid var(--border); padding: 0 0 16px; font-size: 13px; }
 .stream-policy > div { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
-.stream-policy code, .stream-policy time, .stream-policy > div a { color: var(--muted-foreground); }
+.stream-dismiss p { margin: 8px 0; max-width: 68ch; color: var(--muted-foreground); }
+.stream-policy > div code, .stream-policy time, .stream-policy > div a { color: var(--muted-foreground); }
 .stream-policy summary, .stream-policy > p { margin-top: 10px; }
 .stream-policy summary { cursor: pointer; }
 .stream-events > li > div.stream-report { display: block; }

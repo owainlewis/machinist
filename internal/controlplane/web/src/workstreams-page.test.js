@@ -102,6 +102,21 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
   await act(async () => button("History").click());
   assert.match(document.body.textContent, /Needs attention/);
 
+  await render("viewer");
+  globalThis.fetch = async (path, options) => options.method === "POST" ? fetchOK(path, options) : Response.json({
+    ...stream, paused: true, regression: { close: true }, history: [],
+    regressions: [{ ...report, number: 0, status: "filing", failed: { runs: null } }],
+  });
+  await render("viewer", "maintain");
+  assert.match(document.body.textContent, /Close verified bugs/);
+  assert.match(document.body.textContent, /Reconciliation is inactive/);
+  assert.match(document.body.textContent, /Evidence unavailable/);
+  assert.doesNotMatch(document.body.textContent, /0parser/);
+  assert.equal(button("Confirm report is missing"), undefined);
+  await render("admin", "maintain");
+  await act(async () => button("Confirm report is missing").click());
+  assert.equal(calls.at(-1)[0], "/api/v1/workstreams/maintain/dismiss-filing");
+
   globalThis.fetch = async () => Response.json({ workstreams: null });
   await render("viewer");
   assert.match(document.body.textContent, /An administrator/);

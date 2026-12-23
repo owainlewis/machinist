@@ -82,24 +82,29 @@ const outcomes = {
   closed: "Closure verified",
   external: "Closed outside Machinist",
   held: "Needs attention",
+  dismissed: "Missing report acknowledged",
 };
 
 function Evidence({ repo, proof, label }) {
+  if (!proof?.sha || !Array.isArray(proof.runs) || proof.runs.length !== 2 ||
+      proof.runs.some((id, i) => !(id > 0 && proof.attempts?.[i] > 0))) {
+    return <p>{label} · Evidence unavailable</p>;
+  }
   const base = "https://github.com/" + repo;
   return <p>{label} on <a href={base + "/commit/" + proof.sha} target="_blank" rel="noreferrer"><code>{proof.sha.slice(0, 8)}</code></a>
-    {proof.runs.map((id, i) => <React.Fragment key={id}> · <a href={base + "/actions/runs/" + id + "/attempts/" + proof.attempts[i]} target="_blank" rel="noreferrer">Run {id}</a></React.Fragment>)}
+    {proof.runs.map((id, i) => <React.Fragment key={i}> · <a href={base + "/actions/runs/" + id + "/attempts/" + proof.attempts[i]} target="_blank" rel="noreferrer">Run {id}{proof.attempts[i] > 1 && " (attempt " + proof.attempts[i] + ")"}</a></React.Fragment>)}
   </p>;
 }
 
 function Report({ repo, report }) {
   return <div className="stream-report">
-    <strong>{report.number && <a href={"https://github.com/" + repo + "/issues/" + report.number} target="_blank" rel="noreferrer">#{report.number} </a>}{report.check.name}</strong>
+    <strong>{report.number > 0 && <a href={"https://github.com/" + repo + "/issues/" + report.number} target="_blank" rel="noreferrer">#{report.number} </a>}{report.check?.name || "Regression"}</strong>
     <Evidence repo={repo} proof={report.failed} label="Failed" />
     {report.verified && <Evidence repo={repo} proof={report.verified} label="Passed" />}
   </div>;
 }
 
-function RegressionPolicy({ stream }) {
+function RegressionPolicy({ stream, admin, busy, act }) {
   const policy = stream.regression;
   const reports = stream.regressions || [];
   const latest = reports[0];
@@ -108,18 +113,24 @@ function RegressionPolicy({ stream }) {
   return <section className="stream-policy" aria-label="Regression policy">
     {policy && <div><CircleDot size={15} aria-hidden="true" />
       <strong>{policy.name}</strong>
-      <a href={"https://github.com/" + stream.repo + "/actions/workflows/" + policy.workflow_id} target="_blank" rel="noreferrer">{policy.job} / {policy.step}</a>
-      <code title={policy.workflow_blob}>Pinned {policy.workflow_blob.slice(0, 8)}</code>
+      {policy.workflow_id > 0 && <a href={"https://github.com/" + stream.repo + "/actions/workflows/" + policy.workflow_id} target="_blank" rel="noreferrer">{policy.job} / {policy.step}</a>}
+      <code title={policy.workflow_blob}>{policy.workflow_blob ? "Pinned " + policy.workflow_blob.slice(0, 8) : "Pin unavailable"}</code>
     </div>}
     {pending && <p className="stream-warning" role="status">{latest.status === "held"
       ? "Check the issue before continuing. Further writes are on hold."
+      : stream.paused || stream.mode !== "maintain" ? "Unconfirmed write. Reconciliation is inactive."
       : "Waiting for GitHub confirmation. Machinist will check again before taking further action."}</p>}
     {latest && <details open={pending}>
-      <summary>{outcomes[latest.status]}{latest.number ? " · #" + latest.number : ""} · <Stamp value={latest.updated} /></summary>
+      <summary>{outcomes[latest.status] || "Unknown outcome"}{latest.number ? " · #" + latest.number : ""} · <Stamp value={latest.updated} /></summary>
       <ol className="stream-events">{reports.map(report => <li key={report.marker}>
-        <div><strong>{outcomes[report.status]}</strong><Stamp value={report.updated} /></div>
+        <div><strong>{outcomes[report.status] || "Unknown outcome"}</strong><Stamp value={report.updated} /></div>
         <Report repo={stream.repo} report={report} />
       </li>)}</ol>
+      {admin && stream.paused && latest.status === "filing" && <details className="stream-dismiss" key={latest.marker}>
+        <summary>Resolve a missing report</summary>
+        <p>First check open and closed issues on GitHub. Confirm only if the report is missing. Machinist will skip this commit permanently and stay paused.</p>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => act("dismiss-filing")}>Confirm report is missing</Button>
+      </details>}
     </details>}
   </section>;
 }
@@ -203,7 +214,7 @@ function Detail({ stream, admin, act, busy }) {
         <div><dt>Next check</dt><dd>{s.paused ? "Paused" : s.scanning ? "In progress" : s.queued ? "Queued" : s.next_due ? new Date(s.next_due).toLocaleString() : "Pending"}</dd></div>
       </dl>
     </section>
-    <RegressionPolicy stream={s} />
+    <RegressionPolicy stream={s} admin={admin} act={act} busy={busy} />
     {(s.last_error || (s.stale && s.last_success)) && <p className="stream-warning" role="status">
       {s.last_error || (s.paused ? "Checks paused" : "Scan overdue")}. {s.last_success ? "Showing the last complete queue." : "Coverage is unknown."}
     </p>}
