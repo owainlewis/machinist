@@ -24,14 +24,20 @@ type closureTimeline []closureEvent
 func (events closureTimeline) verdict(r tickets.Regression) string {
 	var closed time.Time
 	var previous time.Time
-	reopened := false
+	reopened, isClosed := false, false
+	seen := map[int64]bool{}
 	for _, e := range events {
-		if e.ID <= 0 || e.At.IsZero() || e.Event == "" || e.At.Before(previous) {
+		if e.ID <= 0 || seen[e.ID] || e.At.IsZero() || e.Event == "" || e.At.Before(previous) {
 			return "unavailable"
 		}
+		seen[e.ID] = true
 		previous = e.At
 		switch e.Event {
 		case "closed":
+			if isClosed {
+				return "unavailable"
+			}
+			isClosed = true
 			if !closed.IsZero() {
 				continue
 			}
@@ -40,9 +46,10 @@ func (events closureTimeline) verdict(r tickets.Regression) string {
 			}
 			closed = e.At
 		case "reopened":
-			if closed.IsZero() {
+			if !isClosed {
 				return "unavailable"
 			}
+			isClosed = false
 			if e.At.Before(closed.Add(tickets.ClosureWindow)) {
 				reopened = true
 			}
@@ -83,9 +90,16 @@ func (s *Server) measureQuality(ctx context.Context, w config.Workstream, claim 
 		return errObservationAuth
 	}
 	c := regressionClient{server: s, app: app, w: w, claim: claim, read: token}
-	for _, r := range p.Due {
+	for i, r := range p.Due {
 		var events closureTimeline
-		err := c.request(ctx, fmt.Sprintf("/issues/%d/events?per_page=100", r.Number), nil, &events)
+		// Reserve time for the rest of the batch, including the commit sample.
+		budget := 2 * time.Second
+		if end, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(end)/time.Duration(len(p.Due)-i+1))
+		}
+		one, stop := context.WithTimeout(ctx, budget)
+		err := c.request(one, fmt.Sprintf("/issues/%d/events?per_page=100", r.Number), nil, &events)
+		stop()
 		if ghclient.IsRateLimit(err) {
 			return err
 		}

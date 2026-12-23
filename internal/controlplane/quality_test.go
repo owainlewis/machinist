@@ -12,6 +12,7 @@ import (
 )
 
 type qualityFake struct {
+	slow bool
 	*fakeRegression
 	events  closureTimeline
 	commits []recentCommit
@@ -37,6 +38,10 @@ func (f *qualityFake) RoundTrip(req *http.Request) (*http.Response, error) {
 	header := http.Header{}
 	switch req.URL.Path {
 	case "/repos/owner/repo/issues/42/events":
+		if f.slow {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		}
 		body = f.events
 		if f.partial {
 			header.Set("Link", "<https://api.github.com/next>; rel=next")
@@ -143,5 +148,39 @@ func TestQualityRevert(t *testing.T) {
 	f.pause()
 	if err := f.s.store.RecordQuality(ctx, f.w, claim, 42, "revert", ""); err != tickets.ErrStreamChanged {
 		t.Fatal("stale scan", err)
+	}
+}
+
+func TestQualityRejectsGaps(t *testing.T) {
+	now := time.Now()
+	r := tickets.Regression{Updated: now, Actor: regressionBot}
+	first := closureEvent{ID: 1, At: now, Event: "closed", Actor: issueActor{Type: "Bot", Login: regressionBot}}
+	for _, second := range []closureEvent{
+		{ID: 2, At: now.Add(time.Hour), Event: "closed"},
+		{ID: 1, At: now.Add(time.Hour), Event: "commented"},
+	} {
+		events := closureTimeline{first, second}
+		if got := events.verdict(r); got != "unavailable" {
+			t.Fatal(got)
+		}
+	}
+}
+func TestQualitySlowIssue(t *testing.T) {
+	f := &qualityFake{fakeRegression: newRegression(t), slow: true}
+	f.s.app = f
+	f.s.regressionTransport = f
+	f.scan("open")
+	f.head = strings.Repeat("d", 40)
+	f.conclusion = "success"
+	f.scan("closed")
+	f.now = f.now.Add(tickets.ClosureWindow)
+	claim, err := f.s.store.ClaimScan(t.Context(), f.w)
+	if err != nil || claim == "" {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := f.s.measureQuality(ctx, f.w, claim); err != nil || ctx.Err() != nil || f.reads != 1 {
+		t.Fatal("slow issue exhausted the batch", err, ctx.Err(), f.reads)
 	}
 }
