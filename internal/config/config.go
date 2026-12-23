@@ -183,6 +183,9 @@ type GitHub struct {
 	// on the same branch when its pull request fails CI or hits a merge
 	// conflict. It defaults to DefaultStewardRetries; 0 disables PR Steward.
 	StewardRetries *int `yaml:"steward_retries"`
+	// StewardManualChecks names checks whose failure needs a person, not an agent retry.
+	// A failed check still blocks automatic merging.
+	StewardManualChecks []string `yaml:"steward_manual_checks"`
 }
 
 // AutoMerges reports whether jobs may merge their own pull requests.
@@ -887,6 +890,17 @@ func applyGitHubDefaults(github GitHub, base string) (GitHub, error) {
 			return GitHub{}, fmt.Errorf("github.steward_retries must be between 0 and %d", MaxStewardRetries)
 		}
 	}
+	var manualChecks []string
+	seenChecks := make(map[string]bool, len(github.StewardManualChecks))
+	for _, check := range github.StewardManualChecks {
+		check = strings.TrimSpace(check)
+		if check == "" || seenChecks[check] {
+			return GitHub{}, fmt.Errorf("github.steward_manual_checks: empty or duplicate check name %q", check)
+		}
+		seenChecks[check] = true
+		manualChecks = append(manualChecks, check)
+	}
+	github.StewardManualChecks = manualChecks
 	if err := applyAppDefaults(github.App, base); err != nil {
 		return GitHub{}, err
 	}

@@ -96,8 +96,9 @@ type Options struct {
 	// StewardRetries is how many times PR Steward automatically requeues a job
 	// on the same branch when its pull request fails CI or hits a merge
 	// conflict. Zero disables automatic steward retries.
-	StewardRetries int
-	FindPR         PRFinder
+	StewardRetries      int
+	StewardManualChecks []string
+	FindPR              PRFinder
 	// PullRequests reaches one pull request on GitHub, to wait for its checks
 	// and merge it. Without it, a pull request a run hands over stays open.
 	PullRequests PullRequests
@@ -171,6 +172,7 @@ func New(options Options) *Engine {
 	if options.Log == nil {
 		options.Log = io.Discard
 	}
+	options.StewardManualChecks = slices.Clone(options.StewardManualChecks)
 	return &Engine{Options: options, now: time.Now}
 }
 
@@ -261,10 +263,10 @@ func (e *Engine) autoMerge() bool {
 	return e.AutoMerge
 }
 
-func (e *Engine) stewardRetries() int {
+func (e *Engine) stewardPolicy() (int, []string) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.StewardRetries
+	return e.StewardRetries, slices.Clone(e.StewardManualChecks)
 }
 
 func (e *Engine) githubToken() TokenMinter {
@@ -348,7 +350,7 @@ func (e *Engine) pruneRunConfigs(ctx context.Context) {
 // Reload swaps the engine's factory and reloadable config atomically while
 // pinning every currently queued or awaiting-run ticket to the configuration
 // it started with, tied to that ticket's current UpdatedAt generation.
-func (e *Engine) Reload(queuedTickets []tickets.Ticket, loaded *factory.Factory, runTimeout time.Duration, handle string, autoMerge bool, stewardRetries int, tokens TokenMinter, identity IdentityFinder) {
+func (e *Engine) Reload(queuedTickets []tickets.Ticket, loaded *factory.Factory, runTimeout time.Duration, handle string, autoMerge bool, stewardRetries int, stewardManualChecks []string, tokens TokenMinter, identity IdentityFinder) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	previous := e.snapshotLocked()
@@ -366,6 +368,7 @@ func (e *Engine) Reload(queuedTickets []tickets.Ticket, loaded *factory.Factory,
 	e.Handle = handle
 	e.AutoMerge = autoMerge
 	e.StewardRetries = stewardRetries
+	e.StewardManualChecks = slices.Clone(stewardManualChecks)
 	e.GitHubToken = tokens
 	e.Identity = identity
 }

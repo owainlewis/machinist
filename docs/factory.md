@@ -625,6 +625,12 @@ of immediately failing or abandoning it:
 - The follow-up prompt tells the agent to fetch `origin`, merge the job's target base ref (`origin/<base_branch>` when `base_branch` is set, or `origin/HEAD` otherwise), resolve any
   conflicts, inspect and fix the failing check, run local checks, and commit on the branch so
   the run pushes the update and re-runs `merge-gate` (and `review`, when configured).
+- **Manual checks:** list exact GitHub check names under `github.steward_manual_checks`
+  (for example `["Codex verdict gate"]`). A failed or cancelled manual check leaves the PR
+  open for a person instead of consuming a retry. It never counts as passed; ordinary
+  failed checks still use the normal retry policy. A passing manual check behaves like any
+  passing check. Once left open, the PR stays with the operator even if the gate later passes.
+  The list is empty by default and can be reloaded.
 - **Safety guardrails:** PR Steward never runs if a person pushed commits to the branch after
   the last run's head commit, or if the pull request was already merged or closed.
 - **Metrics:** Automatic steward retries are not counted as human `reruns` touches in Dashboard

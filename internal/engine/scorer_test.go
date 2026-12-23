@@ -360,7 +360,7 @@ func TestScorerReloadRestartAndGateResumeFreeze(t *testing.T) {
 
 		// Live reload enables scoring before parent finishes and merges.
 		facOn := scorerFactoryWithRate(t, 100, "codex", "", "V2.")
-		eng.Reload(nil, facOn, time.Hour, "machinist-bot", true, 0, nil, nil)
+		eng.Reload(nil, facOn, time.Hour, "machinist-bot", true, 0, nil, nil, nil)
 
 		eng.FindPR = func(context.Context, string, string) (*PR, error) {
 			return &PR{Number: 11, Merged: true, MergeSHA: testMergeSHA, ChangedAt: eng.now()}, nil
@@ -397,7 +397,7 @@ func TestScorerReloadRestartAndGateResumeFreeze(t *testing.T) {
 
 		// Reload edits rubric to V2 and drops sampling_rate to 0, then restart engine on same DB.
 		facV2 := scorerFactoryWithRate(t, 0, "claude", "model-v2", "Rubric V2 instructions.")
-		eng1.Reload(nil, facV2, time.Hour, "machinist-bot", true, 0, nil, nil)
+		eng1.Reload(nil, facV2, time.Hour, "machinist-bot", true, 0, nil, nil, nil)
 		_ = store1.Close()
 
 		store2, err := tickets.Open(dbPath)
@@ -472,7 +472,7 @@ func TestScorerReloadRestartAndGateResumeFreeze(t *testing.T) {
 		p := facV2.Presets["gated"]
 		p.Scorers = nil
 		facV2.Presets["gated"] = p
-		eng.Reload(nil, facV2, time.Hour, "machinist-bot", true, 0, nil, nil)
+		eng.Reload(nil, facV2, time.Hour, "machinist-bot", true, 0, nil, nil, nil)
 
 		if _, err := store.ApproveGate(ctx, tk.ID, "alice", "ship it", "implement"); err != nil {
 			t.Fatalf("ApproveGate: %v", err)

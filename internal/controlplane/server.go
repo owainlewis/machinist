@@ -200,13 +200,14 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		Presets:       loaded.Preset,
 	}
 	ticketEngine := engine.New(engine.Options{
-		Store:          store,
-		Factory:        loaded,
-		RunTimeout:     machinistConfig.Server.RunDeadline(),
-		Handle:         machinistConfig.GitHub.Handle,
-		AutoMerge:      machinistConfig.GitHub.AutoMerges(),
-		StewardRetries: machinistConfig.GitHub.StewardRetryLimit(),
-		FindPR:         findPR(client),
+		Store:               store,
+		Factory:             loaded,
+		RunTimeout:          machinistConfig.Server.RunDeadline(),
+		Handle:              machinistConfig.GitHub.Handle,
+		AutoMerge:           machinistConfig.GitHub.AutoMerges(),
+		StewardRetries:      machinistConfig.GitHub.StewardRetryLimit(),
+		StewardManualChecks: machinistConfig.GitHub.StewardManualChecks,
+		FindPR:              findPR(client),
 		PullRequests: func(repository string, number int) ship.GitHub {
 			return pullRequest{client: client, repository: repository, number: number}
 		},

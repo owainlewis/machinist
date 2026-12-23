@@ -234,7 +234,8 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		watchForLook.Hold = "auto-merge is off"
 	}
 	guarded := &guardedPull{inner: e.PullRequests(ticket.Repo, number), store: e.Store, ticket: ticket}
-	look, err := ship.LookOnce(ctx, guarded, watchForLook, e.now())
+	_, manualChecks := e.stewardPolicy()
+	look, err := ship.LookOnce(ctx, guarded, watchForLook, e.now(), manualChecks...)
 	if guarded.stopped || errors.Is(err, errShippingStopped) {
 		return nil
 	}
@@ -253,7 +254,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		return err
 	}
 	if look.Steward != nil {
-		maxRetries := e.stewardRetries()
+		maxRetries, _ := e.stewardPolicy()
 		if maxRetries > 0 && ticket.StewardRetries < maxRetries {
 			attempt := ticket.StewardRetries + 1
 			prompt := stewardPrompt(ticket.Repo, number, attempt, maxRetries, ticket.BaseBranch, look.Steward)

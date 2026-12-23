@@ -881,7 +881,7 @@ func TestTriggerUsesPinnedFactoryAcrossMidRunReload(t *testing.T) {
 		},
 		Files: map[string]string{},
 	}
-	eng.Reload(nil, reloadedFactory, 30*time.Minute, "machinist-bot", false, 0, nil, nil)
+	eng.Reload(nil, reloadedFactory, 30*time.Minute, "machinist-bot", false, 0, nil, nil, nil)
 	intake.Update("parent", []string{"owner/repo"}, reloadedFactory.Preset)
 
 	// In-flight run completes with the trigger step from its pre-reload preset.
@@ -939,7 +939,7 @@ func TestTriggerUsesPinnedFactoryWhenReloadedWhileQueuedOrParentRemoved(t *testi
 			},
 			Files: map[string]string{},
 		}
-		eng.Reload(queued, reloadedFactory, 30*time.Minute, "machinist-bot", false, 0, nil, nil)
+		eng.Reload(queued, reloadedFactory, 30*time.Minute, "machinist-bot", false, 0, nil, nil, nil)
 		intake.Update("deploy", []string{"owner/repo"}, reloadedFactory.Preset)
 
 		req, err := eng.Assign(ctx, "runner-1", []string{protocol.StepsHarness}, nil, false)

@@ -640,3 +640,39 @@ func TestLookLeavesItOpenWhenFlappingCleanAndUnknownPersistsPastGrace(t *testing
 		t.Fatalf("expired message = %q, want clear mergeability reason", expired.Message)
 	}
 }
+
+func TestManualChecksNeverBypassMergeOrTriggerSteward(t *testing.T) {
+	const gate = "Codex verdict gate"
+	for _, tc := range []struct {
+		name    string
+		checks  []Check
+		outcome string
+		retry   string
+	}{
+		{"failed", []Check{{Name: gate, Bucket: "fail"}}, LeftOpen, ""},
+		{"cancelled", []Check{{Name: gate, Bucket: "cancel"}}, LeftOpen, ""},
+		{"running", []Check{{Name: gate, Bucket: "pending"}}, Waiting, ""},
+		{"passed", []Check{{Name: gate, Bucket: "pass"}}, Merged, ""},
+		{"substring is not exact", []Check{{Name: gate + " (CI)", Bucket: "fail"}}, CheckFailed, gate + " (CI)"},
+		{"different case is not exact", []Check{{Name: "codex verdict gate", Bucket: "fail"}}, CheckFailed, "codex verdict gate"},
+		{"real CI failure after manual gate", []Check{{Name: gate, Bucket: "fail"}, {Name: "test", Bucket: "fail"}}, CheckFailed, "test"},
+		{"real CI failure before manual gate", []Check{{Name: "test", Bucket: "fail"}, {Name: gate, Bucket: "fail"}}, CheckFailed, "test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gh := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{tc.checks}}
+			got, err := LookOnce(t.Context(), gh, Watch{Head: "sha1", Since: start}, start, gate)
+			if err != nil || got.Outcome != tc.outcome {
+				t.Fatalf("look = %+v, err = %v, want %s", got, err, tc.outcome)
+			}
+			if (len(gh.merged) == 1) != (tc.outcome == Merged) || gh.updates != 0 {
+				t.Fatalf("unexpected merge/branch update: %v, %d", gh.merged, gh.updates)
+			}
+			if tc.retry == "" && got.Steward != nil || tc.retry != "" && (got.Steward == nil || got.Steward.Check != tc.retry) {
+				t.Fatalf("steward = %+v, want %q", got.Steward, tc.retry)
+			}
+			if tc.outcome == LeftOpen && !strings.Contains(got.Message, "manual action") {
+				t.Fatalf("missing operator explanation: %s", got.Message)
+			}
+		})
+	}
+}

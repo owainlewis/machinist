@@ -876,3 +876,28 @@ func TestPRStewardDefersWhenSameScheduleTicketIsWorking(t *testing.T) {
 		t.Fatalf("first ticket after schedule cleared = %+v, want working with StewardRetries=1", got)
 	}
 }
+
+func TestPRStewardManualGateLeavesJobForHumanWithoutRetries(t *testing.T) {
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e.StewardRetries = 2
+	e.StewardManualChecks = []string{"Codex verdict gate"}
+	notifier := &recordingNotifier{}
+	e.Notify = notifier
+	pull.checks = []ship.Check{{Name: "Codex verdict gate", Bucket: "fail"}, {Name: "test", Bucket: "pass"}}
+	for i := 0; i < 3; i++ {
+		checkPRs(t, e)
+		got := ticketOf(t, e, ticket.ID)
+		if got.State != tickets.StatePRReady || got.Shipping != "" || got.StewardRetries != 0 || got.PRState != tickets.PROpen {
+			t.Fatalf("poll %d: %+v", i, got)
+		}
+	}
+	if len(pull.merged) != 0 || pull.updated != 0 || len(notifier.notified) != 1 {
+		t.Fatalf("merge: %v, updates: %d, notifications: %d", pull.merged, pull.updated, len(notifier.notified))
+	}
+	// When a human later resolves the gate, do not silently merge after handing it off.
+	pull.checks = []ship.Check{{Name: "Codex verdict gate", Bucket: "pass"}}
+	checkPRs(t, e)
+	if len(pull.merged) != 0 {
+		t.Fatal("held PR was automatically merged")
+	}
+}

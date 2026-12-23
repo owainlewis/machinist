@@ -139,6 +139,7 @@ github:
   handle: new-bot
   auto_merge: false
   steward_retries: 4
+  steward_manual_checks: [Codex verdict gate]
   repositories:
     - owner/beta
 
@@ -170,6 +171,7 @@ linear:
 		"github.handle: machinist-bot -> new-bot",
 		"github.auto_merge: true -> false",
 		"github.steward_retries: 2 -> 4",
+		"github.steward_manual_checks",
 		"github.repositories: added owner/beta; removed owner/alpha",
 		"linear: enabled",
 		"pipeline added: fast",
@@ -236,7 +238,7 @@ github:
 	if status != http.StatusOK {
 		t.Fatalf("second reload failed: %d %q", status, errMsg)
 	}
-	for _, want := range []string{"linear: disabled", "pipeline removed: legacy", "automation removed: nightly"} {
+	for _, want := range []string{"linear: disabled", "pipeline removed: legacy", "automation removed: nightly", "github.steward_manual_checks"} {
 		if !slices.Contains(res.Changed, want) {
 			t.Fatalf("changed = %q, missing %q", res.Changed, want)
 		}
@@ -848,8 +850,8 @@ github:
 			t.Fatalf("reload failed: %d %q", status, errMsg)
 		}
 		st := rf.server.state()
-		rf.server.engine.Reload(nil, origState.factory, origState.config.Server.RunDeadline(), origState.config.GitHub.Handle, origState.config.GitHub.AutoMerges(), origState.config.GitHub.StewardRetryLimit(), nil, nil)
-		rf.server.engine.Reload(staleQueued, st.factory, st.config.Server.RunDeadline(), st.config.GitHub.Handle, st.config.GitHub.AutoMerges(), st.config.GitHub.StewardRetryLimit(), nil, nil)
+		rf.server.engine.Reload(nil, origState.factory, origState.config.Server.RunDeadline(), origState.config.GitHub.Handle, origState.config.GitHub.AutoMerges(), origState.config.GitHub.StewardRetryLimit(), nil, nil, nil)
+		rf.server.engine.Reload(staleQueued, st.factory, st.config.Server.RunDeadline(), st.config.GitHub.Handle, st.config.GitHub.AutoMerges(), st.config.GitHub.StewardRetryLimit(), nil, nil, nil)
 		if rf.server.engine.PinnedFactory(tk.ID, staleQueued[0].UpdatedAt) != origState.factory {
 			t.Fatal("expected stale v1 pin to be present for pre-claim generation")
 		}

@@ -152,6 +152,7 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 		effectiveConfig.GitHub.Handle,
 		effectiveConfig.GitHub.AutoMerges(),
 		effectiveConfig.GitHub.StewardRetryLimit(),
+		effectiveConfig.GitHub.StewardManualChecks,
 		tokens,
 		identity,
 	)
@@ -289,6 +290,9 @@ func diffReload(prevCfg config.Config, prevKeyHash [32]byte, prevFac *factory.Fa
 	}
 	if nextCfg.GitHub.StewardRetryLimit() != prevCfg.GitHub.StewardRetryLimit() {
 		changed = append(changed, fmt.Sprintf("github.steward_retries: %d -> %d", prevCfg.GitHub.StewardRetryLimit(), nextCfg.GitHub.StewardRetryLimit()))
+	}
+	if !slices.Equal(prevCfg.GitHub.StewardManualChecks, nextCfg.GitHub.StewardManualChecks) {
+		changed = append(changed, "github.steward_manual_checks")
 	}
 	if repoDiff := diffRepositories(prevCfg.GitHub.Repositories, nextCfg.GitHub.Repositories); repoDiff != "" {
 		changed = append(changed, repoDiff)

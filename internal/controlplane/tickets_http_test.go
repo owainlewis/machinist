@@ -1142,7 +1142,7 @@ func TestDeleteTicketAndJobEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.server.engine.Reload([]tickets.Ticket{cancelled}, testFactory(), time.Minute, "machinist-bot", false, 0, nil, nil)
+	f.server.engine.Reload([]tickets.Ticket{cancelled}, testFactory(), time.Minute, "machinist-bot", false, 0, nil, nil, nil)
 	if f.server.engine.PinnedFactory(cancelled.ID, cancelled.UpdatedAt) == nil {
 		t.Fatal("expected ticket to be pinned before delete")
 	}

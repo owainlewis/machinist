@@ -164,7 +164,8 @@ type Look struct {
 // LookOnce looks at the pull request once and does what its checks call for.
 // It never waits: a check still running returns Waiting, and the control plane
 // looks again later. A failed check is CheckFailed whether or not the pull
-// request may merge, so a pull request left for a person never hides one. A
+// request may merge, except for explicitly named manual checks, which leave
+// the PR open for a person without retrying or passing that check. A
 // passing pull request merges when the watch has no hold, naming the head
 // commit whose checks passed, so GitHub refuses any other. Only the head the
 // review saw, or the one Machinist's own branch update made from it, may
@@ -175,7 +176,7 @@ type Look struct {
 // When LookOnce returns a non-nil error after normalizing the watch (such as
 // adopting a branch update's new head), Look.Outcome is Waiting with the
 // updated Watch so the caller persists it before retrying.
-func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (Look, error) {
+func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time, manualChecks ...string) (Look, error) {
 	pr, err := github.PullRequest(ctx)
 	if err != nil {
 		return Look{}, err
@@ -204,11 +205,20 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	}
 	names := make([]string, len(checks))
 	pending := 0
+	var manualFailure *CheckFailedError
 	for i, check := range checks {
 		names[i] = check.Name
 		switch check.Bucket {
 		case "fail", "cancel":
 			failed := &CheckFailedError{Check: check.Name, Link: check.Link}
+			if slices.Contains(manualChecks, check.Name) {
+				// An operator-designated manual gate cannot be repaired by
+				// another run. Look for any actual CI failures elsewhere first.
+				if manualFailure == nil {
+					manualFailure = failed
+				}
+				continue
+			}
 			return Look{
 				Outcome: CheckFailed,
 				Message: fmt.Sprintf("Left open: %s. %s", failed.Error(), pr.URL),
@@ -224,6 +234,9 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		case "pending":
 			pending++
 		}
+	}
+	if manualFailure != nil {
+		return leaveOpen(pr, manualFailure.Error()+"; configured for manual action, PR Steward will not retry"), nil
 	}
 	missing := absent(watch.Seen, names)
 	switch {

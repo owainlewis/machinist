@@ -630,3 +630,32 @@ func TestGitHubIssuesBaseConfig(t *testing.T) {
 		t.Fatalf("base-only github_issues err = %v, want allowed_users error", err)
 	}
 }
+
+func TestLoadConfigStewardManualChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want []string
+		err  bool
+	}{
+		{name: "default"},
+		{name: "exact names", yaml: "  steward_manual_checks: [Codex verdict gate, Human review]\n", want: []string{"Codex verdict gate", "Human review"}},
+		{name: "blank", yaml: "  steward_manual_checks: [' ']\n", err: true},
+		{name: "duplicate", yaml: "  steward_manual_checks: ['Review', ' Review ']\n", err: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			writeTestFile(t, path, "github:\n  handle: bot\n"+tc.yaml)
+			got, err := LoadConfig(path)
+			if tc.err {
+				if err == nil || !strings.Contains(err.Error(), "github.steward_manual_checks") {
+					t.Fatalf("error = %v", err)
+				}
+				return
+			}
+			if err != nil || strings.Join(got.GitHub.StewardManualChecks, "|") != strings.Join(tc.want, "|") {
+				t.Fatalf("checks = %v, error = %v, want %v", got.GitHub.StewardManualChecks, err, tc.want)
+			}
+		})
+	}
+}
