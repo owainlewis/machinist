@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,6 +57,14 @@ func (p *reviewProof) finish(ctx context.Context, w Workspace, step string, befo
 	if before.head == "" || before != identifyReview(ctx, w) {
 		return
 	}
+	file := ship.ReviewFile
+	if step == "merge-gate" {
+		file = ship.GateFile
+	}
+	info, err := os.Lstat(filepath.Join(w.Control, file))
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
 	switch step {
 	case "review":
 		if review, err := ship.ReadReview(w.Control); err == nil && review.Verdict == ship.Accepted {
@@ -75,6 +84,21 @@ func (p reviewProof) verify(ctx context.Context, w Workspace, s *protocol.Ship) 
 	want := reviewIdentity{s.Head, s.ReviewedBase, s.PolicyBlob}
 	if p.review != want || p.gate != want || s.MergeGateDecision != p.verdict.Decision || s.MergeGateRisk != p.verdict.Risk ||
 		s.MergeGateReason != p.verdict.Reason || s.Verdict != ship.Accepted || want != identifyReview(ctx, w) {
+		s.PolicyBlob, s.ReviewedBase = "", ""
+		return
+	}
+	// Recompute the tripwire in the runner even if a script wrote ship.json
+	// directly. Bound the diff and use the same sanitized Git environment.
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	git := func(ctx context.Context, out io.Writer, args ...string) (string, error) {
+		raw, err := gitStdoutLimited(ctx, w.Directory, checkpointGitEnv(w.Environment), protocol.MaxPatchBytes, args...)
+		if err == nil {
+			_, err = out.Write(raw)
+		}
+		return "", err
+	}
+	if findings, err := ship.CheckTripwire(ctx, git, want.base); err != nil || len(findings) > 0 {
 		s.PolicyBlob, s.ReviewedBase = "", ""
 	}
 }

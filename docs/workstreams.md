@@ -179,7 +179,7 @@ delivery:
   internal_only: false
 ```
 
-**Enrollment persists.** This applies to every job shipping a PR on that
+**Enrollment persists under the original workstream name.** This applies to every job shipping a PR on that
 repository, including existing watches. Removing the definition or switching
 off delivery holds automatic writes. Restore the policy and resume to permit
 new actions. Repositories never enrolled in delivery retain normal behavior.

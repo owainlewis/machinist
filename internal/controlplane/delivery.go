@@ -19,11 +19,17 @@ func (s *Server) deliveryClient(ctx context.Context, w config.Workstream) (deliv
 		return deliveryClient{}, tickets.ErrDeliveryHeld
 	}
 	actor, err := app.Identity(ctx)
-	if err != nil || !strings.HasSuffix(actor.Name, "[bot]") {
+	if err != nil {
+		return deliveryClient{}, errDeliveryUnavailable
+	}
+	if !strings.HasSuffix(actor.Name, "[bot]") {
 		return deliveryClient{}, tickets.ErrDeliveryHeld
 	}
 	read, err := app.DeliveryToken(ctx, w.Repo, false)
-	if err != nil || read == "" {
+	if err != nil {
+		return deliveryClient{}, errDeliveryUnavailable
+	}
+	if read == "" {
 		return deliveryClient{}, tickets.ErrDeliveryHeld
 	}
 	return deliveryClient{server: s, app: app, w: w, read: read, actor: actor.Name}, nil
@@ -46,7 +52,7 @@ func (s *Server) supervise(ctx context.Context, t tickets.Ticket, watch ship.Wat
 		return nil, nil
 	}
 	if owner == "" || w.Name != owner || w.Mode != "maintain" {
-		return nil, tickets.ErrDeliveryHeld
+		return nil, tickets.ErrStreamChanged
 	}
 	if err := s.store.CheckDelivery(ctx, w); err != nil {
 		return nil, err
@@ -56,7 +62,10 @@ func (s *Server) supervise(ctx context.Context, t tickets.Ticket, watch ship.Wat
 	}
 	switch action {
 	case "merge":
-		if !w.Delivery.Merge || cfg.GitHub.AutoMerge == nil || !cfg.GitHub.AutoMerges() || !watch.Accepted || watch.Hold != "" {
+		if !w.Delivery.Merge {
+			return nil, tickets.ErrStreamChanged
+		}
+		if cfg.GitHub.AutoMerge == nil || !cfg.GitHub.AutoMerges() || !watch.Accepted || watch.Hold != "" {
 			return nil, tickets.ErrDeliveryHeld
 		}
 	case "repair":
@@ -95,11 +104,17 @@ func (s *Server) supervise(ctx context.Context, t tickets.Ticket, watch ship.Wat
 func (s *Server) mergeDelivery(ctx context.Context, t tickets.Ticket, d tickets.DeliveryRequest) (string, error) {
 	w := d.Stream
 	c, err := s.deliveryClient(ctx, w)
+	if errors.Is(err, errDeliveryUnavailable) {
+		return "", &ship.TransientError{Err: err}
+	}
 	if err != nil || c.actor != d.Actor {
 		return "", tickets.ErrDeliveryHeld
 	}
 	token, err := c.app.DeliveryToken(ctx, w.Repo, true)
-	if err != nil || token == "" {
+	if err != nil {
+		return "", &ship.TransientError{Err: errDeliveryUnavailable}
+	}
+	if token == "" {
 		return "", tickets.ErrDeliveryHeld
 	}
 	var watch ship.Watch
@@ -114,6 +129,9 @@ func (s *Server) mergeDelivery(ctx context.Context, t tickets.Ticket, d tickets.
 		return "", tickets.ErrDeliveryHeld
 	}
 	if err := s.store.ReserveMerge(ctx, d, t); err != nil {
+		if !errors.Is(err, tickets.ErrDeliveryHeld) {
+			return "", &ship.TransientError{Err: err}
+		}
 		return "", tickets.ErrDeliveryHeld
 	}
 	cfg := s.state().config
@@ -151,7 +169,7 @@ func (c deliveryClient) settle(ctx context.Context, d tickets.Delivery, recovery
 		switch {
 		case pr.HeadRefOid != d.Head || pr.MergedBy.Login == "":
 			d.Result = "unknown"
-		case pr.MergedBy.Type != "Bot" || pr.MergedBy.Login != d.Actor:
+		case !pr.MergedBy.matchesBot(d.Actor):
 			d.Result = "external"
 		case d.Approved:
 			d.Result = "approved_merge"

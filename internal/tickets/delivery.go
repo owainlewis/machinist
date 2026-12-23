@@ -67,9 +67,9 @@ func streamCapacity(ctx context.Context, q querier, name string, now time.Time) 
 	if err := q.QueryRowContext(ctx, `SELECT
  (SELECT COUNT(*) FROM workstream_investigations WHERE name=? AND created_at>?) +
  (SELECT COUNT(*) FROM workstream_delivery WHERE name=? AND action='repair' AND created>?),
- (SELECT COUNT(*) FROM workstream_investigations i JOIN tickets t ON t.id=i.ticket_id
- WHERE i.name=? AND (t.state=? OR EXISTS(SELECT 1 FROM runs r WHERE r.ticket_id=t.id AND r.status=?))) +
- (SELECT COUNT(*) FROM (`+activeRepairs+`) active)`,
+ (SELECT COUNT(*) FROM (SELECT i.ticket_id FROM workstream_investigations i JOIN tickets t ON t.id=i.ticket_id
+ WHERE i.name=? AND (t.state=? OR EXISTS(SELECT 1 FROM runs r WHERE r.ticket_id=t.id AND r.status=?))
+ UNION `+activeRepairs+`) active)`,
 		name, since, name, since, name, StateWorking, RunRunning, name, EntryCI, EntryCI, EntryRequest, EntryComment, EntryReview).Scan(&recent, &active); err != nil {
 		return 0, err
 	}
@@ -247,9 +247,9 @@ type MonthlyOutcomes struct {
 func (s *Store) monthlyOutcomes(ctx context.Context, w config.Workstream, now time.Time) (*MonthlyOutcomes, error) {
 	start := time.Date(now.UTC().Year(), now.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
 	from, until := stamp(start), stamp(start.AddDate(0, 1, 0))
-	rows, err := s.q().QueryContext(ctx, `SELECT number,result FROM workstream_delivery WHERE name=? AND action='merge' AND confirmed>=? AND confirmed<?
- UNION SELECT number,'verified' FROM workstream_regressions WHERE name=? AND status='closed' AND updated>=? AND updated<?
- ORDER BY number`, w.Name, from, until, w.Name, from, until)
+	rows, err := s.q().QueryContext(ctx, `SELECT number,result FROM (SELECT number,result,confirmed FROM workstream_delivery WHERE name=? AND action='merge' AND confirmed>=? AND confirmed<?
+ UNION ALL SELECT number,'verified',updated FROM workstream_regressions WHERE name=? AND status='closed' AND updated>=? AND updated<?
+  ) effects ORDER BY number,CASE WHEN result IN ('merged','approved_merge','verified') THEN 0 ELSE 1 END,confirmed DESC,result`, w.Name, from, until, w.Name, from, until)
 	if err != nil {
 		return nil, err
 	}

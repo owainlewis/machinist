@@ -123,7 +123,7 @@ func (s *Store) ConfigureWorkstreams(ctx context.Context, defs []config.Workstre
 				return err
 			}
 			if w.Delivery.Enabled() {
-				if _, err := q.ExecContext(ctx, `INSERT INTO delivery_repositories(repo,name) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET name=excluded.name`, strings.ToLower(w.Repo), w.Name); err != nil {
+				if _, err := q.ExecContext(ctx, `INSERT INTO delivery_repositories(repo,name) VALUES(?,?) ON CONFLICT(repo) DO NOTHING`, strings.ToLower(w.Repo), w.Name); err != nil {
 					return err
 				}
 			}
@@ -139,7 +139,7 @@ func (s *Store) ConfigureWorkstreams(ctx context.Context, defs []config.Workstre
 				return err
 			}
 		}
-		return validateRegressionOwners(ctx, q, defs)
+		return validateOwners(ctx, q, defs)
 	})
 }
 
@@ -373,7 +373,7 @@ func (s *Store) ValidateBindings(ctx context.Context, defs []config.Workstream) 
 			return fmt.Errorf("workstreams.%s: cannot change repository", w.Name)
 		}
 	}
-	return validateRegressionOwners(ctx, s.q(), defs)
+	return validateOwners(ctx, s.q(), defs)
 }
 
 // CheckScan fences subsequent pages even when another replica receives pause.

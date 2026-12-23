@@ -165,7 +165,7 @@ func newDelivery(t *testing.T) *deliveryFake {
 	r.Policy = gitObject{OID: policy.PolicyBlob, Type: "Blob"}
 	p := &r.PullRequest
 	p.Number = 42
-	p.Author = deliveryActor{Login: "ci[bot]", Type: "Bot"}
+	p.Author = deliveryActor{Login: "ci", Type: "Bot"}
 	p.HeadRepository.NameWithOwner = w.Repo
 	p.HeadRefName = f.ticket.Branch()
 	p.BaseRefName = "main"
@@ -347,7 +347,7 @@ func TestDeliveryRemovedPolicyCannotRestoreOrdinaryMerge(t *testing.T) {
 	if err := f.s.store.ConfigureWorkstreams(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.engine.CheckPRs(t.Context()); err != nil {
+	if err := f.s.engine.CheckPRs(t.Context()); !errors.Is(err, tickets.ErrStreamChanged) {
 		t.Fatal(err)
 	}
 	if f.writes != 0 {

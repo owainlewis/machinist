@@ -123,3 +123,72 @@ func TestWorkstreamConcurrentClaim(t *testing.T) {
 		t.Fatalf("claims = %d", winners)
 	}
 }
+
+func TestDeliveryBindingsAndMonthlyAttribution(t *testing.T) {
+	ctx := t.Context()
+	s := openStore(t)
+	now := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return now })
+	w := config.Workstream{Name: "maintain", Repo: "owner/repo", Mode: "maintain", Objective: "Tests", Every: time.Hour, Delivery: config.DeliveryPolicy{Repair: true}}
+	if err := s.ConfigureWorkstreams(ctx, []config.Workstream{w}); err != nil {
+		t.Fatal(err)
+	}
+	renamed := w
+	renamed.Name = "new-name"
+	if err := s.ConfigureWorkstreams(ctx, []config.Workstream{renamed}); err == nil {
+		t.Fatal("transferred delivery authority")
+	}
+	for _, row := range []struct {
+		head, result string
+		at           time.Time
+	}{
+		{"a", "unconfirmed", now},
+		{"b", "approved_merge", now.Add(time.Hour)},
+		{"c", "merged", now.AddDate(0, -1, 0)},
+	} {
+		if _, err := s.q().ExecContext(ctx, `INSERT INTO workstream_delivery(repo,number,head,action,name,ticket,actor,approved,created,result,confirmed)
+ VALUES(?,42,?,'merge',?,'job','ci[bot]',1,?,?,?)`, w.Repo, row.head, w.Name, stamp(row.at), row.result, stamp(row.at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := s.monthlyOutcomes(ctx, w, now.Add(time.Hour))
+	if err != nil || len(m.Approved) != 1 || m.Approved[0] != 42 || len(m.Merged) != 0 || len(m.Unconfirmed) != 0 {
+		t.Fatal(m, err)
+	}
+	m, err = s.monthlyOutcomes(ctx, w, now.AddDate(0, 1, 0))
+	if err != nil || len(m.Approved)+len(m.Unconfirmed)+len(m.Merged) != 0 {
+		t.Fatal(m, err)
+	}
+}
+
+func TestDeliveryCapacityCountsOnlyActiveRepairGeneration(t *testing.T) {
+	ctx := t.Context()
+	s := openStore(t)
+	now := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return now })
+	w := config.Workstream{Name: "maintain", Repo: "owner/repo", Mode: "maintain", Objective: "Tests", Every: time.Hour, Delivery: config.DeliveryPolicy{Repair: true}}
+	if err := s.ConfigureWorkstreams(ctx, []config.Workstream{w}); err != nil {
+		t.Fatal(err)
+	}
+	job := createTicket(t, s, "active-repair")
+	q := s.q()
+	for _, head := range []string{"a", "b", "c"} {
+		if _, err := q.ExecContext(ctx, `INSERT INTO workstream_delivery(repo,number,head,action,name,ticket,actor,approved,created)
+ VALUES(?,42,?,'repair',?,?,'ci[bot]',0,?)`, w.Repo, head, w.Name, job.ID, stamp(now)); err != nil {
+			t.Fatal(err)
+		}
+		if err := insertEntry(ctx, q, job.ID, EntryCI, authorMachinist, "repair", nil, now); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Minute)
+	}
+	if room, err := streamCapacity(ctx, q, w.Name, now); err != nil || room != MaxInvestigations-1 {
+		t.Fatal(room, err)
+	}
+	if err := insertEntry(ctx, q, job.ID, EntryComment, "operator", "rerun", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if room, err := streamCapacity(ctx, q, w.Name, now); err != nil || room != MaxInvestigations {
+		t.Fatal(room, err)
+	}
+}

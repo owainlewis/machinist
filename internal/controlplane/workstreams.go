@@ -183,6 +183,8 @@ func (s *Server) observeOne(ctx context.Context, w config.Workstream) error {
 		failure = "GitHub read timed out. Check connectivity and queue size"
 	case ghclient.IsRateLimit(err):
 		failure = "GitHub rate limit reached"
+	case errors.Is(err, errDeliveryUnavailable):
+		failure = "GitHub delivery evidence temporarily unavailable"
 	case errors.Is(err, tickets.ErrDeliveryHeld):
 		failure = "Unable to confirm a pending pull request action"
 	case errors.Is(err, errRegression):

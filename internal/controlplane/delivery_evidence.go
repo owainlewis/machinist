@@ -30,7 +30,7 @@ const deliveryQuery = `query($owner:String!,$repo:String!,$number:Int!){
     headRepository{nameWithOwner} author{login __typename} mergeStateStatus reviewDecision
     mergedBy{login __typename} mergeCommit{oid}
     reviewThreads(first:100){totalCount nodes{isResolved}}
-    latestReviews(first:100){totalCount nodes{state author{login __typename} authorCanPushToRepository commit{oid}}}
+    latestReviews:latestOpinionatedReviews(first:100){totalCount nodes{state author{login __typename} authorCanPushToRepository commit{oid}}}
     commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100){
       totalCount nodes{... on CheckRun{name status conclusion} ... on StatusContext{context state}}
     }}}}}
@@ -107,10 +107,16 @@ type deliveryRepo struct {
 	PullRequest deliveryPR
 }
 
+// REST bot logins include [bot]. GraphQL Bot actors may expose only
+// the slug. Never apply this normalization to User accounts.
+func (a deliveryActor) matchesBot(actor string) bool {
+	return a.Type == "Bot" && a.Login != "" && strings.HasSuffix(actor, "[bot]") && (a.Login == actor || a.Login == strings.TrimSuffix(actor, "[bot]"))
+}
+
 func (r deliveryRepo) owned(t tickets.Ticket, watch ship.Watch, actor string) bool {
 	p := r.PullRequest
 	return strings.EqualFold(r.NameWithOwner, t.Repo) && strings.EqualFold(p.HeadRepository.NameWithOwner, t.Repo) &&
-		p.Number == t.PRNumber && p.Number > 0 && p.Author.Type == "Bot" && p.Author.Login == actor &&
+		p.Number == t.PRNumber && p.Number > 0 && p.Author.matchesBot(actor) &&
 		p.IsCrossRepository != nil && !*p.IsCrossRepository && p.IsDraft != nil && !*p.IsDraft && p.State == "OPEN" &&
 		p.HeadRefName == t.Branch() && commitID.MatchString(watch.Head) && p.HeadRefOid == watch.Head && watch.OldHead == "" && watch.Updates == 0 &&
 		p.BaseRefName != "" && p.BaseRefName == r.DefaultBranchRef.Name && p.BaseRefOid == r.DefaultBranchRef.Target.OID && commitID.MatchString(p.BaseRefOid) &&
@@ -221,7 +227,10 @@ func (c deliveryClient) request(ctx context.Context, method, path, token string,
 		return errDeliveryUnavailable
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil || resp.StatusCode != 200 || json.Unmarshal(raw, output) != nil {
+	if err != nil {
+		return errDeliveryUnavailable
+	}
+	if resp.StatusCode != 200 || json.Unmarshal(raw, output) != nil {
 		return tickets.ErrDeliveryHeld
 	}
 	return nil
@@ -230,7 +239,7 @@ func (c deliveryClient) request(ctx context.Context, method, path, token string,
 func (c deliveryClient) inspect(ctx context.Context, n int) (deliveryRepo, error) {
 	owner, repo, _ := strings.Cut(c.w.Repo, "/")
 	var body struct {
-		Errors []json.RawMessage
+		Errors []struct{ Type string }
 		Data   struct{ Repository deliveryRepo }
 	}
 	params := map[string]any{"query": deliveryQuery, "variables": map[string]any{"owner": owner, "repo": repo, "number": n}}
@@ -238,6 +247,11 @@ func (c deliveryClient) inspect(ctx context.Context, n int) (deliveryRepo, error
 	r := body.Data.Repository
 	if err != nil {
 		return r, err
+	}
+	for _, problem := range body.Errors {
+		if problem.Type == "RATE_LIMITED" || problem.Type == "INTERNAL" {
+			return r, errDeliveryUnavailable
+		}
 	}
 	if len(body.Errors) != 0 || !strings.EqualFold(r.NameWithOwner, c.w.Repo) || r.PullRequest.Number != n {
 		return r, tickets.ErrDeliveryHeld
