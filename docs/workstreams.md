@@ -92,7 +92,9 @@ Runners receive the objective, revision, subject metadata and up to eight relate
 titles. They receive no repository checkout, GitHub token, tracker credentials
 or arbitrary factory files. Recommendations are internal leads. A title match
 cannot establish a duplicate or a successful reproduction. Jobs time out after
-two minutes of silence or eight minutes of execution per attempt. The nine-minute\nlease allows shutdown before replacement. A ten-minute server deadline bounds\nreporting even with heartbeats. A lost runner can be
+two minutes of silence or six minutes of execution per attempt. The nine-minute
+lease allows shutdown before replacement. A ten-minute server deadline bounds
+reporting even with heartbeats. A lost runner can be
 retried up to the existing three-attempt limit. A heartbeat cannot extend that
 deadline. An unmatched job is marked overdue after 15 minutes and remains queued
 until a matching runner arrives or it is cancelled.

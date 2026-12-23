@@ -99,6 +99,9 @@ func TestInvestigationRunner(t *testing.T) {
 	if err := e.Complete(ctx, a.RunID, ok); !errors.Is(err, tickets.ErrRunNotActive) {
 		t.Fatalf("late result before sweep: %v", err)
 	}
+	if err := e.Complete(ctx, a.RunID, protocol.Completion{State: tickets.RunTimedOut}); !errors.Is(err, tickets.ErrRunNotActive) {
+		t.Fatalf("late timeout before sweep: %v", err)
+	}
 	must(e.Tick(ctx))
 	retry := pull()
 	if retry.TicketID != a.TicketID || retry.RunID == a.RunID {
