@@ -43,6 +43,7 @@ type StreamEvent struct {
 	Unchanged  int           `json:"unchanged,omitempty"`
 }
 type Workstream struct {
+	Quality        *Quality             `json:"quality,omitempty"`
 	Outcomes       *MonthlyOutcomes     `json:"outcomes,omitempty"`
 	Regressions    []Regression         `json:"regressions,omitempty"`
 	Sequence       int64                `json:"sequence"`
@@ -329,6 +330,11 @@ func (s *Store) Workstream(ctx context.Context, w config.Workstream, detail bool
 	if !detail {
 		view.Items = nil
 		return view, nil
+	}
+	if p, err := s.QualityPlan(ctx, w); err != nil {
+		return view, err
+	} else if p.Merges+len(p.Pending)+len(p.Unavailable)+len(p.Stable)+len(p.Reopened) > 0 {
+		view.Quality = &p.Quality
 	}
 	view.Outcomes, err = s.monthlyOutcomes(ctx, w, now)
 	if err != nil {

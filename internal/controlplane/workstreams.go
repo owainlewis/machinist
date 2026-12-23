@@ -169,6 +169,15 @@ func (s *Server) observeOne(ctx context.Context, w config.Workstream) error {
 	if err == nil && w.Mode == "maintain" && w.Regression.Valid() {
 		err = s.maintainRegression(read, w, token, items)
 	}
+	if err == nil && w.Mode == "maintain" {
+		// The lease reserves ten seconds for finalization. Historical metrics
+		// must not use that time or invalidate current queue evidence.
+		check, stop := context.WithTimeout(read, 8*time.Second)
+		if qualityErr := s.measureQuality(check, w, token); qualityErr != nil && read.Err() == nil {
+			fmt.Fprintf(s.log, "machinist: workstream %s: historical evidence unavailable\n", w.Name)
+		}
+		stop()
+	}
 	if errors.Is(read.Err(), context.Canceled) || errors.Is(err, tickets.ErrStreamChanged) {
 		return tickets.ErrStreamChanged
 	}

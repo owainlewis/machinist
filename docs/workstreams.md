@@ -220,3 +220,23 @@ a branch deletion or queues an eventual merge. A durable reservation prevents
 repeat requests. A later scan reconciles an unconfirmed result against the
 GitHub merge actor and commit. History distinguishes external actions, merges
 with human approval, merges without that approval and uncertain outcomes.
+
+## Check the quality of recent outcomes
+
+The detail API reports a rolling 90 days of confirmed outcomes under
+`quality`. The clock starts at confirmation, even when a response was lost.
+A closure stays pending for 30 days. On a later scan Machinist checks the
+issue events for the original App closure and any reopen in the first 30
+days after that event. Closing again does not erase a reopen. Only complete
+histories enter the denominator. Missing records, unreadable timelines and
+multiple pages stay unavailable and are retried, up to three issues per scan.
+There is no rate until at least one full observation is available.
+
+When recent Machinist merges exist, scans sample the latest 100 commits on
+the default branch. An explicit `This reverts commit <full SHA>.` line
+or its mainline merge variant naming a confirmed merge links that PR to the source commit. A marker is
+evidence of an announced revert. It cannot prove a change was undone.
+Handwritten rollbacks, gaps between samples and missing markers can go
+undetected. The last sample time is reported separately and no revert rate
+is inferred. Both checks use repository-scoped observation access. They
+cannot create jobs, change a gate or write to GitHub.
