@@ -13,7 +13,7 @@
 .stream-back:hover { color: var(--foreground); }
 .stream-state { color: var(--muted-foreground); font-size: 12.5px; }
 .stream-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.stream-state[data-health="Healthy"] { color: var(--success); }
+.stream-state:is([data-health="Healthy"], [data-health="Completed"]) { color: var(--success); }
 .stream-state[data-health="Scanning"] { color: var(--info); }
 .stream-state:is([data-health="Stale"], [data-health="Incomplete"]), .streams .stream-warning { color: var(--warning); }
 .stream-brief { border-block: 1px solid var(--border); padding: 20px 0; }

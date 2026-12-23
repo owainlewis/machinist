@@ -140,6 +140,21 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
   assert.doesNotMatch(document.querySelector(".stream-quality").textContent, /reopened within|0 detected/);
   assert.match(document.querySelector(".stream-quality").textContent, /Awaiting revert check/);
 
+  const completion = { at, proof: { sha: "ade4230a", runs: [570, 569], attempts: [2, 1] } };
+  const finished = { ...stream, mode: "observe", paused: true, stale: false, last_error: "", completion,
+    acceptance: { name: "migrate", job: "check", step: "v2", workflow_blob: "12121212" },
+    history: [{ at, kind: "completed", completion }] };
+  globalThis.fetch = async path => Response.json(path.endsWith("/maintain") ? finished : { workstreams: [finished] });
+  await render("admin");
+  assert.equal(document.querySelector(".stream-state").textContent, "Completed");
+  await render("admin", "maintain");
+  assert.match(document.body.textContent, /Finite objective/);
+  assert.match(document.body.textContent, /Scheduling stopped/);
+  assert.ok(document.querySelector('a[href="https://github.com/org/demo/actions/runs/570/attempts/2"]'));
+  assert.ok(!button("Resume") && !button("Pause") && !button("Check now"));
+  await act(async () => button("History").click());
+  assert.match(document.body.textContent, /Objective verified/);
+
   globalThis.fetch = async () => Response.json({ workstreams: null });
   await render("viewer");
   assert.match(document.body.textContent, /An administrator/);

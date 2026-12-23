@@ -26,7 +26,7 @@ function permission(stream) {
 }
 
 function Health({ stream }) {
-  const status = stream.paused ? "Paused" : stream.scanning ? "Scanning" : stream.last_error ? "Incomplete"
+  const status = stream.completion ? "Completed" : stream.paused ? "Paused" : stream.scanning ? "Scanning" : stream.last_error ? "Incomplete"
     : !stream.last_success ? "Awaiting scan" : stream.stale ? "Stale" : "Healthy";
   return <span className="stream-state" data-health={status}>{status}</span>;
 }
@@ -48,7 +48,7 @@ function Overview({ streams, admin }) {
         <a href={"#/workstreams/" + s.name}>
           <div><strong>{s.name}</strong><p>{s.repo} · {permission(s)}</p></div>
           <div className="stream-objective">{s.objective}</div>
-          <div><Health stream={s} /><p>Last success <Stamp value={s.last_success} fallback="pending" /></p></div>
+          <div><Health stream={s} /><p>{s.completion ? "Finished" : "Last success"} <Stamp value={s.completion?.at || s.last_success} fallback="pending" /></p></div>
           <div className="stream-count">{s.last_success ? <>{s.stale && "Last known · "}{s.open_prs} PRs · {s.open_issues} issues</> : "Coverage unknown"}</div>
           <ChevronRight size={15} aria-hidden="true" />
         </a>
@@ -143,7 +143,7 @@ function Quality({ stream }) {
   const { reopened = [], stable = [], pending = [], unavailable = [], reverts = [], merges, sampled } = stream.quality;
   const observed = reopened.length + stable.length;
   const repo = "https://github.com/" + stream.repo;
-  const issues = [["Reopened", reopened], ["Stayed closed", stable], ["Pending", pending], ["Missing evidence", unavailable]];
+  const issues = [["Reopened", reopened], ["Stayed closed for 30 days", stable], ["Pending", pending], ["Missing evidence", unavailable]];
   return <details className="stream-quality">
     <summary>
       <strong>Quality · 90 days</strong>
@@ -189,6 +189,7 @@ function Outcomes({ stream }) {
 }
 
 const eventNames = {
+  completed: "Objective verified", settling: "Check passed · waiting for outstanding work",
   delivery_repair: "Repair queued", delivery_merge: "Merge reserved",
   delivery_approved_merge: "Merged after human approval", delivery_merged: "Merge verified",
   delivery_external: "Settled outside Machinist", delivery_unconfirmed: "Merge unconfirmed",
@@ -204,10 +205,11 @@ function Timeline({ stream }) {
         {event.delivery.head && <> · <code>{event.delivery.head.slice(0, 8)}</code></>}
         {event.delivery.landed && <> → <a href={"https://github.com/" + stream.repo + "/commit/" + event.delivery.landed} target="_blank" rel="noreferrer"><code>{event.delivery.landed.slice(0, 8)}</code></a></>}
       </p>}
+      {event.completion && <Evidence repo={stream.repo} proof={event.completion.proof} label="Verified" />}
       {event.regression && <Report repo={stream.repo} report={event.regression} />}
       {event.objective && <p>{event.objective}</p>}
       {event.error && <p className="stream-warning">{event.error}</p>}
-      {event.kind === "observed" && <>
+      {["observed", "completed", "settling"].includes(event.kind) && <>
         <p>{event.changed?.length || 0} new or changed · {event.unchanged || 0} unchanged · {event.removed?.length || 0} left the queue</p>
         {!!event.changed?.length && <details><summary>View decisions</summary>
           <ul>{event.changed.map(item => <Subject key={item.number} item={item} repo={stream.repo} />)}</ul>
@@ -256,7 +258,7 @@ function Detail({ stream, admin, act, busy }) {
     <a className="stream-back" href="#/workstreams"><ArrowLeft size={14} /> Workstreams</a>
     <header className="page-head">
       <div className="page-head-title"><h1>{s.name}</h1><Health stream={s} /></div>
-      {admin && <div className="page-actions">
+      {admin && !s.completion && <div className="page-actions">
         {!s.paused && <Button size="sm" variant="outline" disabled={busy || s.scanning || s.queued} onClick={() => act("scan")}>
           <RefreshCw size={14} aria-hidden="true" />{s.scanning ? "Scanning" : s.queued ? "Check queued" : "Check now"}
         </Button>}
@@ -266,7 +268,7 @@ function Detail({ stream, admin, act, busy }) {
       </div>}
     </header>
     <section className="stream-brief">
-      <div><strong>Project Maintainer</strong> · {s.repo} · <code title={s.revision}>{s.revision?.slice(0, 8)}</code></div>
+      <div><strong>{s.acceptance ? "Finite objective" : "Project Maintainer"}</strong> · {s.repo} · <code title={s.revision}>{s.revision?.slice(0, 8)}</code></div>
       <p>{s.objective}</p>
       {s.totals && <div className="investigation-header"><span>{s.totals.active} active · {s.totals.recommendations} recommendations · {s.totals.failed} failed</span>
         <a className="link-button" href={"#/jobs?workstream=" + s.name}>Open board</a></div>}
@@ -274,9 +276,18 @@ function Detail({ stream, admin, act, busy }) {
         <div><dt>Permission</dt><dd>{permission(s)}</dd></div>
         <div><dt>Check every</dt><dd>{!(minutes > 0) ? "Unknown" : minutes % 60 === 0 ? minutes / 60 + "h" : minutes + "m"}</dd></div>
         <div><dt>Last success</dt><dd><Stamp value={s.last_success} /></dd></div>
-        <div><dt>Next check</dt><dd>{s.paused ? "Paused" : s.scanning ? "In progress" : s.queued ? "Queued" : s.next_due ? new Date(s.next_due).toLocaleString() : "Pending"}</dd></div>
+        {s.completion ? <div><dt>Finished</dt><dd><Stamp value={s.completion.at} /></dd></div>
+          : <div><dt>Next check</dt><dd>{s.paused ? "Paused" : s.scanning ? "In progress" : s.queued ? "Queued" : s.next_due ? new Date(s.next_due).toLocaleString() : "Pending"}</dd></div>}
       </dl>
     </section>
+    {s.acceptance && <section className="stream-policy stream-report" aria-label="Acceptance check">
+      <div><CircleDot size={15} aria-hidden="true" /><strong>{s.acceptance.name}</strong>
+        <span>{s.acceptance.job} / {s.acceptance.step}</span>
+        <code title={s.acceptance.workflow_blob}>Pinned {s.acceptance.workflow_blob?.slice(0, 8)}</code>
+      </div>
+      {s.completion ? <Evidence repo={s.repo} proof={s.completion.proof} label="Verified" />
+        : <p>Finishes after two scheduled checks pass on the same default branch commit and outstanding work settles.</p>}
+    </section>}
     {s.delivery && <section className="stream-policy" aria-label="PR policy">
       <div><GitPullRequest size={15} aria-hidden="true" /><strong>Owned PRs</strong>
         {s.delivery.merge && <><span>{s.delivery.internal_only ? "Human review may be waived for verified private teams" : "Human approval required"}</span>
@@ -289,6 +300,7 @@ function Detail({ stream, admin, act, busy }) {
     {(s.last_error || (s.stale && s.last_success)) && <p className="stream-warning" role="status">
       {s.last_error || (s.paused ? "Checks paused" : "Scan overdue")}. {s.last_success ? "Showing the last complete queue." : "Coverage is unknown."}
     </p>}
+    {s.completion && <p className="page-note">Scheduling stopped. This queue shows the final scan.</p>}
     <div className="stream-tabs" role="group" aria-label="Workstream view">
       {tabs.map(([key, label, n]) => <button key={key} aria-pressed={tab === key} onClick={() => setTab(key)}>
         {key === "history" && <History size={14} aria-hidden="true" />}{label}{s.last_success && n != null && <span>{n}</span>}
