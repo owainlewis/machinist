@@ -289,7 +289,8 @@ type Ticket struct {
 	Source string `json:"intake"`
 	// Origin is where the job came from: web, api, schedule, or a tracker's
 	// name such as linear.
-	Origin string `json:"source"`
+	Origin     string `json:"source"`
+	Workstream string `json:"workstream,omitempty"`
 	// SourceURL links to the issue or message the job came from, if any.
 	SourceURL   string            `json:"source_url,omitempty"`
 	Repo        string            `json:"repo"`
@@ -557,7 +558,7 @@ func openSQLite(path string) (*Store, error) {
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxIdleTime(0)
 	db.SetConnMaxLifetime(0)
-	if _, err = db.Exec(schema + ";" + strings.Join(workstreamSchema, ";")); err != nil {
+	if _, err = db.Exec(schema + ";" + strings.Join(workstreamSchema, ";") + ";" + strings.Join(investigationSchema, ";")); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -848,6 +849,9 @@ func scanTicketWithPrefix(row scanner, prefix ...any) (Ticket, error) {
 		return Ticket{}, err
 	}
 	ticket.RunsOn = splitLabels(runsOn)
+	if name, ok := strings.CutPrefix(ticket.Source, streamPrefix); ok {
+		ticket.Workstream = name
+	}
 	var err error
 	if ticket.Vars, err = decodeVars(rawVars); err != nil {
 		return Ticket{}, err
@@ -1151,6 +1155,9 @@ func (s *Store) findExistingTicket(ctx context.Context, q querier, request NewTi
 // CreateTicket returns the existing ticket for a repeated source key or for an
 // issue that already has an active ticket. The bool reports whether it created one.
 func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bool, error) {
+	if strings.HasPrefix(request.Source, streamPrefix) {
+		return Ticket{}, false, errors.New("workstream source is reserved")
+	}
 	if request.Source == "" || request.Repo == "" || request.Body == "" || request.Agent == "" || request.SourceKey == "" {
 		return Ticket{}, false, errors.New("source, repo, body, agent and source key are required")
 	}
@@ -1182,24 +1189,8 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 			return err
 		}
 		now := s.now()
-		origin := request.Origin
-		if origin == "" {
-			origin = originOf(request.Source, request.SourceKey)
-		}
-		insertQuery := `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,created_by,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tickets))`
-		if s.dialect == dialectPostgres {
-			insertQuery = `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-		}
-		if _, err = tx.ExecContext(ctx, insertQuery, id, request.Source, origin, SourceURL(request.SourceURL), request.Repo, request.BaseBranch, nullableInt(request.IssueNumber), request.Title, StateWorking, request.Agent, request.Harness, request.Model, strings.Join(runsOn, ","), encodedVars, request.ParentTicketID, request.MergeSHA, request.CreatedBy, stamp(now), stamp(now)); err != nil {
+		if err = s.insertTicket(ctx, tx, request, id, runsOn, encodedVars, now); err != nil {
 			return err
-		}
-		if err = insertEntry(ctx, tx, id, EntryRequest, request.CreatedBy, request.Body, request.SourceKey, now); err != nil {
-			return err
-		}
-		if request.IssueNumber != 0 {
-			if err = insertEntry(ctx, tx, id, EntryMessage, authorMachinist, "Working on this as ticket "+id+".", nil, now); err != nil {
-				return err
-			}
 		}
 		created = true
 		ticket, err = loadTicket(ctx, tx, id)
@@ -1211,6 +1202,32 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 		}
 	}
 	return ticket, created, err
+}
+
+// insertTicket keeps the request entry and ticket in the caller's transaction.
+func (s *Store) insertTicket(ctx context.Context, tx querier, request NewTicket, id string, runsOn []string, encodedVars string, now time.Time) error {
+	var err error
+	origin := request.Origin
+	if origin == "" {
+		origin = originOf(request.Source, request.SourceKey)
+	}
+	insertQuery := `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,created_by,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tickets))`
+	if s.dialect == dialectPostgres {
+		insertQuery = `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+	}
+	if _, err = tx.ExecContext(ctx, insertQuery, id, request.Source, origin, SourceURL(request.SourceURL), request.Repo, request.BaseBranch, nullableInt(request.IssueNumber), request.Title, StateWorking, request.Agent, request.Harness, request.Model, strings.Join(runsOn, ","), encodedVars, request.ParentTicketID, request.MergeSHA, request.CreatedBy, stamp(now), stamp(now)); err != nil {
+		return err
+	}
+	if err = insertEntry(ctx, tx, id, EntryRequest, request.CreatedBy, request.Body, request.SourceKey, now); err != nil {
+		return err
+	}
+	if request.IssueNumber != 0 {
+		if err = insertEntry(ctx, tx, id, EntryMessage, authorMachinist, "Working on this as ticket "+id+".", nil, now); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func hasOtherWorkingScheduleTicket(ctx context.Context, q querier, ticket Ticket) (bool, error) {
@@ -1256,6 +1273,9 @@ func (s *Store) AddInput(ctx context.Context, ticketID string, input Input) (Tic
 			} else if !errors.Is(err, ErrNotFound) {
 				return err
 			}
+		}
+		if ticket.Workstream != "" {
+			return ErrTicketEnded
 		}
 		if ticket.State == StatePRReady {
 			otherWorking, err := hasOtherWorkingScheduleTicket(ctx, tx, ticket)
@@ -1319,7 +1339,8 @@ type TicketFilter struct {
 	// ignored and matching is exact, like Repo.
 	Repos []string
 	// Source is where the jobs came from, such as web or linear.
-	Source string
+	Source     string
+	Workstream string
 	// Sort orders results: "" or "created" puts newest created first;
 	// "updated" puts most recently updated first.
 	Sort string
@@ -1422,6 +1443,10 @@ func ticketWhere(filter TicketFilter) (string, []any) {
 		clauses = append(clauses, clause)
 		args = append(args, repoArgs...)
 	}
+	if filter.Workstream != "" {
+		clauses = append(clauses, "source=?")
+		args = append(args, streamPrefix+filter.Workstream)
+	}
 	if filter.Source != "" {
 		clauses = append(clauses, "origin=?")
 		args = append(args, filter.Source)
@@ -1444,11 +1469,15 @@ func scanTickets(rows *sql.Rows) ([]Ticket, error) {
 	return found, rows.Err()
 }
 
-func ticketSummary(ctx context.Context, q querier, repos []string, source string) (TicketCounts, []string, []string, error) {
+func ticketSummary(ctx context.Context, q querier, repos []string, source, workstream string) (TicketCounts, []string, []string, error) {
 	var counts TicketCounts
 	repoSQL, repoArgs := ticketRepoClause(repos)
 	if repoSQL == "" {
 		repoSQL = "1=1"
+	}
+	if workstream != "" {
+		repoSQL += " AND source=?"
+		repoArgs = append(repoArgs, streamPrefix+workstream)
 	}
 	rows, err := q.QueryContext(ctx, `SELECT state,`+runningTicketExpr+`,COUNT(*) FROM tickets
   WHERE `+repoSQL+` AND (?='' OR origin=?) GROUP BY 1,2`, append(append([]any{}, repoArgs...), source, source)...)
@@ -1559,7 +1588,7 @@ func (s *Store) ListTicketsPage(ctx context.Context, filter TicketFilter) (Ticke
 			return err
 		}
 
-		counts, sources, repos, err := ticketSummary(ctx, tx, filterRepos(filter), filter.Source)
+		counts, sources, repos, err := ticketSummary(ctx, tx, filterRepos(filter), filter.Source, filter.Workstream)
 		if err != nil {
 			return err
 		}
@@ -1621,7 +1650,7 @@ func (s *Store) ListBoardTickets(ctx context.Context, filter TicketFilter, doneL
 			return err
 		}
 
-		counts, sources, repos, err := ticketSummary(ctx, tx, filterRepos(filter), filter.Source)
+		counts, sources, repos, err := ticketSummary(ctx, tx, filterRepos(filter), filter.Source, filter.Workstream)
 		if err != nil {
 			return err
 		}
@@ -1886,20 +1915,29 @@ func (s *Store) Cancel(ctx context.Context, ticketID, by string) (Ticket, error)
 		if !activeState(ticket.State) {
 			return ErrTicketEnded
 		}
-		now := s.now()
-		if err = cancelQueuedRuns(ctx, tx, ticketID, now); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE runs SET cancel_requested_at=? WHERE ticket_id=? AND status=? AND cancel_requested_at IS NULL`, stamp(now), ticketID, RunRunning); err != nil {
-			return err
-		}
-		if err = applyTransition(ctx, tx, ticket, Transition{State: StateCancelled, Message: "Cancelled by " + by}, now, true); err != nil {
+		if err = s.cancelTicket(ctx, tx, ticket, by); err != nil {
 			return err
 		}
 		ticket, err = loadTicket(ctx, tx, ticketID)
 		return err
 	})
 	return ticket, err
+}
+
+func (s *Store) cancelTicket(ctx context.Context, tx querier, ticket Ticket, by string) error {
+	var err error
+	ticketID := ticket.ID
+	now := s.now()
+	if err = cancelQueuedRuns(ctx, tx, ticketID, now); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE runs SET cancel_requested_at=? WHERE ticket_id=? AND status=? AND cancel_requested_at IS NULL`, stamp(now), ticketID, RunRunning); err != nil {
+		return err
+	}
+	if err = applyTransition(ctx, tx, ticket, Transition{State: StateCancelled, Message: "Cancelled by " + by}, now, true); err != nil {
+		return err
+	}
+	return nil
 }
 
 // DeleteTicket permanently removes a ticket and every row belonging to it or
@@ -1991,6 +2029,9 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		var err error
 		if ticket, err = s.loadTicketForUpdate(ctx, tx, ticketID); err != nil {
 			return err
+		}
+		if ticket.Workstream != "" {
+			return ErrTicketEnded
 		}
 		if ticket.State == StateWorking || ticket.State == StateWaiting {
 			return ErrStillWorking
@@ -2490,6 +2531,27 @@ func (s *Store) RenewLease(ctx context.Context, runID string, leaseUntil time.Ti
 			return ErrRunNotActive
 		}
 		cancel = run.CancelRequested || !activeState(ticket.State) || (run.Kind == RunKindAgent && ticket.State != StateWorking)
+		if ticket.Workstream != "" && run.StartedAt != nil {
+			// A repeating log line or heartbeat can never buy another ten minutes.
+			deadline := run.StartedAt.Add(InvestigationTimeout)
+			// A short period of contact must not mask a subsequent crash.
+			// Never reclaim while the original container could still be running.
+			now := s.now()
+			leaseUntil = run.StartedAt.Add(InvestigationLease)
+			if renewed := now.Add(2 * time.Minute); renewed.After(leaseUntil) {
+				leaseUntil = renewed
+			}
+			if cancel || !now.Before(deadline) {
+				cancel = true
+				return nil
+			}
+			if err := checkInvestigationLease(ctx, tx, run.ID, s.now()); err != nil {
+				return err
+			}
+			if deadline.Before(leaseUntil) {
+				leaseUntil = deadline
+			}
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE runs SET lease_expires_at=? WHERE id=?`, stamp(leaseUntil), runID)
 		return err
 	})
@@ -2498,7 +2560,11 @@ func (s *Store) RenewLease(ctx context.Context, runID string, leaseUntil time.Ti
 
 // ExpireLeases marks running runs whose lease has passed as interrupted.
 func (s *Store) ExpireLeases(ctx context.Context) (int64, error) {
-	now := stamp(s.now())
+	cutoff := s.now()
+	if err := s.expireInvestigations(ctx, cutoff); err != nil {
+		return 0, err
+	}
+	now := stamp(cutoff)
 	result, err := s.q().ExecContext(ctx, `UPDATE runs SET status=?,ended_at=? WHERE status=? AND lease_expires_at<=?`, RunInterrupted, now, RunRunning, now)
 	if err != nil {
 		return 0, err
@@ -2511,6 +2577,11 @@ func (s *Store) ExpireLeases(ctx context.Context) (int64, error) {
 // an open pull request to working. It returns the updated ticket and true when
 // a transition was applied.
 func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decide func(Ticket, string) Transition) (Ticket, bool, error) {
+	return s.completeRun(ctx, false, completion, decide)
+}
+
+// Only the internal deadline sweep may settle an expired investigation.
+func (s *Store) completeRun(ctx context.Context, deadlineSweep bool, completion RunCompletion, decide func(Ticket, string) Transition) (Ticket, bool, error) {
 	var updated Ticket
 	var transitioned bool
 	err := s.inTx(ctx, func(tx querier) error {
@@ -2531,6 +2602,11 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 		}
 		if run.Status != RunRunning {
 			return ErrRunNotActive
+		}
+		if ticket.Workstream != "" && !deadlineSweep && !run.CancelRequested {
+			if err := checkInvestigationLease(ctx, tx, run.ID, s.now()); err != nil {
+				return err
+			}
 		}
 		status := completion.Status
 		if run.CancelRequested {

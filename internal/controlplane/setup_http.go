@@ -16,6 +16,7 @@ import (
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/githubapp"
 	"github.com/owainlewis/machinist/internal/githubauth"
+	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -104,9 +105,14 @@ func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 	if err != nil {
 		return setup, err
 	}
+	dedicated := false
 	online := []string{}
 	for _, runner := range runners {
 		if s.now().Sub(runner.LastContact) < runnerWindow {
+			if slices.Contains(runner.Harnesses, protocol.InvestigationHarness) {
+				dedicated = true
+				continue
+			}
 			online = append(online, runner.Name)
 		}
 	}
@@ -114,6 +120,9 @@ func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 	switch {
 	case len(online) > 0:
 		runnerCheck.Detail = fmt.Sprintf("%s online.", strings.Join(online, ", "))
+	case dedicated:
+		runnerCheck.Detail = "Only investigation runners are online."
+		runnerCheck.Fix = "Connect a general runner for pipelines."
 	case len(runners) > 0:
 		runnerCheck.Detail = "No runner has made contact in the last 90 seconds."
 		runnerCheck.Fix = "Start one with machinist runner start, and check it with machinist runner check --repo <owner/name>."
@@ -122,7 +131,7 @@ func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 		runnerCheck.Fix = "Start one with machinist runner start, and check it with machinist runner check --repo <owner/name>."
 	}
 	setup.Checks = append(setup.Checks, runnerCheck)
-	if check, ok := s.harnessCheck(st.factory, runners); ok {
+	if check, ok := s.harnessCheck(st.factory, runners); ok && len(online) > 0 {
 		setup.Checks = append(setup.Checks, check)
 	}
 

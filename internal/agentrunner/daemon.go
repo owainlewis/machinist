@@ -145,17 +145,30 @@ func (d *Daemon) Run(ctx context.Context) error {
 	return nil
 }
 
+func (d *Daemon) pollRequest() protocol.PollRequest {
+	poll := protocol.PollRequest{
+		Harnesses: append(d.config.Harnesses(), d.installed...),
+		Labels:    d.config.Labels,
+		Probed:    d.installed != nil,
+		Kind:      d.config.Kind(),
+		Slots:     d.config.Slots,
+	}
+	if d.config.Investigations {
+		// This pool must never fall back to general steps, even when a probe fails.
+		poll.Harnesses = nil
+		if d.config.CanInvestigate() {
+			poll.Probed = true
+			poll.Harnesses = append([]string{protocol.InvestigationHarness}, d.installed...)
+		}
+	}
+	return poll
+}
+
 func (d *Daemon) serveSlot(ctx context.Context) {
 	wait := d.pollInterval
 	for ctx.Err() == nil {
 		var request runner.RunRequest
-		poll := protocol.PollRequest{
-			Harnesses: append(d.config.Harnesses(), d.installed...),
-			Labels:    d.config.Labels,
-			Probed:    d.installed != nil,
-			Kind:      d.config.Kind(),
-			Slots:     d.config.Slots,
-		}
+		poll := d.pollRequest()
 		err := d.client.Post(ctx, "/api/v1/runners/poll", poll, &request)
 		if rejectedToken(err) {
 			if ctx.Err() == nil && !d.rejected.Swap(true) {

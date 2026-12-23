@@ -266,3 +266,36 @@ func TestWorkstreamReloadFollowsLeadership(t *testing.T) {
 		t.Fatal("active scheduler failed to retire definition")
 	}
 }
+
+func TestWorkstreamRemotePauseDuringRead(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	s := f.server
+	var log bytes.Buffer
+	s.log = &log
+	w := config.Workstream{Name: "maintain", Repo: "owner/repo", Objective: "Triage", Mode: "observe", Every: time.Hour}
+	s.config.Workstreams = []config.Workstream{w}
+	s.observeQueue = func(ctx context.Context, _ string) ([]ghclient.QueueItem, error) {
+		// Pause on a different replica, without a local context cancellation.
+		if err := s.store.ControlWorkstream(ctx, w, "pause", 1); err != nil {
+			t.Fatal(err)
+		}
+		return nil, tickets.ErrStreamChanged
+	}
+	if err := s.startObservation(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.ControlWorkstream(ctx, w, "resume", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.observeOne(ctx, w); !errors.Is(err, tickets.ErrStreamChanged) {
+		t.Fatalf("paused scan returned %v", err)
+	}
+	if strings.Contains(log.String(), "GitHub queue unavailable") {
+		t.Fatal("remote pause was logged as a GitHub outage")
+	}
+	v, err := s.store.Workstream(ctx, w, true)
+	if err != nil || !v.Paused || v.LastError != "" || v.History[0].Kind != "pause" {
+		t.Fatalf("remote pause: %+v %v", v, err)
+	}
+}

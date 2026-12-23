@@ -121,7 +121,11 @@ func (s *Server) observeDue(ctx context.Context) {
 	for range min(4, len(defs)) {
 		workers.Go(func() {
 			for w := range jobs {
-				if err := s.observeOne(ctx, w); err != nil && ctx.Err() == nil && !errors.Is(err, tickets.ErrStreamChanged) {
+				err := s.observeOne(ctx, w)
+				if err == nil && w.Investigator != "" {
+					err = s.store.AdmitInvestigations(ctx, w)
+				}
+				if err != nil && ctx.Err() == nil && !errors.Is(err, tickets.ErrStreamChanged) {
 					fmt.Fprintf(s.log, "machinist: workstream %s: %v\n", w.Name, err)
 				}
 			}
@@ -159,7 +163,7 @@ func (s *Server) observeOne(ctx context.Context, w config.Workstream) error {
 		return tickets.ErrStreamChanged
 	}
 	items, err := s.readQueue(read, w, token)
-	if errors.Is(read.Err(), context.Canceled) {
+	if errors.Is(read.Err(), context.Canceled) || errors.Is(err, tickets.ErrStreamChanged) {
 		return tickets.ErrStreamChanged
 	}
 	var ghErr *ghclient.Error
@@ -181,15 +185,20 @@ func (s *Server) observeOne(ctx context.Context, w config.Workstream) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if failure != "" {
-		fmt.Fprintf(s.log, "machinist: workstream %s: %s. Will retry on schedule\n", w.Name, failure)
-	}
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
 	if active, ok := s.streamDefinition(w.Name); !ok || active != w {
 		return tickets.ErrStreamChanged
 	}
-	return s.store.FinishScan(ctx, w, token, items, failure)
+	if err := s.store.FinishScan(ctx, w, token, items, failure); err != nil {
+		return err
+	}
+	// A pause on another replica fences the scan without cancelling this
+	// context. Report only failures that were accepted into scan history.
+	if failure != "" {
+		fmt.Fprintf(s.log, "machinist: workstream %s: %s. Will retry on schedule\n", w.Name, failure)
+	}
+	return nil
 }
 
 func (s *Server) listWorkstreams(w http.ResponseWriter, r *http.Request, _ string) {

@@ -45,8 +45,9 @@ func NormalizeLabels(labels []string) ([]string, error) {
 
 // Runner is the configuration of one machine or cluster that runs steps.
 type Runner struct {
-	Kubernetes *Kubernetes `yaml:"kubernetes"`
-	Docker     *Docker     `yaml:"docker"`
+	Investigations bool        `yaml:"investigations"`
+	Kubernetes     *Kubernetes `yaml:"kubernetes"`
+	Docker         *Docker     `yaml:"docker"`
 	// Env names the variables passed from the runner's own environment to
 	// every step, such as ANTHROPIC_API_KEY or LINEAR_API_KEY.
 	Env []string `yaml:"env"`
@@ -184,5 +185,32 @@ func applyRunnerDefaults(runner Runner) (Runner, error) {
 			return Runner{}, err
 		}
 	}
+	if runner.Investigations && !runner.CanInvestigate() {
+		return Runner{}, errors.New("investigations: use a labelled Docker runner with a dedicated network, credential-free egress proxy and only model API keys in env")
+	}
 	return runner, nil
+}
+
+// CanInvestigate also applies to programmatically constructed runners.
+func (r Runner) CanInvestigate() bool {
+	if !r.Investigations || r.Docker == nil || r.Kubernetes != nil || r.Login || len(r.Labels) == 0 {
+		return false
+	}
+	// Require an operator-provisioned isolated network. The proxy is its
+	// only route to model endpoints. Never accept host or default networking.
+	if slices.Contains([]string{"", "host", "bridge", "default", "none"}, strings.ToLower(strings.TrimSpace(r.Docker.Network))) || !dockerNamePattern.MatchString(r.Docker.Network) || r.Docker.ProxyURL == "" {
+		return false
+	}
+	proxy, err := url.Parse(r.Docker.ProxyURL)
+	if err != nil || proxy.User != nil || proxy.RawQuery != "" || proxy.Fragment != "" || proxy.Host == "" || (proxy.Scheme != "http" && proxy.Scheme != "https") {
+		return false
+	}
+	for _, name := range r.EffectiveEnv() {
+		switch name {
+		case "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY":
+		default:
+			return false
+		}
+	}
+	return true
 }

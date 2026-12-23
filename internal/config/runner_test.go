@@ -191,3 +191,30 @@ func TestLoadRunnerNormalizesAndValidatesLabels(t *testing.T) {
 		}
 	}
 }
+
+func TestInvestigationBoundary(t *testing.T) {
+	body := runnerBase + `investigations: true
+labels: [isolated]
+docker:
+  image: org/runner
+  network: egress-only
+  proxy_url: http://proxy:3128
+  env: [OPENAI_API_KEY]
+`
+	r, _, err := loadRunnerBody(t, body)
+	if err != nil || !r.CanInvestigate() {
+		t.Fatalf("dedicated runner: %v", err)
+	}
+	for _, unsafe := range []string{
+		runnerBase + "investigations: true\n",
+		strings.Replace(body, "egress-only", "host", 1),
+		strings.Replace(body, "proxy:3128", "secret@proxy:3128", 1),
+		strings.Replace(body, "OPENAI_API_KEY", "GH_TOKEN", 1),
+		body + "env: [LINEAR_API_KEY]\n",
+		strings.Replace(body, "labels: [isolated]", "labels: []", 1),
+	} {
+		if _, _, err := loadRunnerBody(t, unsafe); err == nil {
+			t.Fatal("accepted unsafe investigation runner")
+		}
+	}
+}

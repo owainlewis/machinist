@@ -525,6 +525,11 @@ func isWaitingForCI(ticket tickets.Ticket) bool {
 // waiting on CI auto-merge ("waiting_for_ci") and held/unshipped PRs
 // ("needs_you") from merged/finished jobs ("done").
 func mcpJobState(ticket tickets.Ticket, runs []tickets.Run) string {
+	return jobProgress(ticket, runs)
+}
+
+// jobProgress is shared with the run API. Its legacy state still treats a PR as done.
+func jobProgress(ticket tickets.Ticket, runs []tickets.Run) string {
 	if ticket.State == tickets.StatePRReady {
 		if isWaitingForCI(ticket) {
 			return mcpJobWaitingForCI
@@ -535,6 +540,7 @@ func mcpJobState(ticket tickets.Ticket, runs []tickets.Run) string {
 }
 
 type mcpJobSummary struct {
+	Workstream  string        `json:"workstream,omitempty"`
 	ID          string        `json:"id"`
 	Title       string        `json:"title"`
 	Repo        string        `json:"repo"`
@@ -566,6 +572,7 @@ type mcpJobStep struct {
 }
 
 type mcpJobDetail struct {
+	Workstream    string                      `json:"workstream,omitempty"`
 	ID            string                      `json:"id"`
 	Title         string                      `json:"title"`
 	Repo          string                      `json:"repo"`
@@ -756,6 +763,7 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 			Harness:     ticket.Harness,
 			Model:       ticket.Model,
 			Source:      ticket.Origin,
+			Workstream:  ticket.Workstream,
 			SourceURL:   ticket.SourceURL,
 			State:       state,
 			Gate:        ticket.Gate,
@@ -1088,6 +1096,7 @@ func (s *Server) mcpJobDetail(ctx context.Context, ticket tickets.Ticket) (mcpJo
 		Model:         ticket.Model,
 		Vars:          maps.Clone(ticket.Vars),
 		Source:        ticket.Origin,
+		Workstream:    ticket.Workstream,
 		SourceURL:     ticket.SourceURL,
 		State:         state,
 		Gate:          ticket.Gate,
