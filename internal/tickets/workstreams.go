@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
@@ -30,6 +31,7 @@ type Observation struct {
 	Decision string `json:"decision"`
 }
 type StreamEvent struct {
+	Delivery   *Delivery     `json:"delivery,omitempty"`
 	Regression *Regression   `json:"regression,omitempty"`
 	At         time.Time     `json:"at"`
 	Kind       string        `json:"kind"`
@@ -41,6 +43,7 @@ type StreamEvent struct {
 	Unchanged  int           `json:"unchanged,omitempty"`
 }
 type Workstream struct {
+	Outcomes       *MonthlyOutcomes     `json:"outcomes,omitempty"`
 	Regressions    []Regression         `json:"regressions,omitempty"`
 	Sequence       int64                `json:"sequence"`
 	Investigations []Investigation      `json:"investigations,omitempty"`
@@ -97,7 +100,7 @@ func (s *Store) ConfigureWorkstreams(ctx context.Context, defs []config.Workstre
 		for _, w := range defs {
 			delete(removed, w.Name)
 			result, err := q.ExecContext(ctx, `INSERT INTO workstreams(name,repo,revision) VALUES(?,?,?)
-   ON CONFLICT(name) DO UPDATE SET revision=excluded.revision, paused=1,claim='',expires='',next_due='',sequence=workstreams.sequence+1
+   ON CONFLICT(name) DO UPDATE SET revision=excluded.revision, paused=1,last_success='',claim='',expires='',next_due='',sequence=workstreams.sequence+1
    WHERE workstreams.repo=excluded.repo AND workstreams.revision<>excluded.revision`, w.Name, w.Repo, w.Revision())
 			if err != nil {
 				return err
@@ -119,6 +122,11 @@ func (s *Store) ConfigureWorkstreams(ctx context.Context, defs []config.Workstre
 			if err := s.cancelSuperseded(ctx, q, w.Name, nil); err != nil {
 				return err
 			}
+			if w.Delivery.Enabled() {
+				if _, err := q.ExecContext(ctx, `INSERT INTO delivery_repositories(repo,name) VALUES(?,?) ON CONFLICT(repo) DO NOTHING`, strings.ToLower(w.Repo), w.Name); err != nil {
+					return err
+				}
+			}
 			if err := streamEvent(ctx, q, w, StreamEvent{Kind: "configured", At: s.now(), Objective: w.Objective}); err != nil {
 				return err
 			}
@@ -131,7 +139,7 @@ func (s *Store) ConfigureWorkstreams(ctx context.Context, defs []config.Workstre
 				return err
 			}
 		}
-		return validateRegressionOwners(ctx, q, defs)
+		return validateOwners(ctx, q, defs)
 	})
 }
 
@@ -322,6 +330,10 @@ func (s *Store) Workstream(ctx context.Context, w config.Workstream, detail bool
 		view.Items = nil
 		return view, nil
 	}
+	view.Outcomes, err = s.monthlyOutcomes(ctx, w, now)
+	if err != nil {
+		return view, err
+	}
 	view.Regressions, err = s.Regressions(ctx, w)
 	if err != nil {
 		return view, err
@@ -361,7 +373,7 @@ func (s *Store) ValidateBindings(ctx context.Context, defs []config.Workstream) 
 			return fmt.Errorf("workstreams.%s: cannot change repository", w.Name)
 		}
 	}
-	return validateRegressionOwners(ctx, s.q(), defs)
+	return validateOwners(ctx, s.q(), defs)
 }
 
 // CheckScan fences subsequent pages even when another replica receives pause.

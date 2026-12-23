@@ -72,6 +72,9 @@ func isTransient(ctx context.Context, err error) bool {
 
 // Watch is what the control plane keeps about a pull request between looks.
 type Watch struct {
+	PolicyBlob   string `json:"policy_blob,omitempty"`
+	ReviewedBase string `json:"reviewed_base,omitempty"`
+	Accepted     bool   `json:"accepted,omitempty"`
 	// Hold says why the pull request must stay open once its checks pass, or
 	// is empty when it may merge.
 	Hold string `json:"hold,omitempty"`
@@ -103,7 +106,8 @@ type Watch struct {
 // NewWatch starts watching a pull request a run handed over. autoMerge is
 // the control plane's github.auto_merge.
 func NewWatch(autoMerge bool, request protocol.Ship, now time.Time) Watch {
-	return Watch{Hold: Blocker(autoMerge, request), Since: now, Head: request.Head}
+	return Watch{Hold: Blocker(autoMerge, request), Since: now, Head: request.Head,
+		PolicyBlob: request.PolicyBlob, ReviewedBase: request.ReviewedBase, Accepted: request.Verdict == Accepted && !request.WithoutReview && request.PolicyBlob != ""}
 }
 
 // The outcomes of one look.

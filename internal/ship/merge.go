@@ -33,6 +33,7 @@ type MergeOptions struct {
 	// false, a missing merge-gate.json is ignored for presets without a gate,
 	// while a present merge-gate.json is always validated and enforced.
 	RequireGate bool
+	Git         Git
 	GH          GH
 	Log         io.Writer
 }
@@ -68,6 +69,9 @@ func Merge(ctx context.Context, options MergeOptions) error {
 	}
 	request, gate, hasGate := shipRequest(options)
 	request.Head = pr.HeadRefOid
+	if options.Git != nil && options.RequireGate && !options.WithoutReview && hasGate && !gate.Tripwire && request.Hold == "" && request.Verdict == Accepted {
+		request.ReviewedBase, request.PolicyBlob = reviewedPolicy(ctx, options.Git, request.Head)
+	}
 	body, err := json.Marshal(request)
 	if err != nil {
 		return err
@@ -133,6 +137,22 @@ func shipRequest(options MergeOptions) (protocol.Ship, Gate, bool) {
 		}
 		return request, gate, true
 	}
+}
+
+// A workstream requires the exact reviewed checkout and a repository
+// policy. Failure to collect this optional evidence leaves ordinary jobs
+// unchanged and stops supervised delivery in the control plane.
+func reviewedPolicy(ctx context.Context, git Git, head string) (string, string) {
+	refs, err := gitOutput(ctx, git, "rev-parse", "HEAD", "origin/HEAD", "origin/HEAD:.machinist/merge-policy.md")
+	ids := strings.Fields(refs)
+	if err != nil || len(ids) != 3 || ids[0] != head {
+		return "", ""
+	}
+	findings, err := CheckTripwire(ctx, git, ids[1])
+	if err != nil || len(findings) > 0 {
+		return "", ""
+	}
+	return ids[1], ids[2]
 }
 
 // Blocker says why a pull request must stay open, or "" when it may merge

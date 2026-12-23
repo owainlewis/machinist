@@ -40,6 +40,7 @@ func newMergeCommand(options *commandOptions) *cobra.Command {
 				AutoMerge:     os.Getenv("MACHINIST_AUTO_MERGE") == "true",
 				WithoutReview: withoutReview,
 				RequireGate:   requireGate,
+				Git:           runGit,
 				GH:            runGH,
 				Log:           options.stdout,
 			})

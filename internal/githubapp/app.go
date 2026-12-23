@@ -199,6 +199,17 @@ func (a *App) RegressionToken(ctx context.Context, repository string, write bool
 	return minted.value, err
 }
 
+// DeliveryToken keeps administration reads and merge authority out of
+// runner tokens. Neither credential is cached.
+func (a *App) DeliveryToken(ctx context.Context, repo string, write bool) (string, error) {
+	permissions := map[string]string{"contents": "read", "pull_requests": "read", "checks": "read", "statuses": "read", "administration": "read"}
+	if write {
+		permissions = map[string]string{"contents": "write"}
+	}
+	t, err := a.mint(ctx, repo, permissions)
+	return t.value, err
+}
+
 func (a *App) mint(ctx context.Context, repository string, permissions map[string]string) (token, error) {
 	if !githubauth.ValidRepositoryName(repository) {
 		return token{}, fmt.Errorf("invalid repository %q", repository)

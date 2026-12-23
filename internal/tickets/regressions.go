@@ -42,10 +42,18 @@ type Regression struct {
 	Updated  time.Time               `json:"updated"`
 }
 
-func validateRegressionOwners(ctx context.Context, q querier, defs []config.Workstream) error {
+func validateOwners(ctx context.Context, q querier, defs []config.Workstream) error {
 	for _, w := range defs {
 		var name string
-		err := q.QueryRowContext(ctx, `SELECT name FROM workstream_regressions WHERE repo=? AND status NOT IN ('closed','external','dismissed') AND name<>?`, strings.ToLower(w.Repo), w.Name).Scan(&name)
+		repo := strings.ToLower(w.Repo)
+		err := q.QueryRowContext(ctx, `SELECT name FROM delivery_repositories WHERE repo=? AND name<>?`, repo, w.Name).Scan(&name)
+		if err == nil {
+			return fmt.Errorf("workstreams.%s: delivery is bound to %s", w.Name, name)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		err = q.QueryRowContext(ctx, `SELECT name FROM workstream_regressions WHERE repo=? AND status NOT IN ('closed','external','dismissed') AND name<>?`, strings.ToLower(w.Repo), w.Name).Scan(&name)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
