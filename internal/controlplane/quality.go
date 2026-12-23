@@ -68,7 +68,7 @@ var revertMarker = regexp.MustCompile(`(?m)^This reverts commit ([a-f0-9]{40})(?
 
 type recentCommit struct {
 	SHA    string
-	Commit struct{ Message string }
+	Commit struct{ Message *string }
 }
 
 // Measurements are best effort and read only. Keep evidence gaps visible,
@@ -123,10 +123,10 @@ func (s *Server) measureQuality(ctx context.Context, w config.Workstream, claim 
 	}
 	var found []tickets.Revert
 	for _, commit := range commits {
-		if !commitID.MatchString(commit.SHA) {
+		if !commitID.MatchString(commit.SHA) || commit.Commit.Message == nil {
 			return errRegression
 		}
-		for _, match := range revertMarker.FindAllStringSubmatch(commit.Commit.Message, -1) {
+		for _, match := range revertMarker.FindAllStringSubmatch(*commit.Commit.Message, -1) {
 			if number := p.Landed[match[1]]; number > 0 && commit.SHA != match[1] {
 				found = append(found, tickets.Revert{Number: number, SHA: commit.SHA})
 				delete(p.Landed, match[1])

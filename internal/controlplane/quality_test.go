@@ -124,7 +124,7 @@ func TestQualityRevert(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit := recentCommit{SHA: strings.Repeat("9", 40)}
-	commit.Commit.Message = "mention: This reverts commit " + strings.Repeat("f", 40) + "."
+	commit.Commit.Message = new("mention: This reverts commit " + strings.Repeat("f", 40) + ".")
 	q.commits = []recentCommit{commit, {SHA: strings.Repeat("a", 40)}}
 	verify := func(n int) {
 		if err := f.s.measureQuality(ctx, f.w, claim); err != nil {
@@ -138,8 +138,12 @@ func TestQualityRevert(t *testing.T) {
 			t.Fatal(v.Quality)
 		}
 	}
+	if err := f.s.measureQuality(ctx, f.w, claim); err == nil {
+		t.Fatal("missing message accepted")
+	}
+	q.commits[1].Commit.Message = new("")
 	verify(0)
-	q.commits[0].Commit.Message = "Revert fix\n\nThis reverts commit " + strings.Repeat("f", 40) + ".\n"
+	q.commits[0].Commit.Message = new("Revert fix\n\nThis reverts commit " + strings.Repeat("f", 40) + ".\n")
 	q.commits[1].SHA = "bad"
 	if err := f.s.measureQuality(ctx, f.w, claim); err == nil {
 		t.Fatal("accepted malformed batch")
@@ -150,7 +154,7 @@ func TestQualityRevert(t *testing.T) {
 	q.commits[1].SHA = strings.Repeat("a", 40)
 	verify(1)
 	verify(1)
-	if q.reads != 3 {
+	if q.reads != 4 {
 		t.Fatal(q.reads)
 	}
 	f.pause()
@@ -206,6 +210,26 @@ func TestQualityClockSkewAndMarkers(t *testing.T) {
 		m := revertMarker.FindStringSubmatch("This reverts commit " + sha + end)
 		if len(m) != 2 || m[1] != sha {
 			t.Fatal(end)
+		}
+	}
+}
+
+func TestQualityClockSkewRetries(t *testing.T) {
+	f := &qualityFake{fakeRegression: newRegression(t)}
+	f.s.app = f
+	f.s.regressionTransport = f
+	f.scan("open")
+	f.head = strings.Repeat("d", 40)
+	f.conclusion = "success"
+	f.scan("closed")
+	f.events = closureTimeline{{ID: 1, At: f.now.Add(3 * time.Second), Event: "closed", Actor: issueActor{Type: "Bot", Login: regressionBot}}}
+	f.now = f.now.Add(tickets.ClosureWindow - time.Hour)
+	// scan advances one hour. The first poll is three seconds early.
+	for i := range 2 {
+		f.scan("closed")
+		v, err := f.s.store.Workstream(t.Context(), f.w, true)
+		if err != nil || v.Quality == nil || len(v.Quality.Unavailable) != 1-i || len(v.Quality.Stable) != i || f.reads != i+1 {
+			t.Fatal(v.Quality, err)
 		}
 	}
 }
