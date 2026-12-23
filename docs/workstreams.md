@@ -159,3 +159,6 @@ report, including closed issues. Only if the report is missing, a full
 operator may send `POST /api/v1/workstreams/{name}/dismiss-filing` with the
 paused revision and sequence. This records a dismissal and never retries
 the same failed revision. It sends no request to GitHub. Resume separately.
+
+Keep the original workstream name while a report is outstanding. A second
+name for that repository cannot take over a pending incident.

@@ -131,7 +131,7 @@ func (s *Store) ConfigureWorkstreams(ctx context.Context, defs []config.Workstre
 				return err
 			}
 		}
-		return nil
+		return validateRegressionOwners(ctx, q, defs)
 	})
 }
 
@@ -361,7 +361,7 @@ func (s *Store) ValidateBindings(ctx context.Context, defs []config.Workstream) 
 			return fmt.Errorf("workstreams.%s: cannot change repository", w.Name)
 		}
 	}
-	return nil
+	return validateRegressionOwners(ctx, s.q(), defs)
 }
 
 // CheckScan fences subsequent pages even when another replica receives pause.

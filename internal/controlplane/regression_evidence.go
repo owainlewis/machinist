@@ -82,8 +82,58 @@ func (c regressionClient) request(ctx context.Context, path string, input, outpu
 	if resp.StatusCode != 200 && !(method == http.MethodPost && resp.StatusCode == 201) {
 		return errRegression
 	}
+	if status, ok := output.(*comparisonStatus); ok {
+		return status.decode(resp.Body)
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil || json.Unmarshal(raw, output) != nil {
+		return errRegression
+	}
+	return nil
+}
+
+// The compare API includes patches for up to 300 files even when only
+// requesting one commit. Consume tokens one at a time, retaining just the
+// top-level status. Reject duplicate keys for that field and truncated JSON.
+type comparisonStatus string
+
+func (s *comparisonStatus) decode(body io.Reader) error {
+	d := json.NewDecoder(io.LimitReader(body, 64<<20))
+	if token, err := d.Token(); err != nil || token != json.Delim('{') {
+		return errRegression
+	}
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return errRegression
+		}
+		if key == "status" {
+			if *s != "" || d.Decode(s) != nil || *s == "" {
+				return errRegression
+			}
+			continue
+		}
+		depth := 0
+		for {
+			tok, err := d.Token()
+			if err != nil {
+				return errRegression
+			}
+			switch tok {
+			case json.Delim('{'), json.Delim('['):
+				depth++
+			case json.Delim('}'), json.Delim(']'):
+				depth--
+			}
+			if depth == 0 {
+				break
+			}
+		}
+	}
+	if tok, err := d.Token(); err != nil || tok != json.Delim('}') || *s == "" {
+		return errRegression
+	}
+	if _, err := d.Token(); err != io.EOF {
 		return errRegression
 	}
 	return nil

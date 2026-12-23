@@ -357,3 +357,37 @@ func TestRegressionNewActorCanOnlyObservePreviousReport(t *testing.T) {
 		t.Fatal("new App inherited closure authority")
 	}
 }
+
+func TestRegressionOwnershipSurvivesReload(t *testing.T) {
+	f := newRegression(t)
+	f.scan("open")
+	ctx := t.Context()
+	for _, field := range []string{"name", "repo"} {
+		changed := f.w
+		if field == "name" {
+			changed.Name = "another"
+		} else {
+			changed.Repo = "owner/another"
+		}
+		defs := []config.Workstream{changed}
+		if f.s.store.ValidateBindings(ctx, defs) == nil || f.s.store.ConfigureWorkstreams(ctx, defs) == nil {
+			t.Fatalf("allowed change of %s", field)
+		}
+	}
+	f.scan("open")
+}
+
+func TestCompareWithLargeDiff(t *testing.T) {
+	patch := strings.Repeat("x", 1<<20)
+	var status comparisonStatus
+	data := `{"files":[` + strings.Repeat(`{"patch":"`+patch+`","status":"added"},`, 5) + `{}],"status":"ahead"}`
+	if err := status.decode(strings.NewReader(data)); err != nil || status != "ahead" {
+		t.Fatal(status, err)
+	}
+	for _, bad := range []string{`{"status":"ahead",`, `{"status":"ahead","status":"behind"}`, `{"files":[{"status":"ahead"}]}`} {
+		var result comparisonStatus
+		if result.decode(strings.NewReader(bad)) == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+}

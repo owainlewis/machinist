@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -39,6 +40,21 @@ type Regression struct {
 	Number   int                     `json:"number,omitempty"`
 	Status   string                  `json:"status"`
 	Updated  time.Time               `json:"updated"`
+}
+
+func validateRegressionOwners(ctx context.Context, q querier, defs []config.Workstream) error {
+	for _, w := range defs {
+		var name string
+		err := q.QueryRowContext(ctx, `SELECT name FROM workstream_regressions WHERE repo=? AND status NOT IN ('closed','external','dismissed') AND name<>?`, strings.ToLower(w.Repo), w.Name).Scan(&name)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("workstreams.%s: restore %s until its regression report is resolved", w.Name, name)
+	}
+	return nil
 }
 
 func (s *Store) Regressions(ctx context.Context, w config.Workstream) ([]Regression, error) {

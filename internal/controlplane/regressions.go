@@ -209,13 +209,16 @@ func (c regressionClient) verify(ctx context.Context, r tickets.Regression) erro
 	if r.Actor != c.actor && r.Status == "open" {
 		return c.hold(ctx, r)
 	}
-	if !p.Close || r.Status == "held" {
+	if r.Status == "held" {
 		return nil
 	}
 	original := r.Check
 	original.File, original.Close = p.File, p.Close
 	if original != p {
 		return c.hold(ctx, r)
+	}
+	if !p.Close {
+		return nil
 	}
 	clean, err := c.untouched(ctx, r)
 	if err != nil {
@@ -228,11 +231,11 @@ func (c regressionClient) verify(ctx context.Context, r tickets.Regression) erro
 	if err != nil || !ok || proof.SHA == r.Failed.SHA || proof.Branch != r.Failed.Branch {
 		return err
 	}
-	var comparison struct{ Status string }
+	var comparison comparisonStatus
 	if err := c.request(ctx, "/compare/"+r.Failed.SHA+"..."+proof.SHA+"?per_page=1", nil, &comparison); err != nil {
 		return err
 	}
-	if comparison.Status != "ahead" {
+	if comparison != "ahead" {
 		return nil
 	}
 	if err := c.authorize(ctx, proof, "success"); err != nil {
