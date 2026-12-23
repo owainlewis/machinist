@@ -49,7 +49,7 @@ function Overview({ streams, admin }) {
           <div><strong>{s.name}</strong><p>{s.repo} · {permission(s)}</p></div>
           <div className="stream-objective">{s.objective}</div>
           <div><Health stream={s} /><p>{s.completion ? "Finished" : "Last success"} <Stamp value={s.completion ? s.completion.at : s.last_success} fallback={s.completion ? "unknown" : "pending"} /></p></div>
-          <div className="stream-count">{s.last_success ? <>{s.stale && "Last known · "}{s.open_prs} PRs · {s.open_issues} issues</> : "Coverage unknown"}</div>
+          <div className="stream-count">{s.last_success ? <>{s.stale && "Last known · "}{s.open_prs} {s.open_prs === 1 ? "PR" : "PRs"} · {s.open_issues} {s.open_issues === 1 ? "issue" : "issues"}</> : "Coverage unknown"}</div>
           <ChevronRight size={15} aria-hidden="true" />
         </a>
       </li>)}

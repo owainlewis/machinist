@@ -141,12 +141,13 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
   assert.match(document.querySelector(".stream-quality").textContent, /Awaiting revert check/);
 
   const completion = { at, proof: { sha: "ade4230a", runs: [570, 569], attempts: [2, 1] } };
-  const finished = { ...stream, mode: "observe", paused: true, stale: false, last_error: "", completion,
+  const finished = { ...stream, open_prs: 1, open_issues: 1, mode: "observe", paused: true, stale: false, last_error: "", completion,
     acceptance: { name: "migrate", job: "check", step: "v2", workflow_blob: "12121212" },
     history: [{ at, kind: "completed", completion }] };
   globalThis.fetch = async path => Response.json(path.endsWith("/maintain") ? finished : { workstreams: [finished] });
   await render("admin");
   assert.equal(document.querySelector(".stream-state").textContent, "Completed");
+  assert.equal(document.querySelector(".stream-count").textContent, "1 PR · 1 issue");
   await render("admin", "maintain");
   assert.match(document.body.textContent, /Finite objective/);
   assert.match(document.body.textContent, /Scheduling stopped/);
