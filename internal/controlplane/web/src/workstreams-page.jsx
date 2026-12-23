@@ -12,6 +12,15 @@ function Stamp({ value, fallback = "Never" }) {
   return value ? <time dateTime={value} title={new Date(value).toLocaleString()}>{relativeTime(value)}</time> : fallback;
 }
 
+function permission(stream) {
+  if (stream.mode === "observe") return "Observe only";
+  const policy = stream.regression;
+  if (stream.mode !== "maintain" || !policy) return "Unknown";
+  if (policy.file && policy.close) return "File and close bugs";
+  if (policy.file) return "File bugs";
+  return policy.close ? "Close verified bugs" : "Unknown";
+}
+
 function Health({ stream }) {
   const status = stream.paused ? "Paused" : stream.scanning ? "Scanning" : stream.last_error ? "Incomplete"
     : !stream.last_success ? "Awaiting scan" : stream.stale ? "Stale" : "Healthy";
@@ -33,7 +42,7 @@ function Overview({ streams, admin }) {
     {streams.length > 0 && <ul className="stream-index">
       {streams.map(s => <li key={s.name}>
         <a href={"#/workstreams/" + s.name}>
-          <div><strong>{s.name}</strong><p>{s.repo}</p></div>
+          <div><strong>{s.name}</strong><p>{s.repo} · {permission(s)}</p></div>
           <div className="stream-objective">{s.objective}</div>
           <div><Health stream={s} /><p>Last success <Stamp value={s.last_success} fallback="pending" /></p></div>
           <div className="stream-count">{s.last_success ? <>{s.stale && "Last known · "}{s.open_prs} PRs · {s.open_issues} issues</> : "Coverage unknown"}</div>
@@ -66,12 +75,62 @@ function Subject({ item, repo }) {
   </li>;
 }
 
+const outcomes = {
+  filing: "Filing unconfirmed",
+  open: "Issue filed",
+  closing: "Closure unconfirmed",
+  closed: "Closure verified",
+  external: "Closed outside Machinist",
+  held: "Needs attention",
+};
+
+function Evidence({ repo, proof, label }) {
+  const base = "https://github.com/" + repo;
+  return <p>{label} on <a href={base + "/commit/" + proof.sha} target="_blank" rel="noreferrer"><code>{proof.sha.slice(0, 8)}</code></a>
+    {proof.runs.map((id, i) => <React.Fragment key={id}> · <a href={base + "/actions/runs/" + id + "/attempts/" + proof.attempts[i]} target="_blank" rel="noreferrer">Run {id}</a></React.Fragment>)}
+  </p>;
+}
+
+function Report({ repo, report }) {
+  return <div className="stream-report">
+    <strong>{report.number && <a href={"https://github.com/" + repo + "/issues/" + report.number} target="_blank" rel="noreferrer">#{report.number} </a>}{report.check.name}</strong>
+    <Evidence repo={repo} proof={report.failed} label="Failed" />
+    {report.verified && <Evidence repo={repo} proof={report.verified} label="Passed" />}
+  </div>;
+}
+
+function RegressionPolicy({ stream }) {
+  const policy = stream.regression;
+  const reports = stream.regressions || [];
+  const latest = reports[0];
+  if (!policy && !latest) return null;
+  const pending = latest && ["held", "filing", "closing"].includes(latest.status);
+  return <section className="stream-policy" aria-label="Regression policy">
+    {policy && <div><CircleDot size={15} aria-hidden="true" />
+      <strong>{policy.name}</strong>
+      <a href={"https://github.com/" + stream.repo + "/actions/workflows/" + policy.workflow_id} target="_blank" rel="noreferrer">{policy.job} / {policy.step}</a>
+      <code title={policy.workflow_blob}>Pinned {policy.workflow_blob.slice(0, 8)}</code>
+    </div>}
+    {pending && <p className="stream-warning" role="status">{latest.status === "held"
+      ? "Check the issue before continuing. Further writes are on hold."
+      : "Waiting for GitHub confirmation. Machinist will check again before taking further action."}</p>}
+    {latest && <details open={pending}>
+      <summary>{outcomes[latest.status]}{latest.number ? " · #" + latest.number : ""} · <Stamp value={latest.updated} /></summary>
+      <ol className="stream-events">{reports.map(report => <li key={report.marker}>
+        <div><strong>{outcomes[report.status]}</strong><Stamp value={report.updated} /></div>
+        <Report repo={stream.repo} report={report} />
+      </li>)}</ol>
+    </details>}
+  </section>;
+}
+
 const eventNames = { configured: "Definition saved", pause: "Paused", resume: "Resumed", scan: "Check requested", observed: "Queue checked", incomplete: "Check incomplete" };
 
 function Timeline({ stream }) {
   return <ol className="stream-events">
     {(stream.history || []).map((event, i) => <li key={stream.sequence == null ? i : stream.sequence - i}>
-      <div><strong>{eventNames[event.kind] || event.kind}</strong><Stamp value={event.at} /></div>
+      <div><strong>{outcomes[event.regression?.status] || eventNames[event.kind] || event.kind}</strong><Stamp value={event.at} /></div>
+      {event.regression && <Report repo={stream.repo} report={event.regression} />}
       {event.objective && <p>{event.objective}</p>}
       {event.error && <p className="stream-warning">{event.error}</p>}
       {event.kind === "observed" && <>
@@ -138,12 +197,13 @@ function Detail({ stream, admin, act, busy }) {
       {s.totals && <div className="investigation-header"><span>{s.totals.active} active · {s.totals.recommendations} recommendations · {s.totals.failed} failed</span>
         <a className="link-button" href={"#/jobs?workstream=" + s.name}>Open board</a></div>}
       <dl>
-        <div><dt>Permission</dt><dd>Observe only</dd></div>
+        <div><dt>Permission</dt><dd>{permission(s)}</dd></div>
         <div><dt>Check every</dt><dd>{!(minutes > 0) ? "Unknown" : minutes % 60 === 0 ? minutes / 60 + "h" : minutes + "m"}</dd></div>
         <div><dt>Last success</dt><dd><Stamp value={s.last_success} /></dd></div>
         <div><dt>Next check</dt><dd>{s.paused ? "Paused" : s.scanning ? "In progress" : s.queued ? "Queued" : s.next_due ? new Date(s.next_due).toLocaleString() : "Pending"}</dd></div>
       </dl>
     </section>
+    <RegressionPolicy stream={s} />
     {(s.last_error || (s.stale && s.last_success)) && <p className="stream-warning" role="status">
       {s.last_error || (s.paused ? "Checks paused" : "Scan overdue")}. {s.last_success ? "Showing the last complete queue." : "Coverage is unknown."}
     </p>}

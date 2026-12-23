@@ -52,3 +52,12 @@
 .investigation-header { display: flex; flex-wrap: wrap; gap: 8px 18px; justify-content: space-between; margin: 14px 0; }
 .investigations dd { font-size: 18px; font-weight: 500; }
 .investigations .stream-subject p { margin: 5px 0 0; font-size: 12px; }
+
+.stream-policy { border-bottom: 1px solid var(--border); padding: 0 0 16px; font-size: 13px; }
+.stream-policy > div { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.stream-policy code, .stream-policy time, .stream-policy > div a { color: var(--muted-foreground); }
+.stream-policy summary, .stream-policy > p { margin-top: 10px; }
+.stream-policy summary { cursor: pointer; }
+.stream-events > li > div.stream-report { display: block; }
+.stream-report p { margin-top: 5px; }
+.stream-report a, .stream-policy a:hover, .stream-policy summary:hover { color: var(--primary); }

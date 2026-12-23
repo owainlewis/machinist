@@ -87,6 +87,21 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
   await act(async () => button("Retry").click());
   assert.equal(button("Pause").disabled, false);
 
+  await render("admin");
+  const report = { marker: "incident", check: { name: "parser" }, number: 72, status: "held", updated: at,
+    failed: { sha: "abcd1234", runs: [21, 22], attempts: [1, 2] } };
+  Object.assign(stream, { mode: "maintain", regression: { name: "parser", workflow_blob: "12345678", workflow_id: 42, job: "Parser", step: "Test", file: true, close: false },
+    regressions: [report], history: [{ kind: "regression_held", regression: report, at }] });
+  await render("viewer", "maintain");
+  assert.match(document.body.textContent, /File bugs/);
+  assert.doesNotMatch(document.body.textContent, /Observe only|File and close/);
+  assert.match(document.querySelector(".stream-policy").textContent, /Further writes are on hold/);
+  assert.ok(document.querySelector(".stream-policy details").open);
+  assert.ok(document.querySelector('a[href="https://github.com/org/demo/actions/runs/22/attempts/2"]'));
+  assert.equal(button("Pause"), undefined);
+  await act(async () => button("History").click());
+  assert.match(document.body.textContent, /Needs attention/);
+
   globalThis.fetch = async () => Response.json({ workstreams: null });
   await render("viewer");
   assert.match(document.body.textContent, /An administrator/);
