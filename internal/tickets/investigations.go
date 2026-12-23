@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 const (
@@ -19,6 +20,10 @@ const (
 	MaxInvestigations    = 3
 	HourlyInvestigations = 10
 	InvestigationTimeout = 10 * time.Minute
+	// Keep the runner's hard runtime below even its initial lease. Leave a
+	// minute each for teardown and reporting before the server deadline.
+	InvestigationRuntime = 8 * time.Minute
+	InvestigationLease   = 9 * time.Minute
 	QueueDeadline        = 15 * time.Minute
 )
 
@@ -335,4 +340,48 @@ func (s *Store) EligibleInvestigations(ctx context.Context, defs []config.Workst
 		}
 	}
 	return ids, rows.Err()
+}
+
+// Settle known timeouts before the lost-lease sweep. A model that exhausts
+// its runtime is never paid to repeat the same attempt after container teardown.
+func (s *Store) expireInvestigations(ctx context.Context, cutoff time.Time) error {
+	rows, err := s.q().QueryContext(ctx, `SELECT id FROM runs WHERE status=? AND harness=? AND started_at<=?`, RunRunning, protocol.InvestigationHarness, stamp(cutoff.Add(-InvestigationTimeout)))
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		_, _, err = s.CompleteRun(ctx, RunCompletion{RunID: id, Status: RunTimedOut}, func(Ticket, string) Transition {
+			return Transition{State: StateFailed, Message: "Investigation exceeded its deadline."}
+		})
+		if err != nil && !errors.Is(err, ErrRunNotActive) && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+// The caller holds the run lock. A late heartbeat cannot resurrect a lease
+// even if the periodic sweep hasn't run yet.
+func checkInvestigationLease(ctx context.Context, q querier, id string, now time.Time) error {
+	var expiry string
+	if err := q.QueryRowContext(ctx, "SELECT lease_expires_at FROM runs WHERE id=?", id).Scan(&expiry); err != nil {
+		return err
+	}
+	if expiry <= stamp(now) {
+		return ErrRunNotActive
+	}
+	return nil
 }

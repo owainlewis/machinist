@@ -27,7 +27,7 @@ and next step. This is an internal recommendation for the named subject only.
 `
 
 func investigationRequest(claim *tickets.Claim) *runner.RunRequest {
-	timeout := tickets.InvestigationTimeout.Milliseconds()
+	timeout := tickets.InvestigationRuntime.Milliseconds()
 	return &runner.RunRequest{
 		RunID: claim.Run.ID, TicketID: claim.Ticket.ID, Preset: claim.Ticket.Agent,
 		Branch: "observations/" + claim.Ticket.ID, Prompt: tickets.RenderLog(claim.Entries),
@@ -57,6 +57,8 @@ func (e *Engine) completeInvestigation(ctx context.Context, run tickets.Run, c p
 	case run.StartedAt == nil || !e.now().Before(run.StartedAt.Add(tickets.InvestigationTimeout)):
 		result.Status = tickets.RunTimedOut
 		reason = "Investigation exceeded its deadline."
+	case c.State == tickets.RunTimedOut:
+		reason = "Investigation hit its idle or execution timeout."
 	case c.State == tickets.RunSucceeded:
 		if validRecommendation(c.Report) {
 			result.Report = c.Report
@@ -79,7 +81,7 @@ func (e *Engine) AssignInvestigation(ctx context.Context, name string, poll prot
 	if err != nil || len(ids) == 0 {
 		return nil, err
 	}
-	claim, err := e.Store.ClaimRun(ctx, name, []string{protocol.InvestigationHarness}, e.now().Add(LeaseDuration), func(t tickets.Ticket) bool {
+	claim, err := e.Store.ClaimRun(ctx, name, []string{protocol.InvestigationHarness}, e.now().Add(tickets.InvestigationLease), func(t tickets.Ticket) bool {
 		return ids[t.ID] && t.Workstream != "" && len(t.RunsOn) > 0 && HasAll(poll.Labels, t.RunsOn) && slices.Contains(poll.Harnesses, t.Harness)
 	})
 	if err != nil || claim == nil {

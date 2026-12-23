@@ -179,6 +179,9 @@ func missingRequirements(online []tickets.Runner, needsHarnesses, needsLabels []
 			fewestL = missingL
 		}
 	}
+	if bestTotal < 0 && len(online) > 0 {
+		return []string{protocol.StepsHarness}, nil
+	}
 	return fewestH, fewestL
 }
 

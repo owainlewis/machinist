@@ -198,11 +198,11 @@ func (r Runner) CanInvestigate() bool {
 	}
 	// Require an operator-provisioned isolated network. The proxy is its
 	// only route to model endpoints. Never accept host or default networking.
-	if slices.Contains([]string{"", "host", "bridge", "default"}, r.Docker.Network) || r.Docker.ProxyURL == "" {
+	if slices.Contains([]string{"", "host", "bridge", "default", "none"}, strings.ToLower(strings.TrimSpace(r.Docker.Network))) || !dockerNamePattern.MatchString(r.Docker.Network) || r.Docker.ProxyURL == "" {
 		return false
 	}
 	proxy, err := url.Parse(r.Docker.ProxyURL)
-	if err != nil || proxy.User != nil || proxy.RawQuery != "" || proxy.Fragment != "" || proxy.Host == "" {
+	if err != nil || proxy.User != nil || proxy.RawQuery != "" || proxy.Fragment != "" || proxy.Host == "" || (proxy.Scheme != "http" && proxy.Scheme != "https") {
 		return false
 	}
 	for _, name := range r.EffectiveEnv() {

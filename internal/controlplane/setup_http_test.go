@@ -648,3 +648,30 @@ func TestAddCommunityRepository(t *testing.T) {
 		t.Fatalf("status=%d setup=%+v", status, setup)
 	}
 }
+
+func TestInvestigationOnlySetup(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range [][]string{{"investigation-v1"}, {"investigation-v1", "codex"}} {
+		if err := f.store.RecordRunner(t.Context(), "isolated", "docker", h, []string{"isolated"}, 1, true); err != nil {
+			t.Fatal(err)
+		}
+		_, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+		if setup.Ready || check(setup, "Runner").OK || check(setup, "Agents").OK {
+			t.Fatalf("general jobs unavailable: %+v", setup)
+		}
+		online, _, err := f.store.Fleet(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if missing, _ := missingRequirements(online, nil, nil); strings.Join(missing, ",") != "steps" {
+			t.Fatal("no general runner warning")
+		}
+	}
+	if err := f.store.RecordRunner(t.Context(), "general", "local", []string{"steps"}, nil, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	_, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+	if !check(setup, "Runner").OK {
+		t.Fatal("general runner not recognized")
+	}
+}
