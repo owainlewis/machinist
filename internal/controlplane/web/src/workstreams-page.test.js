@@ -166,7 +166,10 @@ test("workstream permissions, stale evidence and versioned actions", { timeout: 
   assert.equal(button("Resume"), undefined);
   await act(async () => button("History").click());
   assert.match(document.body.textContent, /waiting for outstanding work/);
+  globalThis.fetch = async () => Response.json({ workstreams: [{ ...incomplete, last_success: at }] });
   await render("admin");
+  assert.match(document.querySelector(".stream-index").textContent, /Finished unknown/);
+  assert.equal(document.querySelector(".stream-index time"), null);
   globalThis.fetch = async () => Response.json({ ...finished, completion: undefined, paused: false });
   await render("admin", "maintain");
   assert.match(document.body.textContent, /Finishes after two scheduled checks/);
