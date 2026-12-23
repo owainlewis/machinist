@@ -73,7 +73,7 @@ func TestPRStewardTargetsCustomBaseBranch(t *testing.T) {
 			}
 
 			pull.updateErr = tc.updateErr
-			checkPRs(t, e)
+			checkStewardRetry(t, e, ticket.ID)
 
 			got := ticketOf(t, e, ticket.ID)
 			if got.State != tickets.StateWorking || got.StewardRetries != 1 {

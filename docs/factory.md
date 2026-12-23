@@ -622,6 +622,7 @@ of immediately failing or abandoning it:
   in the database across control-plane restarts), the control plane clears the old check watch,
   records a timeline entry naming the failed check or conflict, and requeues a follow-up run on
   the **same branch**.
+- A failed check or merge conflict must persist through a backoff before a retry: 5 minutes, then 15, 45 and at most 60 minutes. Machinist keeps polling in the meantime, without occupying a runner, and only requeues if repair is still needed. The cooldown survives restarts.
 - The follow-up prompt tells the agent to fetch `origin`, merge the job's target base ref (`origin/<base_branch>` when `base_branch` is set, or `origin/HEAD` otherwise), resolve any
   conflicts, inspect and fix the failing check, run local checks, and commit on the branch so
   the run pushes the update and re-runs `merge-gate` (and `review`, when configured).

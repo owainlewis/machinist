@@ -95,6 +95,9 @@ type Watch struct {
 	// BaseBranch is the pull request's custom target base branch, or empty
 	// when targeting the repository's default branch.
 	BaseBranch string `json:"base_branch,omitempty"`
+	// RetryAfter is the earliest time PR Steward may spend another agent run.
+	// It is persisted in the shipping watch, so a restart does not reset it.
+	RetryAfter time.Time `json:"retry_after,omitzero"`
 	// UnknownSince is when LookOnce first waited on GitHub reporting
 	// MergeStateStatus == "UNKNOWN" after checks had passed.
 	UnknownSince time.Time `json:"unknown_since,omitzero"`
@@ -195,8 +198,11 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	if watch.Head != "" && pr.HeadRefOid != watch.Head {
 		return leaveOpen(pr, "the branch has commits pushed after the review"), nil
 	}
+	if watch.Head == "" {
+		watch.Head = pr.HeadRefOid
+	}
 	if pr.MergeStateStatus == "DIRTY" {
-		return mergeConflict(pr, baseConflictMessage(watch.BaseBranch)), nil
+		return mergeConflict(pr, watch, baseConflictMessage(watch.BaseBranch)), nil
 	}
 	checks, err := github.Checks(ctx)
 	if err != nil {
@@ -211,6 +217,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			failed := &CheckFailedError{Check: check.Name, Link: check.Link}
 			return Look{
 				Outcome: CheckFailed,
+				Watch:   watch,
 				Message: fmt.Sprintf("Left open: %s. %s", failed.Error(), pr.URL),
 				Log:     failed.Error(),
 				Steward: &Steward{
@@ -277,7 +284,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			return leaveOpen(pr, "the branch has commits pushed after the review"), nil
 		}
 		if pr.MergeStateStatus == "DIRTY" {
-			return mergeConflict(pr, baseConflictMessage(watch.BaseBranch)), nil
+			return mergeConflict(pr, watch, baseConflictMessage(watch.BaseBranch)), nil
 		}
 		if pr.MergeStateStatus == "UNKNOWN" {
 			return waitForMergeState(pr, watch, now), nil
@@ -307,6 +314,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			}
 			pr = latest
 			result := leaveOpen(pr, updateDetail)
+			result.Watch = watch
 			result.Steward = &Steward{
 				Reason: StewardMergeConflict,
 				Detail: err.Error(),
@@ -351,8 +359,9 @@ func leaveOpen(pr PullRequest, reason string) Look {
 	return Look{Outcome: LeftOpen, Message: fmt.Sprintf("Left open: %s. %s", reason, pr.URL), Log: "left open: " + reason}
 }
 
-func mergeConflict(pr PullRequest, detail string) Look {
+func mergeConflict(pr PullRequest, watch Watch, detail string) Look {
 	result := leaveOpen(pr, detail)
+	result.Watch = watch
 	result.Steward = &Steward{
 		Reason: StewardMergeConflict,
 		Detail: detail,
