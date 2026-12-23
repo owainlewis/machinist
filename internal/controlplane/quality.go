@@ -21,7 +21,7 @@ type closureTimeline []closureEvent
 
 // Only a complete history with the original App closure is evidence.
 // Check the event window even if a reopened issue is closed again.
-func (events closureTimeline) verdict(r tickets.Regression) string {
+func (events closureTimeline) verdict(r tickets.Regression, asOf time.Time) string {
 	var closed time.Time
 	var previous time.Time
 	reopened, isClosed := false, false
@@ -41,7 +41,7 @@ func (events closureTimeline) verdict(r tickets.Regression) string {
 			if !closed.IsZero() {
 				continue
 			}
-			if e.Actor.Login != r.Actor || e.Actor.Type != "Bot" || e.At.After(r.Updated) {
+			if e.Actor.Login != r.Actor || e.Actor.Type != "Bot" || e.At.After(r.Updated.Add(5*time.Minute)) || e.At.Add(tickets.ClosureWindow).After(asOf) {
 				return "unavailable"
 			}
 			closed = e.At
@@ -64,7 +64,7 @@ func (events closureTimeline) verdict(r tickets.Regression) string {
 	return "stable"
 }
 
-var revertMarker = regexp.MustCompile(`(?m)^This reverts commit ([a-f0-9]{40})\.$`)
+var revertMarker = regexp.MustCompile(`(?m)^This reverts commit ([a-f0-9]{40})(?:\.|, reversing\r?\nchanges made to [a-f0-9]{40}\.)\r?$`)
 
 type recentCommit struct {
 	SHA    string
@@ -105,9 +105,9 @@ func (s *Server) measureQuality(ctx context.Context, w config.Workstream, claim 
 		}
 		value := "unavailable"
 		if err == nil {
-			value = events.verdict(r)
+			value = events.verdict(r, p.AsOf)
 		}
-		if err = s.store.RecordQuality(ctx, w, claim, r.Number, value, ""); err != nil {
+		if err = s.store.RecordClosureQuality(ctx, w, claim, r.Number, value); err != nil {
 			return err
 		}
 	}
@@ -121,18 +121,17 @@ func (s *Server) measureQuality(ctx context.Context, w config.Workstream, claim 
 	if len(commits) == 0 {
 		return errRegression
 	}
+	var found []tickets.Revert
 	for _, commit := range commits {
-		if !commitID.MatchString(commit.SHA) || commit.Commit.Message == "" {
+		if !commitID.MatchString(commit.SHA) {
 			return errRegression
 		}
 		for _, match := range revertMarker.FindAllStringSubmatch(commit.Commit.Message, -1) {
 			if number := p.Landed[match[1]]; number > 0 && commit.SHA != match[1] {
-				if err := s.store.RecordQuality(ctx, w, claim, number, "revert", commit.SHA); err != nil {
-					return err
-				}
+				found = append(found, tickets.Revert{Number: number, SHA: commit.SHA})
 				delete(p.Landed, match[1])
 			}
 		}
 	}
-	return s.store.RecordQuality(ctx, w, claim, 0, "sample", "")
+	return s.store.RecordRevertSample(ctx, w, claim, found)
 }

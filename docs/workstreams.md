@@ -234,7 +234,7 @@ There is no rate until at least one full observation is available.
 
 When recent Machinist merges exist, scans sample the latest 100 commits on
 the default branch. An explicit `This reverts commit <full SHA>.` line
-naming a confirmed merge links that PR to the source commit. A marker is
+or its mainline merge variant naming a confirmed merge links that PR to the source commit. A marker is
 evidence of an announced revert. It cannot prove a change was undone.
 Handwritten rollbacks, gaps between samples and missing markers can go
 undetected. The last sample time is reported separately and no revert rate

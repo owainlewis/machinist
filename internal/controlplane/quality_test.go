@@ -125,7 +125,7 @@ func TestQualityRevert(t *testing.T) {
 	}
 	commit := recentCommit{SHA: strings.Repeat("9", 40)}
 	commit.Commit.Message = "mention: This reverts commit " + strings.Repeat("f", 40) + "."
-	q.commits = []recentCommit{commit}
+	q.commits = []recentCommit{commit, {SHA: strings.Repeat("a", 40)}}
 	verify := func(n int) {
 		if err := f.s.measureQuality(ctx, f.w, claim); err != nil {
 			t.Fatal(err)
@@ -140,13 +140,21 @@ func TestQualityRevert(t *testing.T) {
 	}
 	verify(0)
 	q.commits[0].Commit.Message = "Revert fix\n\nThis reverts commit " + strings.Repeat("f", 40) + ".\n"
+	q.commits[1].SHA = "bad"
+	if err := f.s.measureQuality(ctx, f.w, claim); err == nil {
+		t.Fatal("accepted malformed batch")
+	}
+	if p, err := f.s.store.QualityPlan(ctx, f.w); err != nil || len(p.Reverts) != 0 {
+		t.Fatal("partial record", err)
+	}
+	q.commits[1].SHA = strings.Repeat("a", 40)
 	verify(1)
 	verify(1)
-	if q.reads != 2 {
+	if q.reads != 3 {
 		t.Fatal(q.reads)
 	}
 	f.pause()
-	if err := f.s.store.RecordQuality(ctx, f.w, claim, 42, "revert", ""); err != tickets.ErrStreamChanged {
+	if err := f.s.store.RecordRevertSample(ctx, f.w, claim, nil); err != tickets.ErrStreamChanged {
 		t.Fatal("stale scan", err)
 	}
 }
@@ -160,7 +168,7 @@ func TestQualityRejectsGaps(t *testing.T) {
 		{ID: 1, At: now.Add(time.Hour), Event: "commented"},
 	} {
 		events := closureTimeline{first, second}
-		if got := events.verdict(r); got != "unavailable" {
+		if got := events.verdict(r, now.Add(31*24*time.Hour)); got != "unavailable" {
 			t.Fatal(got)
 		}
 	}
@@ -182,5 +190,22 @@ func TestQualitySlowIssue(t *testing.T) {
 	defer cancel()
 	if err := f.s.measureQuality(ctx, f.w, claim); err != nil || ctx.Err() != nil || f.reads != 1 {
 		t.Fatal("slow issue exhausted the batch", err, ctx.Err(), f.reads)
+	}
+}
+
+func TestQualityClockSkewAndMarkers(t *testing.T) {
+	now := time.Now()
+	closed := now.Add(3 * time.Second)
+	r := tickets.Regression{Updated: now, Actor: regressionBot}
+	events := closureTimeline{{ID: 1, At: closed, Event: "closed", Actor: issueActor{Type: "Bot", Login: regressionBot}}}
+	if events.verdict(r, now.Add(tickets.ClosureWindow)) != "unavailable" || events.verdict(r, closed.Add(tickets.ClosureWindow)) != "stable" {
+		t.Fatal("wrong observation window")
+	}
+	sha := strings.Repeat("7", 40)
+	for _, end := range []string{".\r\n", ", reversing\nchanges made to " + strings.Repeat("8", 40) + ".\n"} {
+		m := revertMarker.FindStringSubmatch("This reverts commit " + sha + end)
+		if len(m) != 2 || m[1] != sha {
+			t.Fatal(end)
+		}
 	}
 }

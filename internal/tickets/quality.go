@@ -32,6 +32,7 @@ type Revert struct {
 }
 
 type QualityPlan struct {
+	AsOf time.Time
 	Quality
 	// Only the next few mature closures are checked on this scan.
 	Due    []Regression
@@ -44,6 +45,7 @@ type QualityPlan struct {
 func (s *Store) QualityPlan(ctx context.Context, w config.Workstream) (QualityPlan, error) {
 	var p QualityPlan
 	now := s.now()
+	p.AsOf = now
 	start := stamp(now.Add(-qualityLookback))
 	rows, err := s.q().QueryContext(ctx, `SELECT r.number,r.actor,r.updated,COALESCE(q.result,'') FROM workstream_regressions r
  LEFT JOIN workstream_quality q ON q.name=r.name AND q.number=r.number
@@ -121,12 +123,26 @@ func (s *Store) QualityPlan(ctx context.Context, w config.Workstream) (QualityPl
 	return p, nil
 }
 
-func (s *Store) RecordQuality(ctx context.Context, w config.Workstream, claim string, number int, result, evidence string) error {
+func (s *Store) RecordClosureQuality(ctx context.Context, w config.Workstream, claim string, number int, result string) error {
+	return s.recordQuality(ctx, s.q(), w, claim, number, result, "")
+}
+
+func (s *Store) RecordRevertSample(ctx context.Context, w config.Workstream, claim string, found []Revert) error {
+	return s.inTx(ctx, func(q querier) error {
+		for _, r := range found {
+			if err := s.recordQuality(ctx, q, w, claim, r.Number, "revert", r.SHA); err != nil {
+				return err
+			}
+		}
+		return s.recordQuality(ctx, q, w, claim, 0, "sample", "")
+	})
+}
+func (s *Store) recordQuality(ctx context.Context, q querier, w config.Workstream, claim string, number int, result, evidence string) error {
 	if claim == "" || w.Mode != "maintain" {
 		return ErrStreamChanged
 	}
 	now := stamp(s.now())
-	r, err := s.q().ExecContext(ctx, `INSERT INTO workstream_quality(name,number,result,checked,evidence)
+	r, err := q.ExecContext(ctx, `INSERT INTO workstream_quality(name,number,result,checked,evidence)
  SELECT name,?,?,?,? FROM workstreams WHERE name=? AND revision=? AND paused=0 AND claim=? AND expires>?
  ON CONFLICT(name,number) DO UPDATE SET result=excluded.result,checked=excluded.checked,evidence=excluded.evidence`, number, result, now, evidence, w.Name, w.Revision(), claim, now)
 	if err != nil {
