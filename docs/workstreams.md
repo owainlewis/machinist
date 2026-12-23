@@ -2,8 +2,8 @@
 
 A workstream gives Machinist a lasting responsibility for a repository. In
 **observe** mode the control plane periodically reads the open pull requests
-and issues and records a suggested next step for each one. It uses no model,
-runs no pipeline and makes no changes to GitHub. No workstream exists by default.
+and issues and records a suggested next step for each one. By default the scan uses no model. Optional investigations run in isolated
+containers. Neither makes changes to GitHub. No workstream exists by default.
 
 ## Define the responsibility
 
@@ -59,3 +59,46 @@ coverage. A stale count should never be interpreted as an empty queue.
 
 A removed item means it left the open queue. Its disappearance alone does
 not establish that Machinist merged a PR or resolved a bug.
+
+## Opt in to isolated investigations
+
+Add `investigator: codex` and `runner_label: isolated` to a workstream.
+The other supported harnesses are `claude`, `pi` and `agy`. Restart or reload the
+control plane and review the changed definition before resuming it. Keep these
+fields absent for scans alone.
+
+Set `investigations: true` and `labels: [isolated]` in the trusted Docker
+runner's `runner.yaml`. Configure a clean image, a dedicated `docker.network`
+and a credential-free `docker.proxy_url`. Restrict that network outside
+Machinist to allow only the model provider through the proxy. Block access to
+the host, cloud metadata, GitHub and internal services. A network name cannot
+prove these firewall rules. Never opt in a runner with baked-in credentials,
+personal logins or a writable checkout. Runner capabilities are self-reported.
+Use separate deployments across trust boundaries. The agent can read any model
+keys you forward. The only allowed environment names are `OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY`, `GEMINI_API_KEY` and `GOOGLE_API_KEY`. Apply provider
+spend caps and check that the chosen image supports the configured provider.
+
+A complete scan can admit one job per issue update or failing non-draft PR
+head and check result. The scheduler drains the snapshot between scans, up to
+three active jobs and ten new jobs per rolling hour. Pause, removal and definition
+changes cancel queued work and signal running jobs to stop. A later scan retires
+jobs whose evidence has changed. Unchanged evidence stays suppressed even after
+cancellation or job deletion. A failed read prevents new admissions. Existing
+jobs may finish against the last complete snapshot.
+
+Runners receive the objective, revision, subject metadata and up to eight related
+titles. They receive no repository checkout, GitHub token, tracker credentials
+or arbitrary factory files. Recommendations are internal leads. A title match
+cannot establish a duplicate or a successful reproduction. Jobs time out after
+two minutes of silence or ten minutes total per attempt. A lost runner can be
+retried up to the existing three-attempt limit. A heartbeat cannot extend that
+deadline. An unmatched job is marked overdue after 15 minutes and remains queued
+until a matching runner arrives or it is cancelled.
+
+Workstream detail lists active jobs first, then recent jobs, up to 50. Totals
+cover retained jobs. A completed recommendation does not count as a merge or
+issue resolution. Filter `GET /api/v1/tickets?workstream=maintain-example`
+to page through matching jobs. The run API exposes `workstream` and `progress`
+alongside the existing `state`. Progress uses the same CI and human-review
+distinction as MCP.

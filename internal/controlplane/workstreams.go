@@ -121,7 +121,11 @@ func (s *Server) observeDue(ctx context.Context) {
 	for range min(4, len(defs)) {
 		workers.Go(func() {
 			for w := range jobs {
-				if err := s.observeOne(ctx, w); err != nil && ctx.Err() == nil && !errors.Is(err, tickets.ErrStreamChanged) {
+				err := s.observeOne(ctx, w)
+				if err == nil && w.Investigator != "" {
+					err = s.store.AdmitInvestigations(ctx, w)
+				}
+				if err != nil && ctx.Err() == nil && !errors.Is(err, tickets.ErrStreamChanged) {
 					fmt.Fprintf(s.log, "machinist: workstream %s: %v\n", w.Name, err)
 				}
 			}

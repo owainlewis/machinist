@@ -28,6 +28,9 @@ workstreams:
 		func(w *Workstream) { w.Name = "../bad" },
 		func(w *Workstream) { w.Repo = "other/repo" },
 		func(w *Workstream) { w.Mode = "merge" },
+		func(w *Workstream) { w.Investigator = "codex" },
+		func(w *Workstream) { w.RunnerLabel = "isolated" },
+		func(w *Workstream) { w.Investigator = "bad\nmodel: unsafe"; w.RunnerLabel = "isolated" },
 		func(w *Workstream) { w.Every = time.Second },
 		func(w *Workstream) { w.Objective = " " },
 	} {

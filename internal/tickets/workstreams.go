@@ -40,10 +40,13 @@ type StreamEvent struct {
 	Unchanged int           `json:"unchanged,omitempty"`
 }
 type Workstream struct {
-	Sequence int64 `json:"sequence"`
+	Sequence       int64                `json:"sequence"`
+	Investigations []Investigation      `json:"investigations,omitempty"`
+	Totals         *InvestigationTotals `json:"totals,omitempty"`
 	config.Workstream
 	RevisionID  string        `json:"revision"`
 	Paused      bool          `json:"paused"`
+	Queued      bool          `json:"queued"`
 	Scanning    bool          `json:"scanning"`
 	Stale       bool          `json:"stale"`
 	NextDue     *time.Time    `json:"next_due,omitempty"`
@@ -111,12 +114,18 @@ func (s *Store) ConfigureWorkstreams(ctx context.Context, defs []config.Workstre
 				}
 				continue
 			}
+			if err := s.cancelSuperseded(ctx, q, w.Name, nil); err != nil {
+				return err
+			}
 			if err := streamEvent(ctx, q, w, StreamEvent{Kind: "configured", At: s.now(), Objective: w.Objective}); err != nil {
 				return err
 			}
 		}
 		for name, revision := range removed {
 			if _, err := q.ExecContext(ctx, "UPDATE workstreams SET revision='', paused=1, claim='',expires='',next_due='' WHERE name=? AND revision=?", name, revision); err != nil {
+				return err
+			}
+			if err := s.cancelSuperseded(ctx, q, name, nil); err != nil {
 				return err
 			}
 		}
@@ -151,6 +160,11 @@ func (s *Store) ControlWorkstream(ctx context.Context, w config.Workstream, acti
 			return err
 		} else if n == 0 {
 			return ErrStreamChanged
+		}
+		if action == "pause" {
+			if err := s.cancelSuperseded(ctx, q, w.Name, nil); err != nil {
+				return err
+			}
 		}
 		return streamEvent(ctx, q, w, StreamEvent{Kind: action, At: now})
 	})
@@ -244,7 +258,16 @@ func (s *Store) FinishScan(ctx context.Context, w config.Workstream, claim strin
 			if err = json.Unmarshal([]byte(raw), &previous); err != nil {
 				return err
 			}
-			snapshot, err := json.Marshal(reconcile(previous, items, &e))
+			observed := reconcile(previous, items, &e)
+			if w.Investigator != "" {
+				if err := s.cancelSuperseded(ctx, q, w.Name, observed); err != nil {
+					return err
+				}
+				if _, err := q.ExecContext(ctx, "INSERT INTO workstream_backlogs(name) VALUES(?) ON CONFLICT(name) DO NOTHING", w.Name); err != nil {
+					return err
+				}
+			}
+			snapshot, err := json.Marshal(observed)
 			if err != nil {
 				return err
 			}
@@ -278,9 +301,15 @@ func (s *Store) Workstream(ctx context.Context, w config.Workstream, detail bool
 	view.NextDue, view.LastSuccess = parseTime(next), parseTime(last)
 	now := s.now()
 	view.Scanning = parseTimeOrZero(expiry.String).After(now)
+	view.Queued = !view.Paused && !view.Scanning && view.NextDue != nil && !view.NextDue.After(now)
 	view.Stale = view.LastError != "" || view.LastSuccess == nil || now.After(view.LastSuccess.Add(w.Every+ScanTimeout))
 	if err = json.Unmarshal([]byte(snapshot), &view.Items); err != nil {
 		return view, err
+	}
+	if w.Investigator != "" {
+		if err := s.readInvestigations(ctx, &view, detail); err != nil {
+			return view, err
+		}
 	}
 	if !detail {
 		view.Items = nil

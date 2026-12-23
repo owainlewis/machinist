@@ -1,0 +1,125 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/ghclient"
+	"github.com/owainlewis/machinist/internal/protocol"
+	"github.com/owainlewis/machinist/internal/runner"
+	"github.com/owainlewis/machinist/internal/tickets"
+)
+
+func TestInvestigationRunner(t *testing.T) {
+	e := newEngine(t)
+	ctx := t.Context()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	e.now = func() time.Time { return now }
+	e.Store.SetClock(e.now)
+	e.GitHubToken = func(context.Context, string) (string, error) { t.Fatal("minted a token"); return "", nil }
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := config.Workstream{Name: "triage", Repo: "org/demo", Objective: "Keep the backlog small", Mode: "observe", Every: time.Hour, Investigator: "codex", RunnerLabel: "sandbox"}
+	must(e.Store.ConfigureWorkstreams(ctx, []config.Workstream{w}))
+	must(e.Store.ControlWorkstream(ctx, w, "resume", 0))
+	claim, err := e.Store.ClaimScan(ctx, w)
+	must(err)
+	items := []ghclient.QueueItem{}
+	for i := 1; i <= 4; i++ {
+		items = append(items, ghclient.QueueItem{Kind: "issue", Title: "Cache regression", UpdatedAt: now, Number: i})
+	}
+	must(e.Store.FinishScan(ctx, w, claim, items, ""))
+	must(e.Store.AdmitInvestigations(ctx, w))
+	must(e.Tick(ctx))
+	offers := []string{"steps", "codex", protocol.InvestigationHarness}
+	labels := []string{"sandbox"}
+	for _, tc := range []struct {
+		h, l []string
+		p    bool
+	}{{offers[:2], labels, true}, {offers, nil, true}, {offers, labels, false}, {offers[2:], labels, true}} {
+		r, err := e.Assign(ctx, "unsafe", tc.h, tc.l, tc.p)
+		must(err)
+		if r != nil {
+			t.Fatal("unsafe placement")
+		}
+	}
+	pull := func() *runner.RunRequest {
+		t.Helper()
+		r, err := e.Assign(ctx, "worker", offers, labels, true)
+		must(err)
+		if r == nil || r.GitHubToken != "" || r.Repository != "" || len(r.Steps) != 1 || r.Steps[0].Run != "machinist agent triage" || !strings.Contains(r.Prompt, w.Objective) || !strings.Contains(r.Prompt, w.Revision()) || !strings.Contains(r.Prompt, "Cache regression") {
+			t.Fatalf("request: %+v", r)
+		}
+		if token, err := e.RunToken(ctx, r.RunID); token != "" || !errors.Is(err, ErrNoGitHubApp) {
+			t.Fatal("refresh allowed")
+		}
+		if token, err := runner.RunToken(*r, "forbidden"); token != "" || err != nil {
+			t.Fatal("host fallback allowed")
+		}
+		return r
+	}
+	a, b, c := pull(), pull(), pull()
+	ok := protocol.Completion{State: tickets.RunSucceeded, Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Wait: Compare with #2 before reproducing."}}
+	must(e.Complete(ctx, b.RunID, ok))
+	bad := ok
+	bad.Ship = &protocol.Ship{}
+	bad.Triggers = []protocol.TriggerRequest{{Step: "triage", Preset: "default"}}
+	must(e.Complete(ctx, c.RunID, bad))
+	now = now.Add(LeaseDuration + time.Second)
+	must(e.Tick(ctx))
+	retry := pull()
+	if retry.TicketID != a.TicketID || retry.RunID == a.RunID {
+		t.Fatal("lost lease did not retry")
+	}
+	if err = e.Complete(ctx, a.RunID, ok); !errors.Is(err, tickets.ErrRunNotActive) {
+		t.Fatal("accepted stale result")
+	}
+	for elapsed := time.Duration(0); elapsed < tickets.InvestigationTimeout; elapsed += time.Second * 30 {
+		cancel, err := e.Heartbeat(ctx, retry.RunID)
+		must(err)
+		if cancel {
+			t.Fatal("early cancel")
+		}
+		now = now.Add(30 * time.Second)
+	}
+	cancel, err := e.Heartbeat(ctx, retry.RunID)
+	must(err)
+	if !cancel {
+		t.Fatal("heartbeat extended deadline")
+	}
+	must(e.Tick(ctx))
+	final := pull()
+	if final.TicketID != a.TicketID {
+		t.Fatal("wrong retry")
+	}
+	now = now.Add(LeaseDuration + time.Second)
+	must(e.Tick(ctx))
+	must(e.Store.AdmitInvestigations(ctx, w))
+	must(e.Tick(ctx))
+	last := pull()
+	v, err := e.Store.Workstream(ctx, w, true)
+	must(err)
+	if v.Totals.Recommendations != 1 || v.Totals.Failed != 2 || v.Totals.Active != 1 {
+		t.Fatalf("totals: %+v", v.Totals)
+	}
+	must(e.Store.ControlWorkstream(ctx, w, "pause", v.Sequence))
+	stop, err := e.Heartbeat(ctx, last.RunID)
+	must(err)
+	if !stop {
+		t.Fatal("pause did not stop active run")
+	}
+	must(e.Complete(ctx, last.RunID, ok))
+	ticket, err := e.Store.Ticket(ctx, last.TicketID)
+	must(err)
+	if ticket.State != tickets.StateCancelled {
+		t.Fatal("late result after pause")
+	}
+}

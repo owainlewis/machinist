@@ -156,6 +156,9 @@ func (d *Daemon) serveSlot(ctx context.Context) {
 			Kind:      d.config.Kind(),
 			Slots:     d.config.Slots,
 		}
+		if d.config.CanInvestigate() && poll.Probed {
+			poll.Harnesses = append(poll.Harnesses, protocol.InvestigationHarness)
+		}
 		err := d.client.Post(ctx, "/api/v1/runners/poll", poll, &request)
 		if rejectedToken(err) {
 			if ctx.Err() == nil && !d.rejected.Swap(true) {

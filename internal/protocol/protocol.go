@@ -8,9 +8,13 @@ var validControlFileName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 // inside $MACHINIST_DIR (no slashes, no leading dot, no path traversal).
 func ValidControlFileName(name string) bool { return validControlFileName.MatchString(name) }
 
-// StepsHarness is the one kind of run: a preset's steps. A runner that does not
+// StepsHarness identifies a preset's steps. A runner that does not
 // offer it is an older runner that cannot run steps.
 const StepsHarness = "steps"
+
+// InvestigationHarness is an explicit offer to run evidence-only jobs in an
+// isolated container. Never infer it from an operator label or installed CLI.
+const InvestigationHarness = "investigation-v1"
 
 // PollRequest offers the harnesses this runner can run. Kind and Slots say
 // where it runs and how many runs it does at once, for the fleet page.
