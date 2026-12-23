@@ -115,6 +115,10 @@ const ShipFile = "ship.json"
 // may merge the pull request once its checks pass. The control plane also
 // requires github.auto_merge, whatever a step says.
 type Ship struct {
+	// Optional evidence from a trusted merge step after validating the local
+	// head, base and deterministic tripwire. Older runners leave these empty.
+	PolicyBlob   string `json:"policy_blob,omitempty"`
+	ReviewedBase string `json:"reviewed_base,omitempty"`
 	// Verdict is the verdict in review.json, or empty when there was none.
 	Verdict string `json:"verdict,omitempty"`
 	// WithoutReview means the preset has no review step, so no verdict is

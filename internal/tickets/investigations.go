@@ -52,6 +52,9 @@ func evidenceKey(repo string, o Observation) string {
 
 func (s *Store) cancelSuperseded(ctx context.Context, q querier, name string, current []Observation) error {
 	if current == nil {
+		if err := s.cancelRepairs(ctx, q, name); err != nil {
+			return err
+		}
 		if _, err := q.ExecContext(ctx, "DELETE FROM workstream_backlogs WHERE name=?", name); err != nil {
 			return err
 		}

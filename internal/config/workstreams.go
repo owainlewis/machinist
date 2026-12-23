@@ -13,6 +13,7 @@ import (
 // Workstream defines an explicitly enrolled repository. The objective never
 // grants authority. Each external action requires its own permission.
 type Workstream struct {
+	Delivery     DeliveryPolicy   `yaml:"delivery,omitempty" json:"delivery,omitzero"`
 	Regression   RegressionPolicy `yaml:"regression,omitempty" json:"regression,omitzero"`
 	Investigator string           `yaml:"investigator,omitempty" json:"investigator,omitempty"`
 	RunnerLabel  string           `yaml:"runner_label,omitempty" json:"runner_label,omitempty"`
@@ -22,6 +23,17 @@ type Workstream struct {
 	Mode         string           `yaml:"mode" json:"mode"`
 	Every        time.Duration    `yaml:"every" json:"every_ns"`
 }
+
+// DeliveryPolicy can only narrow existing shipping permissions on PRs
+// handed off by the repository's trusted jobs.
+type DeliveryPolicy struct {
+	Repair       bool   `yaml:"repair" json:"repair"`
+	Merge        bool   `yaml:"merge" json:"merge"`
+	PolicyBlob   string `yaml:"policy_blob" json:"policy_blob"`
+	InternalOnly bool   `yaml:"internal_only" json:"internal_only"`
+}
+
+func (p DeliveryPolicy) Enabled() bool { return p.Repair || p.Merge }
 
 // RegressionPolicy pins the reviewed workflow file and the exact test.
 // Name is a public, non-sensitive identifier suitable for an issue title.
@@ -46,7 +58,7 @@ var workflowFile = regexp.MustCompile(`^\.github/workflows/[a-zA-Z0-9_-][a-zA-Z0
 var blobSHA = regexp.MustCompile("^[a-f0-9]{40}$")
 
 func (w Workstream) CanInvestigate() bool {
-	return w.Mode == "observe" || w.Mode == "maintain" && w.Regression.Valid()
+	return w.Mode == "observe" || w.Mode == "maintain" && (w.Regression.Valid() || w.Delivery.Enabled())
 }
 
 var streamName = regexp.MustCompile("^[a-z][a-z0-9_-]{0,62}$")
@@ -79,12 +91,15 @@ func (c Config) ValidateWorkstreams() error {
 		}
 		switch w.Mode {
 		case "observe":
-			if w.Regression != (RegressionPolicy{}) {
-				return fmt.Errorf("workstreams.%s: observe forbids regression policy", w.Name)
+			if w.Regression != (RegressionPolicy{}) || w.Delivery != (DeliveryPolicy{}) {
+				return fmt.Errorf("workstreams.%s: observe forbids write policies", w.Name)
 			}
 		case "maintain":
-			if c.GitHub.App == nil || !w.Regression.Valid() {
-				return fmt.Errorf("workstreams.%s: maintain requires a GitHub App and a pinned regression check with explicit permissions", w.Name)
+			if c.GitHub.App == nil || !w.CanInvestigate() || (w.Regression != (RegressionPolicy{}) && !w.Regression.Valid()) {
+				return fmt.Errorf("workstreams.%s: maintain requires a GitHub App and explicit regression or delivery permissions", w.Name)
+			}
+			if w.Delivery != (DeliveryPolicy{}) && (!w.Delivery.Enabled() || w.Delivery.Merge && !blobSHA.MatchString(w.Delivery.PolicyBlob)) {
+				return fmt.Errorf("workstreams.%s: delivery requires explicit permissions and a pinned default branch policy_blob for merge", w.Name)
 			}
 		default:
 			return fmt.Errorf("workstreams.%s: mode must be observe or maintain", w.Name)

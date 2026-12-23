@@ -208,6 +208,7 @@ func (s *Store) SetShipping(ctx context.Context, listed Ticket, shipped Shipped)
 // StewardRequeueRequest describes an automatic PR Steward requeue after a
 // failing CI check or merge conflict.
 type StewardRequeueRequest struct {
+	Delivery *DeliveryRequest
 	// MaxRetries is the configured automatic steward retry cap.
 	MaxRetries int
 	// Prompt is the system timeline and follow-up instructions entry added as
@@ -226,6 +227,14 @@ func (s *Store) StewardRequeue(ctx context.Context, listed Ticket, request Stewa
 	var updated Ticket
 	var requeued bool
 	err := s.inTx(ctx, func(tx querier) error {
+		if d := request.Delivery; d != nil {
+			if d.Action != "repair" {
+				return ErrDeliveryHeld
+			}
+			if err := s.lockDelivery(ctx, tx, *d); err != nil {
+				return err
+			}
+		}
 		ticket, err := s.loadTicketForUpdate(ctx, tx, listed.ID)
 		if err != nil {
 			return err
@@ -252,6 +261,14 @@ func (s *Store) StewardRequeue(ctx context.Context, listed Ticket, request Stewa
 			return nil
 		}
 		now := s.now()
+		if d := request.Delivery; d != nil {
+			if listed.Shipping != ticket.Shipping {
+				return ErrDeliveryHeld
+			}
+			if err := s.reserveDelivery(ctx, tx, *d, ticket, now); err != nil {
+				return err
+			}
+		}
 		if err = insertEntry(ctx, tx, ticket.ID, EntryCI, authorMachinist, request.Prompt, nil, now); err != nil {
 			return err
 		}

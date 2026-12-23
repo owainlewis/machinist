@@ -19,6 +19,8 @@ var errShippingStopped = errors.New("job is no longer shipping")
 // guardedPull wraps ship.GitHub so Merge and UpdateBranch re-verify that the
 // job is still waiting to ship on the same generation before mutating GitHub.
 type guardedPull struct {
+	engine  *Engine
+	watch   ship.Watch
 	inner   ship.GitHub
 	store   *tickets.Store
 	ticket  tickets.Ticket
@@ -51,9 +53,30 @@ func (g *guardedPull) checkStillShipping(ctx context.Context) error {
 	return nil
 }
 
+func (g *guardedPull) authorize(ctx context.Context, action string) (*tickets.DeliveryRequest, error) {
+	if g.engine == nil || g.engine.Supervise == nil {
+		return nil, nil
+	}
+	d, err := g.engine.Supervise(ctx, g.ticket, g.watch, action)
+	if err != nil && !errors.Is(err, tickets.ErrDeliveryHeld) {
+		return nil, &ship.TransientError{Err: err}
+	}
+	return d, err
+}
+
 func (g *guardedPull) Merge(ctx context.Context, head string) (string, error) {
 	if err := g.checkStillShipping(ctx); err != nil {
 		return "", err
+	}
+	d, err := g.authorize(ctx, "merge")
+	if err != nil {
+		return "", err
+	}
+	if d != nil {
+		if g.engine.MergeDelivery == nil || head == "" || d.Head != head {
+			return "", tickets.ErrDeliveryHeld
+		}
+		return g.engine.MergeDelivery(ctx, g.ticket, *d)
 	}
 	return g.inner.Merge(ctx, head)
 }
@@ -61,6 +84,13 @@ func (g *guardedPull) Merge(ctx context.Context, head string) (string, error) {
 func (g *guardedPull) UpdateBranch(ctx context.Context) error {
 	if err := g.checkStillShipping(ctx); err != nil {
 		return err
+	}
+	d, err := g.authorize(ctx, "update")
+	if err != nil {
+		return err
+	}
+	if d != nil {
+		return tickets.ErrDeliveryHeld
 	}
 	return g.inner.UpdateBranch(ctx)
 }
@@ -233,7 +263,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		// merging, while still failing the job if a check fails.
 		watchForLook.Hold = "auto-merge is off"
 	}
-	guarded := &guardedPull{inner: e.PullRequests(ticket.Repo, number), store: e.Store, ticket: ticket}
+	guarded := &guardedPull{engine: e, watch: watchForLook, inner: e.PullRequests(ticket.Repo, number), store: e.Store, ticket: ticket}
 	look, err := ship.LookOnce(ctx, guarded, watchForLook, e.now())
 	if guarded.stopped || errors.Is(err, errShippingStopped) {
 		return nil
@@ -254,13 +284,27 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	}
 	if look.Steward != nil {
 		maxRetries := e.stewardRetries()
+		var delivery *tickets.DeliveryRequest
+		if maxRetries > 0 && ticket.StewardRetries < maxRetries {
+			delivery, err = guarded.authorize(ctx, "repair")
+			if errors.Is(err, tickets.ErrDeliveryHeld) {
+				maxRetries = 0
+				look.Message += " Project Maintainer held repair for review."
+			} else if err != nil {
+				return err
+			}
+		}
 		if maxRetries > 0 && ticket.StewardRetries < maxRetries {
 			attempt := ticket.StewardRetries + 1
 			prompt := stewardPrompt(ticket.Repo, number, attempt, maxRetries, ticket.BaseBranch, look.Steward)
 			_, requeued, err := e.Store.StewardRequeue(ctx, ticket, tickets.StewardRequeueRequest{
+				Delivery:   delivery,
 				MaxRetries: maxRetries,
 				Prompt:     prompt,
 			})
+			if errors.Is(err, tickets.ErrDeliveryHeld) {
+				return e.setShipping(ctx, ticket, tickets.Shipped{Message: "Project Maintainer held a duplicate or over-budget repair.", At: e.now(), Failed: true})
+			}
 			if err != nil {
 				return err
 			}

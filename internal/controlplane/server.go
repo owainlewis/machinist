@@ -55,6 +55,7 @@ type Server struct {
 	intake              *sources.Intake
 	schedule            *sources.Schedule
 	regressionTransport http.RoundTripper
+	deliveryTransport   http.RoundTripper
 	observeQueue        func(context.Context, string) ([]ghclient.QueueItem, error)
 	scanMu              sync.Mutex
 	scans               map[string]context.CancelFunc
@@ -302,6 +303,8 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 			return nil, err
 		}
 	}
+	ticketEngine.Supervise = server.supervise
+	ticketEngine.MergeDelivery = server.mergeDelivery
 	schedule.Observe = server.observeDue
 	return server, nil
 }

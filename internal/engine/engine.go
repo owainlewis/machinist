@@ -101,6 +101,10 @@ type Options struct {
 	// PullRequests reaches one pull request on GitHub, to wait for its checks
 	// and merge it. Without it, a pull request a run hands over stays open.
 	PullRequests PullRequests
+	// Supervise only narrows PR Steward and shipping actions. A nil request
+	// leaves existing independent repositories on the ordinary watcher.
+	Supervise     func(context.Context, tickets.Ticket, ship.Watch, string) (*tickets.DeliveryRequest, error)
+	MergeDelivery func(context.Context, tickets.Ticket, tickets.DeliveryRequest) (string, error)
 	// Reviews, when set, reads who reviewed a pull request once it merges,
 	// for the dashboard.
 	Reviews ReviewReader

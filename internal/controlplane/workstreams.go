@@ -163,7 +163,10 @@ func (s *Server) observeOne(ctx context.Context, w config.Workstream) error {
 		return tickets.ErrStreamChanged
 	}
 	items, err := s.readQueue(read, w, token)
-	if err == nil && w.Mode == "maintain" {
+	if err == nil && w.Mode == "maintain" && w.Delivery.Enabled() {
+		err = s.reconcileDelivery(read, w, token)
+	}
+	if err == nil && w.Mode == "maintain" && w.Regression.Valid() {
 		err = s.maintainRegression(read, w, token, items)
 	}
 	if errors.Is(read.Err(), context.Canceled) || errors.Is(err, tickets.ErrStreamChanged) {
@@ -180,6 +183,8 @@ func (s *Server) observeOne(ctx context.Context, w config.Workstream) error {
 		failure = "GitHub read timed out. Check connectivity and queue size"
 	case ghclient.IsRateLimit(err):
 		failure = "GitHub rate limit reached"
+	case errors.Is(err, tickets.ErrDeliveryHeld):
+		failure = "Unable to confirm a pending pull request action"
 	case errors.Is(err, errRegression):
 		failure = "Regression evidence unavailable or action unconfirmed. Check workflow, App permissions and issue history"
 	case errors.Is(err, ghclient.ErrIncompleteQueue):

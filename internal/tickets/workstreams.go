@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
@@ -30,6 +31,7 @@ type Observation struct {
 	Decision string `json:"decision"`
 }
 type StreamEvent struct {
+	Delivery   *Delivery     `json:"delivery,omitempty"`
 	Regression *Regression   `json:"regression,omitempty"`
 	At         time.Time     `json:"at"`
 	Kind       string        `json:"kind"`
@@ -118,6 +120,11 @@ func (s *Store) ConfigureWorkstreams(ctx context.Context, defs []config.Workstre
 			}
 			if err := s.cancelSuperseded(ctx, q, w.Name, nil); err != nil {
 				return err
+			}
+			if w.Delivery.Enabled() {
+				if _, err := q.ExecContext(ctx, `INSERT INTO delivery_repositories(repo,name) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET name=excluded.name`, strings.ToLower(w.Repo), w.Name); err != nil {
+					return err
+				}
 			}
 			if err := streamEvent(ctx, q, w, StreamEvent{Kind: "configured", At: s.now(), Objective: w.Objective}); err != nil {
 				return err

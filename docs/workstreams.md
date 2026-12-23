@@ -162,3 +162,59 @@ the same failed revision. It sends no request to GitHub. Resume separately.
 
 Keep the original workstream name while a report is outstanding. A second
 name for that repository cannot take over a pending incident.
+
+## Supervise owned pull requests
+
+A delivery policy narrows what the existing PR watcher and PR Steward may do
+on a connected repository. It can run independently of the regression check.
+Use a GitHub App and trusted pipelines. Only enroll repositories whose
+protected default branch and App permissions you control.
+
+```yaml
+mode: maintain
+delivery:
+  repair: true
+  merge: true
+  policy_blob: "0123456789abcdef0123456789abcdef01234567"
+  internal_only: false
+```
+
+**Enrollment persists.** This applies to every job shipping a PR on that
+repository, including existing watches. Removing the definition or switching
+off delivery holds automatic writes. Restore the policy and resume to permit
+new actions. Repositories never enrolled in delivery retain normal behavior.
+Existing jobs remain independently owned. Observe-only investigations never
+receive repository tokens. A repair uses the existing trusted job and runner
+credentials. Pausing requests cancellation and cannot recall an in-flight
+push or revoke a token already delivered.
+
+The active definition needs a recent complete scan. The controller verifies
+the App authored the PR on the job's exact branch and head in the target
+repository. Contributor PRs stay advisory. A repair is subject to the existing
+steward retry budget and can run once per head. Automatic branch updates
+are held because they change the reviewed revision.
+
+For merge, set `github.auto_merge: true` explicitly and pin the Git blob ID of
+`.machinist/merge-policy.md` on the default branch. Use a trusted reviewer,
+the repository policy, and `machinist merge --require-gate` on the reviewed
+checkout. The updated runner checks the head and deterministic tripwire.
+A missing proof, denied gate or verdict other than accepted and low-risk
+approval stops shipping. A changed base requires a fresh review.
+
+Give the App read access to administration, checks, statuses, pull requests
+and contents. Only the merge request uses a separate Contents write token.
+Require classic branch protection with enforcement for admins, strict
+required status checks, conversation resolution and stale approval dismissal.
+The controller checks all visible checks, review threads and latest reviews.
+Missing data or more than 100 entries in a connection holds the merge.
+Require at least one current human approval from a reviewer with push access.
+Only set `internal_only: true` for a team-controlled repository without
+external contributors. That assertion permits a policy without required human
+review only if GitHub confirms a private repository with forks disabled,
+no existing forks and no protected-branch review requirement.
+
+The controller submits a squash merge for the exact head. It never requests
+a branch deletion or queues an eventual merge. A durable reservation prevents
+repeat requests. A later scan reconciles an unconfirmed result against the
+GitHub merge actor and commit. History distinguishes external actions, merges
+with human approval, merges without that approval and uncertain outcomes.
