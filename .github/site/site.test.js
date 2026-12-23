@@ -168,9 +168,10 @@ test('public identity matches the web app: Inter, Heroku purple and the stacked-
   assert.match(source, /<meta name="color-scheme" content="dark">/);
   assert.doesNotMatch(source, /technical-drawings|fonts\.googleapis\.com|machinist-bot/);
   assert.doesNotMatch(styles, /Manrope|Newsreader|#1d6683/);
-  assert.match(mark, /#6e49c9/);
+  assert.match(mark, /fill="#fff"/);
+  assert.match(mark, /fill="#000"/);
   assert.match(socialCard, /width="1200" height="630"/);
-  assert.match(socialCard, /#6e49c9/);
+  assert.ok(socialCard.includes(mark.trim().split('\n').slice(1, -1).map(line => '  ' + line).join('\n')), 'social card embeds the same monochrome mark');
 });
 
 test('the site, README, web app and social card all use the same stacked-runs mark', async () => {
@@ -178,8 +179,14 @@ test('the site, README, web app and social card all use the same stacked-runs ma
   const favicon = await read('./favicon.svg');
   assert.equal(await read('../assets/machinist-mark.svg'), favicon, 'README mark matches the site favicon');
   assert.equal(await read('../../internal/controlplane/web/public/favicon.svg'), favicon, 'web app favicon matches the site favicon');
-  for (const [name, text] of [['favicon', favicon], ['site', await rendered('index.html')], ['web app', await read('../../internal/controlplane/web/src/components/ui/brand.jsx')], ['social card', await read('./social-card.svg')]]) {
+  const site = await rendered('index.html');
+  const app = await read('../../internal/controlplane/web/src/components/ui/brand.jsx');
+  assert.equal(site.match(/<img class="brand-mark" src="\/favicon\.svg"/g)?.length, 2, 'header and footer share the site favicon');
+  assert.match(app, /<img className="brand-mark" src="\/favicon\.svg"/);
+  for (const [name, text] of [['favicon', favicon], ['social card', await read('./social-card.svg')]]) {
     for (const bar of bars) assert.ok(text.includes(bar), `${name} draws the bar at ${bar}`);
+  }
+  for (const [name, text] of [['site', site], ['web app', app], ['favicon', favicon], ['social card', await read('./social-card.svg')]]) {
     assert.doesNotMatch(text, /aria-hidden="true">M</, `${name} no longer uses the letter M`);
   }
 });

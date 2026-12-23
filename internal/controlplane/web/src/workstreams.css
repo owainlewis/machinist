@@ -23,8 +23,8 @@
 .stream-brief dt { margin-bottom: 3px; font-size: 12px; color: var(--muted-foreground); }
 .stream-tabs { display: flex; flex-wrap: wrap; gap: 16px; border-bottom: 1px solid var(--border); margin-bottom: -18px; }
 .stream-tabs button { padding: 8px 2px 12px; border-bottom: 2px solid transparent; color: var(--muted-foreground); font-weight: 500; }
-.stream-tabs button[aria-pressed="true"] { color: var(--foreground); border-color: var(--primary); }
-.stream-tabs button:hover, .stream-subject a:hover, .stream-events summary:hover { color: var(--primary); }
+.stream-tabs button[aria-pressed="true"] { color: var(--foreground); border-color: var(--accent); }
+.stream-tabs button:hover, .stream-subject a:hover, .stream-events summary:hover { color: var(--accent); }
 .streams .empty { margin-top: 18px; }
 .stream-subject { display: grid; grid-template-columns: 18px 1.5fr 1fr; gap: 12px; padding: 16px 4px; border-bottom: 1px solid var(--border); }
 .stream-subject svg { margin-top: 2px; }
@@ -61,7 +61,7 @@
 .stream-policy summary { cursor: pointer; }
 .stream-events > li > div.stream-report { display: block; }
 .stream-report p { margin-top: 5px; }
-.stream-report a, .stream-policy a:hover, .stream-policy summary:hover { color: var(--primary); }
+.stream-report a, .stream-policy a:hover, .stream-policy summary:hover { color: var(--accent); }
 
 .stream-outcomes { font-variant-numeric: tabular-nums; border-bottom: 1px solid var(--border); padding-bottom: 16px; font-size: 12.5px; color: var(--muted-foreground); }
 .stream-outcomes strong { font-size: 11px; font-weight: 500; }
@@ -70,7 +70,7 @@
 .stream-outcomes summary { cursor: pointer; list-style: none; }
 .stream-outcomes summary::-webkit-details-marker { display: none; }
 .stream-outcomes summary b::after { content: "⌄"; font-size: 13px; margin-left: 6px; color: var(--muted-foreground); }
-.stream-outcomes summary:hover b, .stream-outcomes a, .stream-delivery a { color: var(--primary); }
+.stream-outcomes summary:hover b, .stream-outcomes a, .stream-delivery a { color: var(--accent); }
 .stream-outcomes p { display: flex; flex-wrap: wrap; gap: 4px 9px; margin-top: 6px; max-height: 140px; overflow: auto; }
 @media (max-width: 820px) {
   .stream-outcomes > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -78,7 +78,7 @@
 
 .stream-quality { font-size: 12.5px; color: var(--muted-foreground); border-bottom: 1px solid var(--border); padding-bottom: 16px; }
 .stream-quality summary { cursor: pointer; line-height: 1.8; }
-.stream-quality summary:hover strong, .stream-quality a { color: var(--primary); }
+.stream-quality summary:hover strong, .stream-quality a { color: var(--accent); }
 .stream-quality strong { color: var(--foreground); font-weight: 500; }
 .stream-quality span { display: inline-block; margin-right: 16px; }
 .stream-quality strong { margin-right: 16px; }
