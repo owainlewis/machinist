@@ -305,3 +305,34 @@ func (s *Store) readInvestigations(ctx context.Context, v *Workstream, detail bo
 	}
 	return rows.Err()
 }
+
+// EligibleInvestigations fences dispatch on a replica that has not yet
+// reconciled its local definitions with the leader. A later pause or reload
+// cancels the queued rows under the same ticket locks as ClaimRun.
+func (s *Store) EligibleInvestigations(ctx context.Context, defs []config.Workstream) (map[string]bool, error) {
+	revisions := map[string]string{}
+	for _, w := range defs {
+		if w.Investigator != "" && w.Mode == "observe" {
+			revisions[w.Name] = w.Revision()
+		}
+	}
+	ids := map[string]bool{}
+	if len(revisions) == 0 {
+		return ids, nil
+	}
+	rows, err := s.q().QueryContext(ctx, `SELECT t.id,w.name,w.revision FROM runs r JOIN tickets t ON r.ticket_id=t.id JOIN workstream_investigations i ON i.ticket_id=t.id JOIN workstreams w ON w.name=i.name WHERE r.status=? AND t.state=? AND w.paused=0 AND w.revision<>''`, RunQueued, StateWorking)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name, revision string
+		if err = rows.Scan(&id, &name, &revision); err != nil {
+			return nil, err
+		}
+		if revisions[name] == revision {
+			ids[id] = true
+		}
+	}
+	return ids, rows.Err()
+}

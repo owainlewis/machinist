@@ -464,13 +464,16 @@ func EffectiveRunsOn(preset factory.Preset, ticketRunsOn []string) []string {
 // (an empty runs_on matches any runner). A probed runner, one that said which
 // harnesses it has, also gets only jobs whose preset's agents it can run.
 func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, labels []string, probed bool) (*runner.RunRequest, error) {
+	if slices.Contains(harnesses, protocol.InvestigationHarness) {
+		return nil, nil
+	}
 	e.mu.RLock()
 	current := e.snapshotLocked()
 	pinned := maps.Clone(e.pinned)
 	e.mu.RUnlock()
 	accept := func(ticket tickets.Ticket) bool {
 		if ticket.Workstream != "" {
-			return probed && len(ticket.RunsOn) > 0 && HasAll(labels, ticket.RunsOn) && HasAll(harnesses, []string{protocol.InvestigationHarness, ticket.Harness})
+			return false
 		}
 		cfg := current
 		if pin, ok := pinned[ticket.ID]; ok && pin.updatedAt.Equal(ticket.UpdatedAt) {
@@ -498,9 +501,6 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, label
 	}
 	if claim == nil {
 		return e.assignScorer(ctx, runnerName, harnesses, probed, current)
-	}
-	if claim.Ticket.Workstream != "" {
-		return investigationRequest(claim), nil
 	}
 	cfg := e.takeConfigForTicket(claim.Ticket.ID, claim.QueuedUpdatedAt)
 	preset, ok := cfg.factory.Preset(claim.Ticket.Agent)

@@ -39,21 +39,32 @@ func TestInvestigationRunner(t *testing.T) {
 	must(e.Store.FinishScan(ctx, w, claim, items, ""))
 	must(e.Store.AdmitInvestigations(ctx, w))
 	must(e.Tick(ctx))
-	offers := []string{"steps", "codex", protocol.InvestigationHarness}
+	offers := []string{"codex", protocol.InvestigationHarness}
+	defs := []config.Workstream{w}
 	labels := []string{"sandbox"}
 	for _, tc := range []struct {
 		h, l []string
 		p    bool
-	}{{offers[:2], labels, true}, {offers, nil, true}, {offers, labels, false}, {offers[2:], labels, true}} {
-		r, err := e.Assign(ctx, "unsafe", tc.h, tc.l, tc.p)
+	}{{offers[:1], labels, true}, {offers, nil, true}, {offers, labels, false}, {offers[1:], labels, true}} {
+		r, err := e.AssignInvestigation(ctx, "unsafe", protocol.PollRequest{Harnesses: tc.h, Labels: tc.l, Probed: tc.p}, defs)
 		must(err)
 		if r != nil {
 			t.Fatal("unsafe placement")
 		}
 	}
+	poll := protocol.PollRequest{Harnesses: offers, Labels: labels, Probed: true}
+	changed := w
+	changed.Objective = "other"
+	for _, local := range [][]config.Workstream{nil, {changed}} {
+		r, err := e.AssignInvestigation(ctx, "replica", poll, local)
+		must(err)
+		if r != nil {
+			t.Fatal("stale replica claimed an investigation")
+		}
+	}
 	pull := func() *runner.RunRequest {
 		t.Helper()
-		r, err := e.Assign(ctx, "worker", offers, labels, true)
+		r, err := e.AssignInvestigation(ctx, "worker", poll, defs)
 		must(err)
 		if r == nil || r.GitHubToken != "" || r.Repository != "" || len(r.Steps) != 1 || r.Steps[0].Run != "machinist agent triage" || !strings.Contains(r.Prompt, w.Objective) || !strings.Contains(r.Prompt, w.Revision()) || !strings.Contains(r.Prompt, "Cache regression") {
 			t.Fatalf("request: %+v", r)
@@ -121,5 +132,20 @@ func TestInvestigationRunner(t *testing.T) {
 	must(err)
 	if ticket.State != tickets.StateCancelled {
 		t.Fatal("late result after pause")
+	}
+}
+
+func TestInvestigationPoolRejectsCheckout(t *testing.T) {
+	e := newEngine(t)
+	ctx := t.Context()
+	newTicket(t, e, "api")
+	if err := e.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if req, err := e.Assign(ctx, "dedicated", []string{"steps", protocol.InvestigationHarness, "codex"}, nil, true); err != nil || req != nil {
+		t.Fatalf("claimed ordinary job: %+v, %v", req, err)
+	}
+	if req := assignRun(t, e); req.Repository != "owner/repo" {
+		t.Fatalf("normal job %+v", req)
 	}
 }
