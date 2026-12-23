@@ -3,9 +3,11 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -66,4 +68,22 @@ func (e *Engine) completeInvestigation(ctx context.Context, run tickets.Run, c p
 		return decide(status, result.Report, reason, nil)
 	})
 	return err
+}
+
+// AssignInvestigation never offers a general pipeline or scorer to a dedicated runner.
+func (e *Engine) AssignInvestigation(ctx context.Context, name string, poll protocol.PollRequest, defs []config.Workstream) (*runner.RunRequest, error) {
+	if !poll.Probed || !slices.Contains(poll.Harnesses, protocol.InvestigationHarness) || slices.Contains(poll.Harnesses, protocol.StepsHarness) {
+		return nil, nil
+	}
+	ids, err := e.Store.EligibleInvestigations(ctx, defs)
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	claim, err := e.Store.ClaimRun(ctx, name, []string{protocol.InvestigationHarness}, e.now().Add(LeaseDuration), func(t tickets.Ticket) bool {
+		return ids[t.ID] && t.Workstream != "" && len(t.RunsOn) > 0 && HasAll(poll.Labels, t.RunsOn) && slices.Contains(poll.Harnesses, t.Harness)
+	})
+	if err != nil || claim == nil {
+		return nil, err
+	}
+	return investigationRequest(claim), nil
 }

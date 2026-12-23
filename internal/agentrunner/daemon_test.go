@@ -940,3 +940,18 @@ func TestRetryBoundsAndNonRetryableErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestInvestigationRunnerOffers(t *testing.T) {
+	d := Daemon{config: config.Runner{Investigations: true, Labels: []string{"sandbox"}, Docker: &config.Docker{Network: "isolated", ProxyURL: "http://egress:3128"}}}
+	if p := d.pollRequest(); !p.Probed || strings.Join(p.Harnesses, ",") != protocol.InvestigationHarness {
+		t.Fatalf("failed probe offered general work: %+v", p)
+	}
+	d.installed = []string{"codex"}
+	if p := d.pollRequest(); strings.Join(p.Harnesses, ",") != protocol.InvestigationHarness+",codex" {
+		t.Fatalf("dedicated runner: %+v", p)
+	}
+	d.config.Investigations = false
+	if p := d.pollRequest(); strings.Join(p.Harnesses, ",") != "steps,codex" {
+		t.Fatalf("ordinary runner: %+v", p)
+	}
+}

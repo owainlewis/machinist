@@ -13,6 +13,7 @@ import (
 	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/protocol"
+	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -21,7 +22,7 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, tokenName string) 
 	if !decodeJSON(w, r, maxRequestBytes, &request) {
 		return
 	}
-	if slices.Contains(request.Harnesses, protocol.InvestigationHarness) && (!request.Probed || !(request.Kind == "docker" || strings.HasPrefix(request.Kind, "docker ("))) {
+	if slices.Contains(request.Harnesses, protocol.InvestigationHarness) && (slices.Contains(request.Harnesses, protocol.StepsHarness) || !request.Probed || !(request.Kind == "docker" || strings.HasPrefix(request.Kind, "docker ("))) {
 		writeError(w, http.StatusBadRequest, errors.New("investigations require a Docker runner with known harnesses"))
 		return
 	}
@@ -34,7 +35,13 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, tokenName string) 
 		writeRunError(w, err)
 		return
 	}
-	run, err := s.engine.Assign(r.Context(), tokenName, request.Harnesses, labels, request.Probed)
+	var run *runner.RunRequest
+	if slices.Contains(request.Harnesses, protocol.InvestigationHarness) {
+		request.Labels = labels
+		run, err = s.engine.AssignInvestigation(r.Context(), tokenName, request, s.state().config.Workstreams)
+	} else {
+		run, err = s.engine.Assign(r.Context(), tokenName, request.Harnesses, labels, request.Probed)
+	}
 	if err != nil {
 		writeRunError(w, err)
 		return
@@ -145,6 +152,9 @@ func missingHarnesses(online []tickets.Runner, needs []string) []string {
 func missingRequirements(online []tickets.Runner, needsHarnesses, needsLabels []string) (fewestH, fewestL []string) {
 	bestTotal := -1
 	for _, runner := range online {
+		if slices.Contains(runner.Harnesses, protocol.InvestigationHarness) && !slices.Contains(needsHarnesses, protocol.InvestigationHarness) {
+			continue
+		}
 		var missingL []string
 		for _, label := range needsLabels {
 			if !slices.Contains(runner.Labels, label) {

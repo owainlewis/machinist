@@ -37,6 +37,7 @@ type queuePage struct {
 	} `json:"pageInfo"`
 	Nodes []struct {
 		QueueItem
+		IsDraft *bool `json:"isDraft"`
 		Commits struct {
 			Nodes []struct {
 				Commit struct {
@@ -111,9 +112,10 @@ func (c *Client) OpenQueue(ctx context.Context, repo string) ([]QueueItem, error
 				item.Kind = "issue"
 				if kind == "pullRequests" {
 					item.Kind = "pr"
-					if item.Head == "" || len(node.Commits.Nodes) != 1 || node.Commits.Nodes[0].Commit.OID != item.Head {
+					if node.IsDraft == nil || item.Head == "" || len(node.Commits.Nodes) != 1 || node.Commits.Nodes[0].Commit.OID != item.Head {
 						return nil, ErrIncompleteQueue
 					}
+					item.Draft = *node.IsDraft
 					if rollup := node.Commits.Nodes[0].Commit.Rollup; rollup != nil {
 						item.Checks = rollup.State
 					}

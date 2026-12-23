@@ -68,7 +68,8 @@ control plane and review the changed definition before resuming it. Keep these
 fields absent for scans alone.
 
 Set `investigations: true` and `labels: [isolated]` in the trusted Docker
-runner's `runner.yaml`. Configure a clean image, a dedicated `docker.network`
+runner's `runner.yaml`. This pool takes only investigations. A failed image
+probe leaves the runner idle. Configure a clean image, a dedicated `docker.network`
 and a credential-free `docker.proxy_url`. Restrict that network outside
 Machinist to allow only the model provider through the proxy. Block access to
 the host, cloud metadata, GitHub and internal services. A network name cannot
