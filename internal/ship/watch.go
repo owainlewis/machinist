@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,9 +77,9 @@ type Watch struct {
 	// Since is when the wait began for checks to appear, or for the branch
 	// update in OldHead to show.
 	Since time.Time `json:"since"`
-	// Seen are the checks that passed before the last branch update. Each
-	// must come back on the new head before the pull request may merge, or a
-	// look that sees none would merge without CI.
+	// Seen are checks expected on the watched head: those that passed before
+	// the last branch update, or that were observed during a retry cooldown.
+	// Each must be present before the pull request may merge.
 	Seen []string `json:"seen,omitempty"`
 	// OldHead is the head commit before the last branch update. Until GitHub
 	// reports a new head, gh still shows the old head's passed checks.
@@ -95,6 +94,9 @@ type Watch struct {
 	// BaseBranch is the pull request's custom target base branch, or empty
 	// when targeting the repository's default branch.
 	BaseBranch string `json:"base_branch,omitempty"`
+	// RetryAfter is the earliest time PR Steward may spend another agent run.
+	// It is persisted in the shipping watch, so a restart does not reset it.
+	RetryAfter time.Time `json:"retry_after,omitzero"`
 	// UnknownSince is when LookOnce first waited on GitHub reporting
 	// MergeStateStatus == "UNKNOWN" after checks had passed.
 	UnknownSince time.Time `json:"unknown_since,omitzero"`
@@ -195,8 +197,11 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	if watch.Head != "" && pr.HeadRefOid != watch.Head {
 		return leaveOpen(pr, "the branch has commits pushed after the review"), nil
 	}
+	if watch.Head == "" {
+		watch.Head = pr.HeadRefOid
+	}
 	if pr.MergeStateStatus == "DIRTY" {
-		return mergeConflict(pr, baseConflictMessage(watch.BaseBranch)), nil
+		return mergeConflict(pr, watch, baseConflictMessage(watch.BaseBranch)), nil
 	}
 	checks, err := github.Checks(ctx)
 	if err != nil {
@@ -204,26 +209,37 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	}
 	names := make([]string, len(checks))
 	pending := 0
+	var failed *CheckFailedError
 	for i, check := range checks {
 		names[i] = check.Name
 		switch check.Bucket {
 		case "fail", "cancel":
-			failed := &CheckFailedError{Check: check.Name, Link: check.Link}
-			return Look{
-				Outcome: CheckFailed,
-				Message: fmt.Sprintf("Left open: %s. %s", failed.Error(), pr.URL),
-				Log:     failed.Error(),
-				Steward: &Steward{
-					Reason: StewardCheckFailed,
-					Check:  check.Name,
-					Link:   check.Link,
-					Detail: failed.Error(),
-					PRURL:  pr.URL,
-				},
-			}, nil
+			if failed == nil {
+				failed = &CheckFailedError{Check: check.Name, Link: check.Link}
+			}
 		case "pending":
 			pending++
 		}
+	}
+	if failed != nil || !watch.RetryAfter.IsZero() {
+		// While waiting for a retry, a check that disappears is not a
+		// passing check. Remember every check observed on this head.
+		watch.Seen = append(watch.Seen, absent(names, watch.Seen)...)
+	}
+	if failed != nil {
+		return Look{
+			Outcome: CheckFailed,
+			Watch:   watch,
+			Message: fmt.Sprintf("Left open: %s. %s", failed.Error(), pr.URL),
+			Log:     failed.Error(),
+			Steward: &Steward{
+				Reason: StewardCheckFailed,
+				Check:  failed.Check,
+				Link:   failed.Link,
+				Detail: failed.Error(),
+				PRURL:  pr.URL,
+			},
+		}, nil
 	}
 	missing := absent(watch.Seen, names)
 	switch {
@@ -277,7 +293,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			return leaveOpen(pr, "the branch has commits pushed after the review"), nil
 		}
 		if pr.MergeStateStatus == "DIRTY" {
-			return mergeConflict(pr, baseConflictMessage(watch.BaseBranch)), nil
+			return mergeConflict(pr, watch, baseConflictMessage(watch.BaseBranch)), nil
 		}
 		if pr.MergeStateStatus == "UNKNOWN" {
 			return waitForMergeState(pr, watch, now), nil
@@ -307,6 +323,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 			}
 			pr = latest
 			result := leaveOpen(pr, updateDetail)
+			result.Watch = watch
 			result.Steward = &Steward{
 				Reason: StewardMergeConflict,
 				Detail: err.Error(),
@@ -351,8 +368,9 @@ func leaveOpen(pr PullRequest, reason string) Look {
 	return Look{Outcome: LeftOpen, Message: fmt.Sprintf("Left open: %s. %s", reason, pr.URL), Log: "left open: " + reason}
 }
 
-func mergeConflict(pr PullRequest, detail string) Look {
+func mergeConflict(pr PullRequest, watch Watch, detail string) Look {
 	result := leaveOpen(pr, detail)
+	result.Watch = watch
 	result.Steward = &Steward{
 		Reason: StewardMergeConflict,
 		Detail: detail,
@@ -378,8 +396,7 @@ func (err *CheckFailedError) Error() string {
 	return fmt.Sprintf("check %q failed", err.Check)
 }
 
-// missingChecksError names checks seen before a branch update that never
-// started on the updated branch.
+// missingChecksError names expected checks that are missing from the watched head.
 type missingChecksError struct{ Checks []string }
 
 func (err *missingChecksError) Error() string {
@@ -387,15 +404,21 @@ func (err *missingChecksError) Error() string {
 	for i, name := range err.Checks {
 		quoted[i] = strconv.Quote(name)
 	}
-	return fmt.Sprintf("the checks %s did not start on the updated branch", strings.Join(quoted, ", "))
+	return fmt.Sprintf("the checks %s are missing from the watched head", strings.Join(quoted, ", "))
 }
 
-// absent returns the names in want that are not in have.
+// absent returns the names in want that are missing from have, counting duplicates.
 func absent(want, have []string) []string {
+	remaining := make(map[string]int, len(have))
+	for _, name := range have {
+		remaining[name]++
+	}
 	var missing []string
 	for _, name := range want {
-		if !slices.Contains(have, name) {
+		if remaining[name] == 0 {
 			missing = append(missing, name)
+		} else {
+			remaining[name]--
 		}
 	}
 	return missing

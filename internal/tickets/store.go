@@ -2267,12 +2267,12 @@ func (s *Store) TicketsAwaitingRun(ctx context.Context) ([]Ticket, error) {
 	return tickets, rows.Err()
 }
 
-// turnsSinceHuman counts agent runs since the last input entry (human input or
-// automatic PR Steward requeue). Input not yet given to a run means none have
-// happened since.
+// turnsSinceHuman counts agent runs since the last request or human input.
+// Automatic CI entries must not replenish this budget. Human input not yet
+// given to a run means none have happened since.
 func turnsSinceHuman(ctx context.Context, q querier, ticketID string) (int, error) {
 	var consumed sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT consumed_by_run FROM ticket_entries WHERE ticket_id=? AND kind IN (?,?,?,?) ORDER BY id DESC LIMIT 1`, ticketID, EntryRequest, EntryComment, EntryReview, EntryCI).Scan(&consumed)
+	err := q.QueryRowContext(ctx, `SELECT consumed_by_run FROM ticket_entries WHERE ticket_id=? AND kind IN (?,?,?) ORDER BY id DESC LIMIT 1`, ticketID, EntryRequest, EntryComment, EntryReview).Scan(&consumed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}

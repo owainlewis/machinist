@@ -621,14 +621,18 @@ of immediately failing or abandoning it:
 - Up to `github.steward_retries` times per job (default `2`, `0` disables, max `5`, persisted
   in the database across control-plane restarts), the control plane clears the old check watch,
   records a timeline entry naming the failed check or conflict, and requeues a follow-up run on
-  the **same branch**.
+  the **same branch**. Agent runs also share a single attempt limit with
+  lost-runner recovery: three total runs per human request by default
+  (or one plus a higher configured Steward allowance when stewardship is used).
+  A CI follow-up never resets this limit; a new human request does.
+- A failed check or merge conflict must persist through a backoff before a retry: 5 minutes, then 15, 45 and at most 60 minutes. Machinist keeps polling in the meantime, without occupying a runner, and only requeues if repair is still needed. The cooldown survives restarts.
 - The follow-up prompt tells the agent to fetch `origin`, merge the job's target base ref (`origin/<base_branch>` when `base_branch` is set, or `origin/HEAD` otherwise), resolve any
   conflicts, inspect and fix the failing check, run local checks, and commit on the branch so
   the run pushes the update and re-runs `merge-gate` (and `review`, when configured).
 - **Safety guardrails:** PR Steward never runs if a person pushed commits to the branch after
   the last run's head commit, or if the pull request was already merged or closed.
 - **Metrics:** Automatic steward retries are not counted as human `reruns` touches in Dashboard
-  metrics. Once `github.steward_retries` is exhausted, Machinist falls back to marking the job
+  metrics. Once the shared attempt limit or `github.steward_retries` is exhausted, Machinist falls back to marking the job
   `failed` (on CI failure) or leaving the pull request open (on merge conflict) and notifies
   a person.
 

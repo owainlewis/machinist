@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -82,6 +83,20 @@ func checkPRs(t *testing.T, e *Engine) {
 	if err := e.CheckPRs(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// checkStewardRetry observes a failure, advances to its persisted cooldown,
+// then polls the actual PR again. No real sleeps.
+func checkStewardRetry(t *testing.T, e *Engine, ticketID string) {
+	t.Helper()
+	checkPRs(t, e)
+	got := ticketOf(t, e, ticketID)
+	var watch ship.Watch
+	if err := json.Unmarshal([]byte(got.Shipping), &watch); err != nil || watch.RetryAfter.IsZero() {
+		t.Fatalf("expected persisted retry cooldown: %s (%v)", got.Shipping, err)
+	}
+	e.now = func() time.Time { return watch.RetryAfter }
+	checkPRs(t, e)
 }
 
 // The run ends as soon as the pull request is handed over, so its runner slot
@@ -464,7 +479,7 @@ func TestPRStewardRequeuesFailedCheckAndMergesWithoutCountingHumanReruns(t *test
 	e.StewardRetries = 2
 
 	pull.checks = []ship.Check{{Name: "Linux checks", Bucket: "fail", Link: "https://ci.example.test/99"}}
-	checkPRs(t, e)
+	checkStewardRetry(t, e, ticket.ID)
 
 	got := ticketOf(t, e, ticket.ID)
 	if got.State != tickets.StateWorking || got.Shipping != "" || got.StewardRetries != 1 || got.PRNumber != 42 {
@@ -488,9 +503,10 @@ func TestPRStewardRequeuesFailedCheckAndMergesWithoutCountingHumanReruns(t *test
 		t.Fatalf("prompt = %q", run.Prompt)
 	}
 
-	// Steward run fixes the failure and hands off new head sha2.
+	// Steward run fixes the failure and hands off new head sha2. A fresh
+	// watch must not retain expectations for checks on the old agent head.
 	pull.pr.HeadRefOid = "sha2"
-	pull.checks = []ship.Check{{Name: "Linux checks", Bucket: "pass"}}
+	pull.checks = []ship.Check{{Name: "Replacement checks", Bucket: "pass"}}
 	completion := succeed(protocol.OutcomeNoChange, "Fixed failing check")
 	completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2"}
 	if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
@@ -508,6 +524,107 @@ func TestPRStewardRequeuesFailedCheckAndMergesWithoutCountingHumanReruns(t *test
 	}
 	if stats.Touches.Reruns != 0 || stats.Touches.Replies != 0 {
 		t.Fatalf("steward retries inflated human touches: %+v", stats.Touches)
+	}
+}
+
+// Losing a runner during a Steward repair must not start a new budget. At
+// the shared cap, a green PR can still merge and a red PR stays open for a
+// person without requeueing the agent.
+func TestPRStewardSharesAttemptLimitWithLostRunnerRecovery(t *testing.T) {
+	for _, bucket := range []string{"fail", "pass"} {
+		t.Run(bucket, func(t *testing.T) {
+			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+			e.StewardRetries = 2
+			pull.checks = []ship.Check{{Name: "test", Bucket: "fail"}}
+			checkStewardRetry(t, e, ticket.ID)
+
+			lost := assignRun(t, e)
+			if err := e.Complete(t.Context(), lost.RunID, protocol.Completion{State: tickets.RunCancelled}); err != nil {
+				t.Fatal(err)
+			}
+			last := assignRun(t, e)
+			pull.pr.HeadRefOid = "sha2"
+			pull.checks = []ship.Check{{Name: "test", Bucket: bucket}}
+			completion := succeed(protocol.OutcomeNoChange, "Tried repair")
+			completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2"}
+			if err := e.Complete(t.Context(), last.RunID, completion); err != nil {
+				t.Fatal(err)
+			}
+
+			checkPRs(t, e)
+			got := ticketOf(t, e, ticket.ID)
+			if bucket == "pass" {
+				if got.State != tickets.StateDone || got.PRState != tickets.PRMerged || len(pull.merged) != 1 {
+					t.Fatalf("last allowed attempt should still merge: %+v, merged=%v", got, pull.merged)
+				}
+				return
+			}
+			if got.State != tickets.StateFailed || got.PRState != tickets.PROpen || got.StewardRetries != 1 || got.Shipping != "" || len(pull.merged) != 0 {
+				t.Fatalf("spent shared budget should leave PR open: %+v, merged=%v", got, pull.merged)
+			}
+			if msg := lastMessage(t, e, ticket.ID); !strings.Contains(msg, "Stopped after 3 attempts") || !strings.Contains(msg, "test") {
+				t.Fatalf("message = %q", msg)
+			}
+			for range 3 {
+				checkPRs(t, e)
+				if err := e.Tick(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runs, err := e.Store.Runs(t.Context(), ticket.ID)
+			if err != nil || len(runs) != 3 {
+				t.Fatalf("runs = %+v, err = %v", runs, err)
+			}
+			if _, err := e.Store.Rerun(t.Context(), ticket.ID, "alice"); err != nil {
+				t.Fatal(err)
+			}
+			// A genuinely new human request gets a new budget and can run.
+			assignRun(t, e)
+		})
+	}
+}
+
+func TestPRStewardLostRunnersStopAtSharedAttemptLimit(t *testing.T) {
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e.StewardRetries = 2
+	pull.checks = []ship.Check{{Name: "test", Bucket: "fail"}}
+	checkStewardRetry(t, e, ticket.ID)
+	for range 2 {
+		run := assignRun(t, e)
+		if err := e.Complete(t.Context(), run.RunID, protocol.Completion{State: tickets.RunCancelled}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := ticketOf(t, e, ticket.ID)
+	runs, err := e.Store.Runs(t.Context(), ticket.ID)
+	if err != nil || len(runs) != 3 || got.State != tickets.StateFailed || got.PRNumber != 42 {
+		t.Fatalf("ticket = %+v, runs = %+v, err = %v", got, runs, err)
+	}
+}
+
+func TestPRStewardHigherExplicitRetryAllowanceHonored(t *testing.T) {
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e.StewardRetries = 5
+	pull.checks = []ship.Check{{Name: "test", Bucket: "fail"}}
+	for attempt := 1; attempt <= 5; attempt++ {
+		checkStewardRetry(t, e, ticket.ID)
+		run := assignRun(t, e)
+		head := "sha" + string(rune('1'+attempt))
+		pull.pr.HeadRefOid = head
+		completion := succeed(protocol.OutcomeNoChange, "Tried fix")
+		completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: head}
+		if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkPRs(t, e)
+	got := ticketOf(t, e, ticket.ID)
+	runs, err := e.Store.Runs(t.Context(), ticket.ID)
+	if err != nil || len(runs) != 6 || got.State != tickets.StateFailed || got.StewardRetries != 5 || got.PRState != tickets.PROpen {
+		t.Fatalf("ticket = %+v, runs = %+v, err = %v", got, runs, err)
 	}
 }
 
@@ -539,7 +656,7 @@ func TestPRStewardRequeuesMergeConflicts(t *testing.T) {
 			pull.checks = tc.checks
 			pull.updateErr = tc.updateErr
 
-			checkPRs(t, e)
+			checkStewardRetry(t, e, ticket.ID)
 
 			got := ticketOf(t, e, ticket.ID)
 			if got.State != tickets.StateWorking || got.Shipping != "" || got.StewardRetries != 1 {
@@ -582,7 +699,7 @@ func TestPRStewardExhaustionFallsBackToFailedOrLeftOpen(t *testing.T) {
 		pull.checks = []ship.Check{{Name: "test", Bucket: "fail", Link: "https://ci.example.test/fail"}}
 
 		for attempt := 1; attempt <= 2; attempt++ {
-			checkPRs(t, e)
+			checkStewardRetry(t, e, ticket.ID)
 			got := ticketOf(t, e, ticket.ID)
 			if got.State != tickets.StateWorking || got.StewardRetries != attempt {
 				t.Fatalf("attempt %d: ticket = %+v", attempt, got)
@@ -618,7 +735,7 @@ func TestPRStewardExhaustionFallsBackToFailedOrLeftOpen(t *testing.T) {
 		e.StewardRetries = 1
 		pull.pr.MergeStateStatus = "DIRTY"
 
-		checkPRs(t, e)
+		checkStewardRetry(t, e, ticket.ID)
 		run := assignRun(t, e)
 		pull.pr.HeadRefOid = "sha2"
 		completion := succeed(protocol.OutcomeNoChange, "Tried rebase")
@@ -724,7 +841,7 @@ func TestPRStewardPreservesRetryCapAcrossControlPlaneRestart(t *testing.T) {
 	}
 
 	// Steward attempt 1/2 before restart.
-	checkPRs(t, e1)
+	checkStewardRetry(t, e1, ticket.ID)
 	run2 := assignRun(t, e1)
 	pull.pr.HeadRefOid = "sha2"
 	c2 := succeed(protocol.OutcomeNoChange, "Steward fix 1")
@@ -745,7 +862,7 @@ func TestPRStewardPreservesRetryCapAcrossControlPlaneRestart(t *testing.T) {
 	e2 := makeEngine(store2)
 
 	// Steward attempt 2/2 after restart.
-	checkPRs(t, e2)
+	checkStewardRetry(t, e2, ticket.ID)
 	got := ticketOf(t, e2, ticket.ID)
 	if got.State != tickets.StateWorking || got.StewardRetries != 2 {
 		t.Fatalf("after restart attempt 2: ticket = %+v", got)
@@ -776,6 +893,12 @@ func TestPRStewardIgnoresStaleGenerationDuringLookOnce(t *testing.T) {
 	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
 	e.StewardRetries = 2
 	pull.checks = []ship.Check{{Name: "test", Bucket: "fail", Link: "https://ci.example.test/fail"}}
+	checkPRs(t, e)
+	var watch ship.Watch
+	if err := json.Unmarshal([]byte(ticketOf(t, e, ticket.ID).Shipping), &watch); err != nil || watch.RetryAfter.IsZero() {
+		t.Fatalf("expected retry cooldown: %+v, %v", watch, err)
+	}
+	e.now = func() time.Time { return watch.RetryAfter }
 
 	newer := time.Now().UTC().Add(time.Hour)
 	raced := false
@@ -860,7 +983,7 @@ func TestPRStewardDefersWhenSameScheduleTicketIsWorking(t *testing.T) {
 	}
 
 	// PR watch tick defers cleanly without error or failing the ticket.
-	checkPRs(t, e)
+	checkStewardRetry(t, e, first.ID)
 	got := ticketOf(t, e, first.ID)
 	if got.State != tickets.StatePRReady || got.StewardRetries != 0 || got.Shipping == "" {
 		t.Fatalf("first ticket while schedule active = %+v, want pr_ready with watch intact", got)
@@ -874,5 +997,152 @@ func TestPRStewardDefersWhenSameScheduleTicketIsWorking(t *testing.T) {
 	got = ticketOf(t, e, first.ID)
 	if got.State != tickets.StateWorking || got.StewardRetries != 1 || got.Shipping != "" {
 		t.Fatalf("first ticket after schedule cleared = %+v, want working with StewardRetries=1", got)
+	}
+}
+
+func TestPRStewardBackoffDoesNotSpendRetryIfCheckRecovers(t *testing.T) {
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e.StewardRetries = 2
+	now := time.Now().UTC()
+	e.now = func() time.Time { return now }
+	pull.checks = []ship.Check{{Name: "review", Bucket: "fail"}}
+	checkPRs(t, e)
+	first := ticketOf(t, e, ticket.ID)
+	var watch ship.Watch
+	if err := json.Unmarshal([]byte(first.Shipping), &watch); err != nil || !watch.RetryAfter.Equal(now.Add(5*time.Minute)) {
+		t.Fatalf("cooldown: %+v, %v", watch, err)
+	}
+	now = now.Add(4 * time.Minute)
+	checkPRs(t, e)
+	if got := ticketOf(t, e, ticket.ID); got.State != tickets.StatePRReady || got.StewardRetries != 0 || got.Shipping != first.Shipping {
+		t.Fatalf("cooldown spent or extended: %+v", got)
+	}
+	pull.checks = []ship.Check{{Name: "review", Bucket: "pending"}}
+	checkPRs(t, e)
+	if got := ticketOf(t, e, ticket.ID); got.State != tickets.StatePRReady || got.StewardRetries != 0 || len(pull.merged) != 0 {
+		t.Fatalf("pending check bypassed: %+v, merged=%v", got, pull.merged)
+	}
+	pull.checks = []ship.Check{{Name: "review", Bucket: "pass"}}
+	checkPRs(t, e)
+	if got := ticketOf(t, e, ticket.ID); got.State != tickets.StateDone || got.StewardRetries != 0 || len(pull.merged) != 1 {
+		t.Fatalf("recovery: %+v, merged=%v", got, pull.merged)
+	}
+}
+
+func TestPRStewardBackoffCannotMergeWhenAnObservedCheckDisappears(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		initial []ship.Check
+		during  []ship.Check
+		after   []ship.Check
+	}{
+		{name: "all checks disappear"},
+		{name: "failed check disappears", after: []ship.Check{{Name: "other", Bucket: "pass"}}},
+		{
+			name:    "failed check with a passing namesake disappears",
+			initial: []ship.Check{{Name: "review", Bucket: "fail"}, {Name: "review", Bucket: "pass"}},
+			after:   []ship.Check{{Name: "review", Bucket: "pass"}},
+		},
+		{
+			name:   "pending check appears during cooldown then disappears",
+			during: []ship.Check{{Name: "review", Bucket: "pending"}, {Name: "other", Bucket: "pass"}, {Name: "late", Bucket: "pending"}},
+			after:  []ship.Check{{Name: "review", Bucket: "pass"}, {Name: "other", Bucket: "pass"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+			e.StewardRetries = 2
+			now := time.Now().UTC()
+			e.now = func() time.Time { return now }
+			pull.checks = tc.initial
+			if pull.checks == nil {
+				pull.checks = []ship.Check{{Name: "review", Bucket: "fail"}, {Name: "other", Bucket: "pass"}}
+			}
+			checkPRs(t, e)
+			if tc.during != nil {
+				now = now.Add(time.Minute)
+				pull.checks = tc.during
+				checkPRs(t, e)
+			}
+			pull.checks = tc.after
+			now = now.Add(ship.StartGrace + time.Second)
+			checkPRs(t, e)
+			got := ticketOf(t, e, ticket.ID)
+			if got.State != tickets.StatePRReady || got.Shipping != "" || got.StewardRetries != 0 || len(pull.merged) != 0 {
+				t.Fatalf("merge or retry bypassed a missing check: %+v, merged=%v", got, pull.merged)
+			}
+			if message := lastMessage(t, e, ticket.ID); !strings.Contains(message, "missing from the watched head") {
+				t.Fatalf("missing-check outcome not reported: %q", message)
+			}
+		})
+	}
+}
+
+func TestPRStewardBackoffIncreasesAndSurvivesEngineRestart(t *testing.T) {
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e.StewardRetries = 2
+	now := time.Now().UTC()
+	e.now = func() time.Time { return now }
+	pull.checks = []ship.Check{{Name: "test", Bucket: "fail"}}
+	checkPRs(t, e)
+	first := ticketOf(t, e, ticket.ID)
+	restarted := New(e.Options)
+	restarted.now = func() time.Time { return now }
+	now = now.Add(4 * time.Minute)
+	checkPRs(t, restarted)
+	if got := ticketOf(t, restarted, ticket.ID); got.StewardRetries != 0 || got.Shipping != first.Shipping {
+		t.Fatalf("restart reset cooldown: %+v", got)
+	}
+	now = now.Add(time.Minute)
+	checkPRs(t, restarted)
+	if got := ticketOf(t, restarted, ticket.ID); got.State != tickets.StateWorking || got.StewardRetries != 1 {
+		t.Fatalf("first retry: %+v", got)
+	}
+	run := assignRun(t, restarted)
+	pull.pr.HeadRefOid = "sha2"
+	completion := succeed(protocol.OutcomeNoChange, "Tried fix")
+	completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha2"}
+	if err := restarted.Complete(t.Context(), run.RunID, completion); err != nil {
+		t.Fatal(err)
+	}
+	checkPRs(t, restarted)
+	var watch ship.Watch
+	got := ticketOf(t, restarted, ticket.ID)
+	if err := json.Unmarshal([]byte(got.Shipping), &watch); err != nil || !watch.RetryAfter.Equal(now.Add(15*time.Minute)) || got.StewardRetries != 1 {
+		t.Fatalf("second cooldown: %+v, %+v, %v", got, watch, err)
+	}
+	now = now.Add(14 * time.Minute)
+	checkPRs(t, restarted)
+	if got := ticketOf(t, restarted, ticket.ID); got.State != tickets.StatePRReady || got.StewardRetries != 1 {
+		t.Fatalf("second retry ran early: %+v", got)
+	}
+	now = now.Add(time.Minute)
+	checkPRs(t, restarted)
+	if got := ticketOf(t, restarted, ticket.ID); got.State != tickets.StateWorking || got.StewardRetries != 2 {
+		t.Fatalf("second retry: %+v", got)
+	}
+}
+
+func TestPRStewardBackoffStopsOnHumanCommitOrCancellation(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+		e.StewardRetries = 2
+		now := time.Now().UTC()
+		e.now = func() time.Time { return now }
+		pull.checks = []ship.Check{{Name: "test", Bucket: "fail"}}
+		checkPRs(t, e)
+		if cancel {
+			if _, err := e.Store.Cancel(t.Context(), ticket.ID, "alice"); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			pull.pr.HeadRefOid = "human"
+		}
+		now = now.Add(time.Hour)
+		checkPRs(t, e)
+		got := ticketOf(t, e, ticket.ID)
+		if got.StewardRetries != 0 || got.Shipping != "" || got.State == tickets.StateWorking || len(pull.merged) != 0 {
+			t.Fatalf("stale retry ran, cancel=%v: %+v", cancel, got)
+		}
 	}
 }
