@@ -438,6 +438,7 @@ type Notify struct {
 }
 
 type Config struct {
+	Workstreams  []Workstream `yaml:"workstreams,omitempty"`
 	Server       Server       `yaml:"server"`
 	Auth         Auth         `yaml:"auth"`
 	GitHub       GitHub       `yaml:"github"`
@@ -490,7 +491,7 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	return machinistConfig, nil
+	return machinistConfig, machinistConfig.ValidateWorkstreams()
 }
 
 // decodeFile rejects keys the target does not define and names each one, so an

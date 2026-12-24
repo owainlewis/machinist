@@ -318,3 +318,29 @@ func TestCommunityRepositoryToken(t *testing.T) {
 		t.Fatalf("repositories = %s", repos)
 	}
 }
+
+func TestObservationTokenIsReadOnly(t *testing.T) {
+	app, fake := newApp(t)
+	if _, err := app.CachedToken(t.Context(), "owner/repo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.ObservationToken(t.Context(), "owner/repo"); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.tokenRequests) != 2 {
+		t.Fatal("observation reused the runner token")
+	}
+	body := fake.tokenRequests[1]
+	if repos, _ := json.Marshal(body["repositories"]); string(repos) != `["repo"]` {
+		t.Fatalf("repositories = %s", repos)
+	}
+	perms := body["permissions"].(map[string]any)
+	if len(perms) != 5 {
+		t.Fatalf("permissions = %v", perms)
+	}
+	for name, value := range perms {
+		if value != "read" {
+			t.Fatalf("%s: %v", name, value)
+		}
+	}
+}

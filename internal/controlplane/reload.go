@@ -132,6 +132,22 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	linearChanged := linearPollerChanged(prev.config, prev.linear != nil, effectiveConfig, nextLinear != nil)
 	githubIssuesChanged := githubIssuesPollerChanged(prev.config, prev.appKeyHash, prev.githubIssues != nil, effectiveConfig, nextAppKeyHash, nextGitHubIssues != nil)
 
+	if s.store != nil {
+		if err := s.store.ValidateBindings(ctx, effectiveConfig.Workstreams); err != nil {
+			return ReloadResult{}, invalidReload(err)
+		}
+
+	}
+	// All validation has finished. The only remaining fallible operation is
+	// persisting changed definitions. Bind it to the scheduler's leader context
+	// so draining or standby replicas cannot overwrite another leader's state.
+	// Apply every removal immediately, even if the next reload restores it.
+	streamsChanged := !slices.Equal(prev.config.Workstreams, effectiveConfig.Workstreams)
+	if streamsChanged && s.schedulerLease != nil && s.schedulerLease.Err() == nil {
+		if err := s.store.ConfigureWorkstreams(s.schedulerLease, effectiveConfig.Workstreams); err != nil {
+			return ReloadResult{}, fmt.Errorf("apply workstreams: %w", err)
+		}
+	}
 	var tokens engine.TokenMinter
 	var identity engine.IdentityFinder
 	if nextApp != nil {
@@ -181,6 +197,13 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	}
 	s.githubCache.clear()
 	s.mu.Unlock()
+	if streamsChanged {
+		for _, old := range prev.config.Workstreams {
+			if !slices.Contains(effectiveConfig.Workstreams, old) {
+				s.stopScan(old.Name)
+			}
+		}
+	}
 
 	if linearChanged {
 		s.notifyLinear()
@@ -266,6 +289,9 @@ func authRestartDiff(prev, next config.Auth) bool {
 
 func diffReload(prevCfg config.Config, prevKeyHash [32]byte, prevFac *factory.Factory, nextCfg config.Config, nextKeyHash [32]byte, nextFac *factory.Factory) []string {
 	changed := []string{}
+	if !slices.Equal(prevCfg.Workstreams, nextCfg.Workstreams) {
+		changed = append(changed, "workstreams")
+	}
 	if nextCfg.Server.Factory != prevCfg.Server.Factory {
 		changed = append(changed, "server.factory")
 	}

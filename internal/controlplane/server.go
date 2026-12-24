@@ -46,16 +46,20 @@ const (
 
 // Server is the one control plane of a deployment. It never starts an agent.
 type Server struct {
-	mu       sync.RWMutex
-	reloadMu sync.Mutex
-	config   config.Config
-	store    *tickets.Store
-	engine   *engine.Engine
-	client   *ghclient.Client
-	intake   *sources.Intake
-	schedule *sources.Schedule
-	version  string
-	log      io.Writer
+	mu             sync.RWMutex
+	reloadMu       sync.Mutex
+	config         config.Config
+	store          *tickets.Store
+	engine         *engine.Engine
+	client         *ghclient.Client
+	intake         *sources.Intake
+	schedule       *sources.Schedule
+	observeQueue   func(context.Context, string) ([]ghclient.QueueItem, error)
+	scanMu         sync.Mutex
+	scans          map[string]context.CancelFunc
+	schedulerLease context.Context // valid only while leader, protected by reloadMu
+	version        string
+	log            io.Writer
 	// linear takes work from Linear, when it is on.
 	linear        *sources.Poller
 	linearChanged chan struct{}
@@ -166,6 +170,9 @@ func (s *Server) runGitHubIssues(ctx context.Context) {
 func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Factory, version string, log io.Writer) (*Server, error) {
 	if machinistConfig.GitHub.Handle == "" {
 		return nil, errors.New("github.handle is required")
+	}
+	if err := machinistConfig.ValidateWorkstreams(); err != nil {
+		return nil, err
 	}
 	if err := validateAuthStartup(machinistConfig); err != nil {
 		return nil, err
@@ -289,6 +296,12 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 			fmt.Fprintf(log, "machinist: warning: active legacy role-less token(s) exist and will be rejected on this public deployment; replace them with typed operator or --runner tokens\n")
 		}
 	}
+	if store != nil {
+		if err := store.ValidateBindings(context.Background(), machinistConfig.Workstreams); err != nil {
+			return nil, err
+		}
+	}
+	schedule.Observe = server.observeDue
 	return server, nil
 }
 
@@ -612,6 +625,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/me/sessions", s.requireScope(tickets.ScopeRead, s.listMySessions))
 	mux.HandleFunc("DELETE /api/v1/me/sessions/{id}", s.requireScope(tickets.ScopeRead, s.revokeMySession))
 	mux.HandleFunc("POST /api/v1/tickets", s.requireScope(tickets.ScopeRun, s.createTicket))
+	mux.HandleFunc("GET /api/v1/workstreams", s.requireScope(tickets.ScopeRead, s.listWorkstreams))
+	mux.HandleFunc("GET /api/v1/workstreams/{name}", s.requireScope(tickets.ScopeRead, s.readWorkstream))
+	mux.HandleFunc("POST /api/v1/workstreams/{name}/{action}", s.requireToken(s.controlWorkstream))
 	mux.HandleFunc("GET /api/v1/tickets", s.requireScope(tickets.ScopeRead, s.listTickets))
 	mux.HandleFunc("GET /api/v1/tickets/{id}", s.requireScope(tickets.ScopeRead, s.getTicket))
 	mux.HandleFunc("GET /api/v1/tickets/{id}/scores", s.requireScope(tickets.ScopeRead, s.ticketScores))
