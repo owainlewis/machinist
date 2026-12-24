@@ -29,7 +29,9 @@ repository. A push that changes `.github/workflows/` is refused, because the app
 Workflows permission.
 
 The control plane's own GitHub calls, such as finding a job's pull request and posting
-comments, use tokens from the same app with the same permissions. It reuses each one until
+comments, use tokens from the same app with the same permissions. If the app also grants
+**Commit statuses: Read and write**, the control plane's token (never a run's) uses it to set
+`machinist/review` on a reviewed head. It reuses each one until
 ten minutes before it expires.
 
 ## Set it up

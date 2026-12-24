@@ -768,6 +768,8 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		}
 	}
 	var enqueuedTriggers int
+	var reviewedRepo, reviewedHead string
+	var reviewedPR int
 	ticket, transitioned, err := e.completeRunWithResult(ctx, tickets.RunCompletion{RunID: runID, Status: runStatus, Report: runReport, Tokens: completion.Tokens, Cost: completion.Cost, Stages: completion.Stages, Patch: completion.Patch, FailedStep: failedStep, Checkpoint: checkpoint}, func(ticket tickets.Ticket, status string) tickets.Transition {
 		enqueuedTriggers = 0
 		if automationNoTimeout {
@@ -805,6 +807,9 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		}
 		if transition.State == tickets.StatePRReady && completion.Ship != nil {
 			transition.Shipping = e.startWatch(*completion.Ship)
+			if completion.Ship.Verdict == ship.Accepted && completion.Ship.Head != "" && completion.Ship.ReviewedHead == completion.Ship.Head && pr != nil {
+				reviewedRepo, reviewedPR, reviewedHead = ticket.Repo, pr.Number, completion.Ship.Head
+			}
 		}
 		if completion.Ship != nil && (transition.State == tickets.StatePRReady || transition.State == tickets.StateDone) {
 			transition.MergeGate = mergeGateOf(*completion.Ship)
@@ -838,6 +843,9 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			mergeSHA = pr.MergeSHA
 		}
 		e.enqueueScorerAfterMerge(ctx, ticket, mergeSHA)
+	}
+	if transitioned && reviewedHead != "" {
+		e.markReviewed(ctx, reviewedRepo, reviewedPR, reviewedHead)
 	}
 	return nil
 }
@@ -1355,4 +1363,22 @@ func HasAll(have, want []string) bool {
 		}
 	}
 	return true
+}
+
+// markReviewed records on GitHub that the job's review accepted exactly this
+// commit, as the commit status ship.ReviewStatusContext. Branch protection can
+// require it: a commit pushed after the review has no such status, so it cannot
+// merge until a review accepts it. Runs cannot post statuses themselves (their
+// token only reads them), so only the control plane vouches for a review.
+func (e *Engine) markReviewed(ctx context.Context, repository string, number int, head string) {
+	if e.PullRequests == nil {
+		return
+	}
+	marker, ok := e.PullRequests(repository, number).(ship.ReviewMarker)
+	if !ok {
+		return
+	}
+	if err := marker.MarkReviewed(ctx, head); err != nil {
+		fmt.Fprintf(e.Log, "machinist: pull request #%d: mark reviewed head %s: %v\n", number, head, err)
+	}
 }

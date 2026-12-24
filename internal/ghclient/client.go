@@ -559,6 +559,19 @@ func (c *Client) UpdateBranch(ctx context.Context, repository string, number int
 	return err
 }
 
+// SetCommitStatus sets a commit status on sha.
+func (c *Client) SetCommitStatus(ctx context.Context, repository, sha, state, statusContext, description string) error {
+	if err := validRepository(repository); err != nil {
+		return err
+	}
+	input, err := json.Marshal(map[string]string{"state": state, "context": statusContext, "description": description})
+	if err != nil {
+		return err
+	}
+	_, err = c.run(ctx, repository, "set commit status", input, "api", "--method", "POST", fmt.Sprintf("repos/%s/statuses/%s", repository, sha), "--input", "-")
+	return err
+}
+
 // Review is one submitted review of a PR.
 type Review struct {
 	Login       string

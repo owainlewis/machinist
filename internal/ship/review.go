@@ -4,6 +4,7 @@
 package ship
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,9 @@ import (
 
 // ReviewFile is the file the review step writes in the control directory.
 const ReviewFile = "review.json"
+
+// ReviewedHeadFile holds the commit the review looked at.
+const ReviewedHeadFile = "reviewed-head"
 
 const maxReviewFileBytes = 64 << 10
 
@@ -77,4 +81,13 @@ func mergeBlocker(review Review) string {
 		}
 		return "the review needs a person's decision"
 	}
+}
+
+// ReviewStatusContext is the commit status the control plane sets on the head
+// a job's review accepted, when that review hands the pull request over.
+const ReviewStatusContext = "machinist/review"
+
+// ReviewMarker is a pull request that can record an accepted review on its head.
+type ReviewMarker interface {
+	MarkReviewed(ctx context.Context, head string) error
 }

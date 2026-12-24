@@ -536,6 +536,10 @@ func (p pullRequest) Merge(ctx context.Context, head string) (string, error) {
 	return sha, githubAnswer(err)
 }
 
+func (p pullRequest) MarkReviewed(ctx context.Context, head string) error {
+	return p.client.SetCommitStatus(ctx, p.repository, head, "success", ship.ReviewStatusContext, "Machinist review accepted this commit")
+}
+
 func (p pullRequest) UpdateBranch(ctx context.Context) error {
 	return githubAnswer(p.client.UpdateBranch(ctx, p.repository, p.number))
 }
