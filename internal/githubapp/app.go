@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -61,6 +62,8 @@ type App struct {
 	installations map[string]int64
 	cached        map[string]token
 	identity      *Identity
+	// runPermissions are what Token asks for. CachedToken never uses them.
+	runPermissions map[string]string
 }
 
 // Identity is the app's bot account, which commits made with its tokens should
@@ -108,7 +111,14 @@ func Load(id int64, keyFile string) (*App, error) {
 
 // New returns an app that talks to api.github.com.
 func New(id int64, key *rsa.PrivateKey) *App {
-	return &App{id: id, key: key, baseURL: defaultBaseURL, client: &http.Client{Timeout: requestTimeout}, now: time.Now, installations: map[string]int64{}, cached: map[string]token{}}
+	return &App{id: id, key: key, baseURL: defaultBaseURL, client: &http.Client{Timeout: requestTimeout}, now: time.Now, installations: map[string]int64{}, cached: map[string]token{}, runPermissions: maps.Clone(Permissions)}
+}
+
+// AllowWorkflowEdits adds workflows: write to run tokens. An operator opts in; it is
+// off by default. Call it before the app is used.
+func (a *App) AllowWorkflowEdits() *App {
+	a.runPermissions["workflows"] = "write"
+	return a
 }
 
 // WithBaseURL points the app at another API server, for tests.
@@ -160,7 +170,7 @@ func (a *App) jwt() (string, error) {
 // that repository alone with Permissions. A run gets a new one, so it has the
 // whole hour.
 func (a *App) Token(ctx context.Context, repository string) (string, error) {
-	minted, err := a.mint(ctx, repository)
+	minted, err := a.mint(ctx, repository, a.runPermissions)
 	return minted.value, err
 }
 
@@ -173,7 +183,7 @@ func (a *App) CachedToken(ctx context.Context, repository string) (string, error
 	if ok && cached.expires.Sub(a.now()) > cacheMargin {
 		return cached.value, nil
 	}
-	minted, err := a.mint(ctx, repository)
+	minted, err := a.mint(ctx, repository, Permissions)
 	if err != nil {
 		return "", err
 	}
@@ -183,7 +193,7 @@ func (a *App) CachedToken(ctx context.Context, repository string) (string, error
 	return minted.value, nil
 }
 
-func (a *App) mint(ctx context.Context, repository string) (token, error) {
+func (a *App) mint(ctx context.Context, repository string, permissions map[string]string) (token, error) {
 	if !githubauth.ValidRepositoryName(repository) {
 		return token{}, fmt.Errorf("invalid repository %q", repository)
 	}
@@ -192,7 +202,7 @@ func (a *App) mint(ctx context.Context, repository string) (token, error) {
 	if err != nil {
 		return token{}, err
 	}
-	request := map[string]any{"repositories": []string{name}, "permissions": Permissions}
+	request := map[string]any{"repositories": []string{name}, "permissions": permissions}
 	var reply struct {
 		Token     string    `json:"token"`
 		ExpiresAt time.Time `json:"expires_at"`
