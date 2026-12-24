@@ -168,11 +168,31 @@ func TestTokenForgetsAnInstallationGitHubRefuses(t *testing.T) {
 }
 
 func TestTokenRejectsARepositoryThatIsNotOwnerSlashName(t *testing.T) {
-	app, _ := newApp(t)
-	for _, repository := range []string{"", "owner", "owner/repo/extra", "../repo", "owner/..", "owner/repo?x=1"} {
+	app, fake := newApp(t)
+	for _, repository := range []string{
+		"",
+		"owner",
+		"owner/repo/extra",
+		"../repo",
+		"owner/..",
+		"owner/repo?x=1",
+		"owner/foo..bar",
+		"foo..bar/repo",
+		"owner/repo..",
+		"owner/.github..",
+	} {
 		if _, err := app.Token(t.Context(), repository); err == nil || !strings.Contains(err.Error(), "invalid repository") {
-			t.Fatalf("%q: error = %v", repository, err)
+			t.Fatalf("Token(%q): error = %v", repository, err)
 		}
+		if _, err := app.CachedToken(t.Context(), repository); err == nil || !strings.Contains(err.Error(), "invalid repository") {
+			t.Fatalf("CachedToken(%q): error = %v", repository, err)
+		}
+		if err := app.Installed(t.Context(), repository); err == nil || !strings.Contains(err.Error(), "owner/name") {
+			t.Fatalf("Installed(%q): error = %v", repository, err)
+		}
+	}
+	if fake.lookups.Load() != 0 || len(fake.tokenRequests) != 0 {
+		t.Fatalf("expected no outbound GitHub API requests, got lookups=%d tokenRequests=%d", fake.lookups.Load(), len(fake.tokenRequests))
 	}
 }
 
@@ -284,7 +304,14 @@ func TestInstalledSaysWhyTheAppCannotReachARepository(t *testing.T) {
 func TestCommunityRepositoryToken(t *testing.T) {
 	app, fake := newApp(t)
 	fake.installed["owner/.github"] = 42
+	fake.installed["org.name/repo.name"] = 42
+	if err := app.Installed(t.Context(), "owner/.github"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := app.Token(t.Context(), "owner/.github"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.CachedToken(t.Context(), "org.name/repo.name"); err != nil {
 		t.Fatal(err)
 	}
 	if repos, _ := json.Marshal(fake.tokenRequests[0]["repositories"]); string(repos) != `[".github"]` {

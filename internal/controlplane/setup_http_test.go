@@ -648,3 +648,55 @@ func TestAddCommunityRepository(t *testing.T) {
 		t.Fatalf("status=%d setup=%+v", status, setup)
 	}
 }
+
+func TestAddProjectRejectsConsecutiveDots(t *testing.T) {
+	badRepos := []string{
+		"owner/foo..bar",
+		"foo..bar/repo",
+		"owner/repo..",
+		"owner/.github..",
+		"https://github.com/owner/foo..bar",
+		"https://github.com/owner/foo..bar/",
+	}
+
+	// Without a GitHub App (GH_TOKEN fallback), invalid slugs must still return 400 and not persist.
+	t.Run("without github app", func(t *testing.T) {
+		f := newFixture(t)
+		for _, repo := range badRepos {
+			if status, _ := f.setup(t, http.MethodPost, "/api/v1/projects", map[string]string{"repo": repo}); status != http.StatusBadRequest {
+				t.Fatalf("%q: status = %d, want 400", repo, status)
+			}
+		}
+		if projects, err := f.store.Projects(t.Context()); err != nil || len(projects) != 0 {
+			t.Fatalf("projects = %+v, err = %v", projects, err)
+		}
+		for _, repo := range []string{"org.name/repo.name", "https://github.com/owner/.github"} {
+			if status, _ := f.setup(t, http.MethodPost, "/api/v1/projects", map[string]string{"repo": repo}); status != http.StatusOK {
+				t.Fatalf("%q: status = %d, want 200", repo, status)
+			}
+		}
+	})
+
+	// With a GitHub App configured, invalid slugs must be rejected before calling app.Installed.
+	t.Run("with github app", func(t *testing.T) {
+		f := newFixture(t)
+		app := newCountingApp("owner/.github", "org.name/repo.name")
+		f.server.app = app
+		for _, repo := range badRepos {
+			if status, _ := f.setup(t, http.MethodPost, "/api/v1/projects", map[string]string{"repo": repo}); status != http.StatusBadRequest {
+				t.Fatalf("%q: status = %d, want 400", repo, status)
+			}
+		}
+		if _, calls := app.counts(); len(calls) != 0 {
+			t.Fatalf("expected no app.Installed calls for rejected slugs, got %v", calls)
+		}
+		if projects, err := f.store.Projects(t.Context()); err != nil || len(projects) != 0 {
+			t.Fatalf("projects = %+v, err = %v", projects, err)
+		}
+		for _, repo := range []string{"org.name/repo.name", "https://github.com/owner/.github"} {
+			if status, _ := f.setup(t, http.MethodPost, "/api/v1/projects", map[string]string{"repo": repo}); status != http.StatusOK {
+				t.Fatalf("%q: status = %d, want 200", repo, status)
+			}
+		}
+	})
+}

@@ -82,7 +82,7 @@ func validateInitOptions(opts initOptions, handleChanged bool) (initOptions, err
 		repos := make([]string, 0, len(opts.repos))
 		for _, raw := range opts.repos {
 			repo := strings.TrimSpace(raw)
-			if !githubauth.ValidRepositoryName(repo) || strings.Contains(repo, "..") {
+			if !githubauth.ValidRepositoryName(repo) {
 				return initOptions{}, fmt.Errorf("invalid --repo %q: expected owner/name", raw)
 			}
 			if slices.ContainsFunc(repos, func(existing string) bool { return strings.EqualFold(existing, repo) }) {
