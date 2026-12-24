@@ -223,7 +223,7 @@ func decode(operation string, output []byte, target any) error {
 }
 
 func validRepository(repository string) error {
-	if !githubauth.ValidRepositoryName(repository) || strings.Contains(repository, "..") {
+	if !githubauth.ValidRepositoryName(repository) {
 		return fmt.Errorf("invalid GitHub repository %q", repository)
 	}
 	return nil

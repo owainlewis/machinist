@@ -150,6 +150,8 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 		{"notify:\n  email: ops@example.com\n", "unknown key email"},
 		{"github:\n  repositories: [https://github.com/owner/repo]\n", "github.repositories"},
 		{"github:\n  repositories: [owner/..]\n", "github.repositories"},
+		{"github:\n  repositories: [owner/foo..bar]\n", "github.repositories"},
+		{"github:\n  repositories: [foo..bar/repo]\n", "github.repositories"},
 		{"github:\n  repositories: [owner/.]\n", "github.repositories"},
 		{"github:\n  steward_retries: -1\n", "github.steward_retries"},
 		{"github:\n  steward_retries: 6\n", "github.steward_retries"},

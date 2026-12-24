@@ -588,7 +588,7 @@ func formatGitHubIssue(repo string, number int) string {
 }
 
 func validateGitHubRepo(repo string) error {
-	if !githubauth.ValidRepositoryName(repo) || strings.Contains(repo, "..") {
+	if !githubauth.ValidRepositoryName(repo) {
 		return fmt.Errorf("github: invalid repository %q", repo)
 	}
 	return nil

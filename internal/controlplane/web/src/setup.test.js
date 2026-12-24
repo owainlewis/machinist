@@ -24,9 +24,22 @@ test("a pasted GitHub link becomes owner/name", () => {
   assert.equal(repoName(" https://github.com/owner/repo/ "), "owner/repo");
   assert.equal(repoName("owner/repo.git"), "owner/repo");
   assert.equal(repoName("owner/my.repo"), "owner/my.repo");
+  assert.equal(repoName("org.name/repo.name"), "org.name/repo.name");
   assert.equal(repoName("https://github.com/owner/.github"), "owner/.github");
   assert.equal(repoName("owner/.hidden"), "");
-  for (const bad of ["", "owner", "owner/", "a/b/c", "owner/re po"]) assert.equal(repoName(bad), "", bad);
+  for (const bad of [
+    "",
+    "owner",
+    "owner/",
+    "a/b/c",
+    "owner/re po",
+    "owner/foo..bar",
+    "foo..bar/repo",
+    "owner/repo..",
+    "owner/.github..",
+    "https://github.com/owner/foo..bar",
+    "https://github.com/owner/foo..bar.git",
+  ]) assert.equal(repoName(bad), "", bad);
 });
 
 test("a new install opens on setup, but a deep link stays where it points", () => {
