@@ -467,7 +467,11 @@ func loadApp(machinistConfig config.Config, loaded *factory.Factory) (*githubapp
 			return nil, err
 		}
 	}
-	return githubapp.Load(settings.ID, settings.PrivateKeyFile)
+	app, err := githubapp.Load(settings.ID, settings.PrivateKeyFile)
+	if err == nil && settings.RerunWorkflows {
+		app.AllowWorkflowReruns()
+	}
+	return app, err
 }
 
 // stepsFitInAToken reports the first step of a preset that could run longer
