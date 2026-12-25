@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -509,7 +510,7 @@ func TestCompleteGatePopulatesMetadataAndFreesRunner(t *testing.T) {
 func TestAutomationGateRequiresTimeout(t *testing.T) {
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 
-	t.Run("automation without gate timeout fails immediately", func(t *testing.T) {
+	t.Run("automation without gate timeout ends the run and retries it", func(t *testing.T) {
 		e := newEngine(t)
 		e.Factory = &factory.Factory{Presets: map[string]factory.Preset{
 			"deploy": {
@@ -551,16 +552,79 @@ func TestAutomationGateRequiresTimeout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.State != tickets.StateFailed {
-			t.Fatalf("state = %q, want %q", got.State, tickets.StateFailed)
+		// An automated job cannot wait at a gate, so the run ends failed, and a
+		// run with no result is retried like any other accident.
+		if got.State != tickets.StateWorking {
+			t.Fatalf("state = %q, want %q", got.State, tickets.StateWorking)
 		}
-		wantMsg := `Gate "approve-prod" has no timeout and cannot pause an automated job.`
-		if msg := lastMessage(t, e, tk.ID); msg != wantMsg {
-			t.Fatalf("message = %q, want %q", msg, wantMsg)
+		if got.RetryAfter == nil || !got.RetryAfter.Equal(now.Add(30*time.Second)) {
+			t.Fatalf("retry_after = %v, want %v", got.RetryAfter, now.Add(30*time.Second))
+		}
+		msg := lastMessage(t, e, tk.ID)
+		if !strings.Contains(msg, `gate "approve-prod" has no timeout and cannot pause an automated job`) {
+			t.Fatalf("message = %q, want it to name the gate with no timeout", msg)
 		}
 		runs, err := e.Store.Runs(t.Context(), tk.ID)
 		if err != nil || len(runs) != 1 || runs[0].Status != tickets.RunFailed || runs[0].FailedStep != "approve-prod" {
 			t.Fatalf("runs = %+v, err = %v", runs, err)
+		}
+	})
+
+	t.Run("automation without gate timeout stops at the attempt cap", func(t *testing.T) {
+		attemptsNow := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+		e := newEngine(t)
+		e.Factory = &factory.Factory{Presets: map[string]factory.Preset{
+			"deploy": {
+				Name:    "deploy",
+				Timeout: time.Hour,
+				Steps: []runner.Step{
+					{Name: "checkout", Run: "checkout.sh"},
+					{Name: "approve-prod", Gate: &runner.Gate{Message: "Promote?"}},
+					{Name: "prod", Run: "deploy.sh prod"},
+				},
+			},
+		}}
+		e.now = func() time.Time { return attemptsNow }
+		e.Store.SetClock(func() time.Time { return attemptsNow })
+
+		tk, _, err := e.Store.CreateTicket(t.Context(), tickets.NewTicket{
+			Source:    "schedule:nightly-deploy-cap",
+			Repo:      "owner/repo",
+			Title:     "Nightly deploy",
+			Body:      "Deploy nightly",
+			Agent:     "deploy",
+			CreatedBy: "automation",
+			SourceKey: "sched:nightly:cap",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			req := assignRun(t, e)
+			if err := e.Complete(t.Context(), req.RunID, protocol.Completion{
+				State:      tickets.RunWaiting,
+				GateStep:   "approve-prod",
+				Checkpoint: &protocol.Checkpoint{FailedStep: "approve-prod", HeadSHA: "abc123"},
+			}); err != nil {
+				t.Fatalf("attempt %d: %v", attempt, err)
+			}
+			if attempt < maxAttempts && state(t, e, tk.ID) != tickets.StateWorking {
+				t.Fatalf("attempt %d: state = %q, want working", attempt, state(t, e, tk.ID))
+			}
+			attemptsNow = attemptsNow.Add(time.Minute)
+		}
+		got, err := e.Store.Ticket(t.Context(), tk.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State != tickets.StateFailed {
+			t.Fatalf("state after %d attempts = %q, want failed", maxAttempts, got.State)
+		}
+		if msg := lastMessage(t, e, tk.ID); !strings.Contains(msg, fmt.Sprintf("%d attempts", maxAttempts)) || !strings.Contains(msg, "approve-prod") {
+			t.Fatalf("message = %q, want it to name the attempts and the gate step", msg)
+		}
+		if runs, err := e.Store.Runs(t.Context(), tk.ID); err != nil || len(runs) != maxAttempts {
+			t.Fatalf("runs = %+v, err = %v, want %d", runs, err, maxAttempts)
 		}
 	})
 
@@ -926,8 +990,11 @@ func TestCompleteWaitingReturnsStoreErrors(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("Complete retry: %v", err)
 		}
-		if got := state(t, e, tk.ID); got != tickets.StateFailed {
-			t.Fatalf("state after retry = %q, want %q", got, tickets.StateFailed)
+		if got := state(t, e, tk.ID); got != tickets.StateWorking {
+			t.Fatalf("state after retry = %q, want %q", got, tickets.StateWorking)
+		}
+		if retry, err := e.Store.Ticket(t.Context(), tk.ID); err != nil || retry.RetryAfter == nil {
+			t.Fatalf("retry_after = %v, err = %v; a report-less run schedules a retry", retry.RetryAfter, err)
 		}
 	})
 }

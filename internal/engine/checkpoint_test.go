@@ -3,10 +3,52 @@ package engine
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
+
+// A retried run resumes from the step that failed, exactly like a person's
+// rerun from a checkpoint, and the step path of a loop step is the resume point.
+func TestRetryResumesFromTheFailedStep(t *testing.T) {
+	e := newEngine(t)
+	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+	e.now = func() time.Time { return now }
+	e.Store.SetClock(func() time.Time { return now })
+	ticket := newTicket(t, e, "api:retry-resume")
+	first := assignRun(t, e)
+	checkpoint := &protocol.Checkpoint{
+		FailedStep:   "rev#1:finish",
+		HeadSHA:      "deadbeef",
+		Patch:        []byte("From abc\nSubject: [PATCH] Fix\n"),
+		ControlFiles: map[string]string{"assumptions.md": "Small change.\n"},
+	}
+	if err := e.Complete(t.Context(), first.RunID, protocol.Completion{
+		State:      tickets.RunFailed,
+		Error:      "loop step finish: exit 1",
+		FailedStep: "rev#1:finish",
+		Checkpoint: checkpoint,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := state(t, e, ticket.ID); got != tickets.StateWorking {
+		t.Fatalf("state after the failed run = %q, want working", got)
+	}
+	if request, err := e.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false); err != nil || request != nil {
+		t.Fatalf("a run was queued before the retry deadline: %+v, err = %v", request, err)
+	}
+
+	now = now.Add(30 * time.Second)
+	retry := assignRun(t, e)
+	if retry.ResumeFromStep != "rev#1:finish" || retry.Checkpoint == nil {
+		t.Fatalf("retry run = %+v, want it to resume from rev#1:finish with the checkpoint", retry)
+	}
+	if retry.Checkpoint.HeadSHA != "deadbeef" || string(retry.Checkpoint.Patch) != string(checkpoint.Patch) || retry.Checkpoint.ControlFiles["assumptions.md"] != "Small change.\n" {
+		t.Fatalf("checkpoint = %+v, want the one the failed run saved", retry.Checkpoint)
+	}
+}
 
 func TestEngineCheckpointAssignAndFullRerun(t *testing.T) {
 	e := newEngine(t)
@@ -54,9 +96,12 @@ func TestEngineCheckpointAssignAndFullRerun(t *testing.T) {
 		Patch:        []byte("From abc\nSubject: [PATCH] Fix\n"),
 		ControlFiles: map[string]string{"assumptions.md": "Small change.\n"},
 	}
+	// A run that reports a failure ends the job, so the person can rerun it from
+	// the step that failed.
 	if err := e.Complete(t.Context(), req1.RunID, protocol.Completion{
 		State:      tickets.RunFailed,
 		Error:      "step review: exit 1",
+		Report:     &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "Review failed"},
 		FailedStep: "review",
 		Checkpoint: cp,
 		Stages: []protocol.StageResult{
@@ -104,8 +149,8 @@ func TestEngineCheckpointAssignAndFullRerun(t *testing.T) {
 		t.Fatalf("expected interrupted retry to keep checkpoint, got %+v", req3)
 	}
 
-	// Fail req3 without checkpoint -> full Rerun starts from scratch without checkpoint.
-	if err := e.Complete(t.Context(), req3.RunID, protocol.Completion{State: tickets.RunFailed, Error: "boom"}); err != nil {
+	// Fail req3 with a report -> full Rerun starts from scratch without checkpoint.
+	if err := e.Complete(t.Context(), req3.RunID, protocol.Completion{State: tickets.RunFailed, Error: "boom", Report: &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "Boom"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.Store.Rerun(t.Context(), ticket.ID, "alice"); err != nil {

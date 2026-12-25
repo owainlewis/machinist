@@ -62,8 +62,10 @@ func TestAFailedStepEndsTheRun(t *testing.T) {
 	s, ticket := startSteps(t, "echo the tests failed >&2; exit 3")
 	s.waitForState(t, ticket.ID, tickets.StateFailed)
 
+	// A step failure leaves no report, so the job retries up to three attempts
+	// before it gives up.
 	runs, err := s.store.Runs(t.Context(), ticket.ID)
-	if err != nil || len(runs) != 1 {
+	if err != nil || len(runs) != 3 {
 		t.Fatalf("runs = %+v, err = %v", runs, err)
 	}
 	run := runs[0]
@@ -71,7 +73,7 @@ func TestAFailedStepEndsTheRun(t *testing.T) {
 		t.Fatalf("run = %+v", run)
 	}
 	entries, err := s.store.Entries(t.Context(), ticket.ID)
-	if err != nil || !strings.Contains(entries[len(entries)-1].Body, "step test: ") {
+	if err != nil || !strings.Contains(entries[len(entries)-1].Body, "3 attempts") || !strings.Contains(entries[len(entries)-1].Body, "step test: ") {
 		t.Fatalf("entries = %+v, err = %v", entries, err)
 	}
 	if got := stepStates(run); got != "checkout=succeeded build=succeeded test=failed check="+protocol.StageSkipped {

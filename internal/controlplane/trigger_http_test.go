@@ -795,6 +795,9 @@ func TestChildJobViewsDeniedGateAndFailureSummary(t *testing.T) {
 	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+simpleReq.RunID+"/complete", f.token, protocol.Completion{
 		State: tickets.RunFailed,
 		Error: "step check: exit status 1",
+		// The report makes this a reported failure, so the child job ends failed
+		// at once rather than retrying; this test is about the child job view.
+		Report: &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "step check: exit status 1"},
 		Stages: []protocol.StageResult{
 			{Name: "check", Kind: "step", State: "failed", DurationMillis: 900, Error: "exit status 1"},
 		},
