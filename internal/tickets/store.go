@@ -53,6 +53,10 @@ const (
 	EntryComment = "comment"
 	EntryReview  = "review"
 	EntryCI      = "ci"
+	// EntryRetry records a retry machinist scheduled after a failed turn. Like
+	// the fixer's note it is history, not input: it is never consumed by a run
+	// and never counts as a turn since human input.
+	EntryRetry = "retry"
 	// EntryFixer records a decision the failure-fixer automation took on a
 	// failed job. Unlike comments it is never consumed by a run: it is a
 	// history entry, not agent input.
@@ -89,7 +93,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   merged_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, pr_state TEXT, pr_state_at TEXT,
   origin TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', shipping TEXT,
   merge_gate_decision TEXT NOT NULL DEFAULT '', merge_gate_risk TEXT NOT NULL DEFAULT '', merge_gate_reason TEXT NOT NULL DEFAULT '',
-  steward_retries INTEGER NOT NULL DEFAULT 0, fixer_attempts INTEGER NOT NULL DEFAULT 0, resume_from_step TEXT NOT NULL DEFAULT '', resume_checkpoint_run TEXT NOT NULL DEFAULT '',
+  steward_retries INTEGER NOT NULL DEFAULT 0, fixer_attempts INTEGER NOT NULL DEFAULT 0, resume_from_step TEXT NOT NULL DEFAULT '', resume_checkpoint_run TEXT NOT NULL DEFAULT '', retry_after TEXT,
   resume_control_files TEXT NOT NULL DEFAULT '',
   gate_step TEXT NOT NULL DEFAULT '', gate_message TEXT NOT NULL DEFAULT '', gate_details TEXT NOT NULL DEFAULT '',
   gate_waiting_since TEXT, gate_timeout_at TEXT, gate_decided_by TEXT NOT NULL DEFAULT '', gate_decided_at TEXT,
@@ -290,9 +294,13 @@ type Ticket struct {
 	// FixerAttempts is how many times the failure-fixer automation has acted
 	// on this job. One attempt per job; reset by a human rerun, not by the
 	// fixer's own rerun.
-	FixerAttempts int       `json:"fixer_attempts,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	FixerAttempts int `json:"fixer_attempts,omitempty"`
+	// RetryAfter is the deadline a failed turn set for this job's next run: a
+	// working ticket before it does not get one yet. Queueing a run or a person
+	// rerunning the job clears it.
+	RetryAfter *time.Time `json:"retry_after,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
 	// Shipping is what the control plane keeps while it waits for the pull
 	// request's checks, to merge it or report a failed one. It is empty when
 	// nothing waits. Exposed in JSON so the UI can distinguish PRs waiting on
@@ -462,6 +470,9 @@ type Transition struct {
 	// Triggers, when set, are persisted in the same transaction as the state
 	// transition for durable child-job creation.
 	Triggers []PendingTrigger
+	// RetryAfter, on a transition that keeps the ticket working, schedules its
+	// next run after this time and records the retry in the ticket's log.
+	RetryAfter *time.Time
 }
 
 // MergeGate is the merge gate's persisted judgment on a ticket's pull request.
@@ -665,6 +676,10 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = addColumns(db, "tickets", "retry_after TEXT"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// Backfill monotonic seq for upgraded SQLite databases, reconcile any
 	// pre-existing duplicate working scheduled tickets before creating the
 	// partial unique index, and install seq indexes (including leading seq
@@ -797,17 +812,17 @@ func decodeVars(raw string) (map[string]string, error) {
 	return vars, nil
 }
 
-const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(fixer_attempts,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(depends_on,'')`
+const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(fixer_attempts,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(depends_on,''),retry_after`
 
 type scanner interface{ Scan(...any) error }
 
 func scanTicket(row scanner) (Ticket, error) {
 	var ticket Ticket
 	var issue, pr, commits, remainingTimeout sql.NullInt64
-	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
+	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt, retryAfter sql.NullString
 	var runsOn, rawVars, created, updated string
 	var gate Gate
-	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &ticket.FixerAttempts, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.DependsOn); err != nil {
+	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &ticket.FixerAttempts, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.DependsOn, &retryAfter); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Ticket{}, ErrNotFound
 		}
@@ -825,6 +840,7 @@ func scanTicket(row scanner) (Ticket, error) {
 	}
 	ticket.MergedAt = parseTime(merged)
 	ticket.PRStateAt = parseTime(prStateAt)
+	ticket.RetryAfter = parseTime(retryAfter)
 	ticket.CreatedAt = *parseTime(sql.NullString{String: created, Valid: true})
 	ticket.UpdatedAt = *parseTime(sql.NullString{String: updated, Valid: true})
 	gate.WaitingSince = parseTime(gateWaitingSince)
@@ -1995,7 +2011,7 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		if ticket.PRNumber > 0 && ticket.PRState == PROpen {
 			shipReset = "steward_retries=0,"
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,`+shipReset+resetFixerAttempts+`resume_from_step=?,resume_checkpoint_run=?,resume_control_files=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, seedJSON, stamp(now), ticketID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,`+shipReset+resetFixerAttempts+`retry_after=NULL,resume_from_step=?,resume_checkpoint_run=?,resume_control_files=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, seedJSON, stamp(now), ticketID); err != nil {
 			return err
 		}
 		if ticket.MergedAt != nil || ticket.PRState == PRMerged || ticket.PRState == PRClosed {
@@ -2061,17 +2077,49 @@ func deleteTicketCheckpoints(ctx context.Context, q querier, ticketID, keepRunID
 	return err
 }
 
+// insertRetry records the retry a failed turn scheduled: the run that failed,
+// the step it failed at, the wait, and which attempt this is.
+func insertRetry(ctx context.Context, q querier, ticketID string, retryAt time.Time, now time.Time) error {
+	var runID, failedStep string
+	err := q.QueryRowContext(ctx, `SELECT id,COALESCE(failed_step,'') FROM runs WHERE ticket_id=? AND kind=? ORDER BY seq DESC, id DESC LIMIT 1`, ticketID, RunKindAgent).Scan(&runID, &failedStep)
+	if errors.Is(err, sql.ErrNoRows) {
+		runID, failedStep = "", ""
+	} else if err != nil {
+		return err
+	}
+	var attempts int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM ticket_entries WHERE ticket_id=? AND kind=?`, ticketID, EntryRetry).Scan(&attempts); err != nil {
+		return err
+	}
+	step := ""
+	if failedStep != "" {
+		step = " at step " + failedStep
+	}
+	subject := "run " + runID
+	if runID == "" {
+		subject = "the job"
+	}
+	body := fmt.Sprintf("retry: %s failed%s; retrying in %s (attempt %d)", subject, step, retryAt.Sub(now).Round(time.Second), attempts+1)
+	return insertEntry(ctx, q, ticketID, EntryRetry, authorMachinist, body, nil, now)
+}
+
 func applyTransition(ctx context.Context, q querier, ticket Ticket, transition Transition, now time.Time, clearResume bool) error {
 	var shipping any
 	if transition.State == StatePRReady {
 		shipping = nullableString(transition.Shipping)
 	}
+	// Only a turn that keeps the job working can hold it back, so every other
+	// transition drops the retry deadline.
+	retryAfter := any(nil)
+	if transition.RetryAfter != nil && transition.State == StateWorking {
+		retryAfter = stamp(*transition.RetryAfter)
+	}
 	if clearResume || transition.State != StateWorking {
-		if _, err := q.ExecContext(ctx, `UPDATE tickets SET state=?,pr_number=COALESCE(?,pr_number),shipping=?,resume_from_step='',resume_checkpoint_run='',resume_control_files='',updated_at=? WHERE id=?`, transition.State, nullableInt(transition.PRNumber), shipping, stamp(now), ticket.ID); err != nil {
+		if _, err := q.ExecContext(ctx, `UPDATE tickets SET state=?,pr_number=COALESCE(?,pr_number),shipping=?,retry_after=?,resume_from_step='',resume_checkpoint_run='',resume_control_files='',updated_at=? WHERE id=?`, transition.State, nullableInt(transition.PRNumber), shipping, retryAfter, stamp(now), ticket.ID); err != nil {
 			return err
 		}
 	} else {
-		if _, err := q.ExecContext(ctx, `UPDATE tickets SET state=?,pr_number=COALESCE(?,pr_number),shipping=?,updated_at=? WHERE id=?`, transition.State, nullableInt(transition.PRNumber), shipping, stamp(now), ticket.ID); err != nil {
+		if _, err := q.ExecContext(ctx, `UPDATE tickets SET state=?,pr_number=COALESCE(?,pr_number),shipping=?,retry_after=?,updated_at=? WHERE id=?`, transition.State, nullableInt(transition.PRNumber), shipping, retryAfter, stamp(now), ticket.ID); err != nil {
 			return err
 		}
 	}
@@ -2157,6 +2205,13 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 			return err
 		}
 	}
+	// The retry note is the last entry, so the timeline ends with what machinist
+	// decided to do next.
+	if retryAfter != nil {
+		if err := insertRetry(ctx, q, ticket.ID, *transition.RetryAfter, now); err != nil {
+			return err
+		}
+	}
 	if transition.State == StateDone || transition.State == StateCancelled {
 		if err := deleteTicketCheckpoints(ctx, q, ticket.ID, ""); err != nil {
 			return err
@@ -2209,7 +2264,7 @@ func (s *Store) QueuedTickets(ctx context.Context) ([]Ticket, error) {
 
 // TicketsAwaitingRun lists working tickets with no queued or running agent run.
 func (s *Store) TicketsAwaitingRun(ctx context.Context) ([]Ticket, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets t WHERE state=? AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.ticket_id=t.id AND r.kind=? AND r.status IN (?,?)) ORDER BY created_at`, StateWorking, RunKindAgent, RunQueued, RunRunning)
+	rows, err := s.q().QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets t WHERE state=? AND (t.retry_after IS NULL OR t.retry_after<=?) AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.ticket_id=t.id AND r.kind=? AND r.status IN (?,?)) ORDER BY created_at`, StateWorking, stamp(s.now()), RunKindAgent, RunQueued, RunRunning)
 	if err != nil {
 		return nil, err
 	}
@@ -2275,6 +2330,10 @@ func (s *Store) QueueRun(ctx context.Context, ticketID, harness string) (Run, er
 		}
 		id, err := s.queueRun(ctx, tx, ticketID, RunKindAgent, "", harness, resumeFromStep, checkpointRunID, seedJSON, s.now())
 		if err != nil {
+			return err
+		}
+		// The retry is in flight now, so its deadline is spent.
+		if _, err := tx.ExecContext(ctx, `UPDATE tickets SET retry_after=NULL WHERE id=?`, ticketID); err != nil {
 			return err
 		}
 		run, err = loadRun(ctx, tx, id)
@@ -2570,9 +2629,24 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 		if err = applyTransition(ctx, tx, ticket, transition, now, terminalRunStatus(status)); err != nil {
 			return err
 		}
+		// A turn that failed but keeps the job working retries from the step that
+		// failed, resuming the checkpoint that run saved if it saved one.
+		if transition.State == StateWorking && (status == RunFailed || status == RunTimedOut) && completion.FailedStep != "" {
+			checkpointRunID, _, checkpointErr := latestCheckpoint(ctx, tx, ticket.ID)
+			if checkpointErr != nil && !errors.Is(checkpointErr, ErrNoCheckpoint) {
+				return checkpointErr
+			}
+			if checkpointRunID != "" {
+				if _, err := tx.ExecContext(ctx, `UPDATE tickets SET resume_from_step=?,resume_checkpoint_run=? WHERE id=?`, completion.FailedStep, checkpointRunID, ticket.ID); err != nil {
+					return err
+				}
+			}
+		}
 		if transition.State != StateDone && transition.State != StateCancelled {
+			// A failed or timed-out turn that keeps the job working resumes from
+			// its own checkpoint, so it is the one to keep.
 			if (status == RunWaiting && transition.State == StateWaiting) ||
-				((status == RunFailed || status == RunTimedOut) && transition.State == StateFailed) {
+				((status == RunFailed || status == RunTimedOut) && (transition.State == StateFailed || transition.State == StateWorking)) {
 				if err = deleteTicketCheckpoints(ctx, tx, ticket.ID, run.ID); err != nil {
 					return err
 				}
