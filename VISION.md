@@ -46,6 +46,8 @@ file in your repository. It runs Codex on your VM every weekday at 9, and anyone
   low-risk changes automatically (opt-in pipelines add a second-agent review step). A team that
   wants a person to merge sets `auto_merge: false`. How it ships is a prompt in the factory that a team edits. Branch
   protection and the GitHub token's permissions are the real limits on a step.
+- **Runs that fail retry themselves.** A run that ends with no report is retried with backoff,
+  from the failed step's checkpoint, up to the three-attempt cap.
 - **Simple over clever.** Fewer settings, fewer pipelines, short docs.
 
 ## What is not in scope
@@ -110,12 +112,16 @@ Built and merged:
   issue is unassigned or leaves In Progress.
 - Webhook notifications (`notify.webhook` and `server.public_url`) posting concise
   Slack-compatible alerts when a job pauses at an approval gate, needs a person, or fails.
-- Runs that stall stop. A step that prints nothing for its `idle_timeout` is stopped, and a
-  run whose runner is lost is retried, at most three times in all.
+- Runs that stall stop, and runs that fail retry themselves. A step that prints nothing for its
+  `idle_timeout` is stopped, and a run that ends with no report — a lost runner, a failed step, a
+  timeout with no `result.md` — is retried after 30s, then 60s, from the failed step's checkpoint,
+  at most three times in all. The job is only declared `failed`, and only told to a person, once
+  those attempts are used up.
 
 ## Next
 
 In this order. Each ships on its own.
 
-1.  **Retry a failed run.** Retry a run that failed with backoff, not only one whose runner
-    was lost.
+Nothing queued. The last item, **retry a failed run**, shipped: a run that ends with no report is
+retried with backoff instead of failing the job, see
+[retry failed runs](docs/designs/retry-failed-runs.md).

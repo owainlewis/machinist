@@ -7,7 +7,8 @@ Machinist has one Go control plane with an embedded React UI, and any number of 
 - **Job:** one piece of work with one pipeline and one branch (`machinist/<job id>`). The Go code
   and database still call a job a `ticket` (for example in `internal/tickets` and `tickets.db`).
 - **Run:** one attempt to execute a job on a runner, from the first step to the last. A job can
-  have more than one run when it is retried, rerun, or replied to.
+  have more than one run when a failed attempt is retried by the control plane, a person reruns
+  it, or someone replies to it.
 - **Step:** one shell command or agent inside a pipeline, run in order during a run.
 - **Runner:** a daemon that asks the control plane for runs and executes their steps.
 
@@ -42,7 +43,7 @@ waiting for a person), a **Gate** panel with the gate's message, safe `<pre>` de
 **Approve** / **Deny** controls (for `admin`/`member` roles), parent and direct child job links,
 any merge-gate verdict, and live output for every run. **Run again** adds an entry to the job and
 queues a new run on the same branch (and failed runs with a saved checkpoint can resume from a
-specific step). The **New job** form renders fields for any declared pipeline inputs and sends
+specific step); a rerun by a person also rearms the retry cap. The **New job** form renders fields for any declared pipeline inputs and sends
 `POST /machinist/run`. Jobs start from the web app, [run API](docs/run-api.md),
 [MCP](docs/mcp.md) (`POST /mcp`), automations, linked triggers (`trigger:` / `on_merge:`), or
 [Linear](docs/linear.md).
@@ -101,7 +102,10 @@ completion), passing the landed merge commit SHA as `MACHINIST_MERGE_SHA`. Load-
 checks target pipelines, required inputs, and cycles across the combined `trigger` + `on_merge`
 graph after `extends` expansion.
 
-The runner turns the steps' outcome into one report. If any step fails, the run fails. If a gate
+The runner turns the steps' outcome into one report. If any step fails, the run fails. A run that
+ends with no report at all — a harness crash, a git or checkout error, a timeout that never wrote
+`result.md` — is retried on its own after 30s, then 60s, resuming from the failed step's
+checkpoint when one was saved. If a gate
 is reached, the job enters `waiting`. Otherwise the report is `no_change`, with `result.md` as
 its summary. After a completed run, the control plane checks the branch for a pull request: an
 open pull request puts the job in `pr_ready`, and a merged one puts it in `done` (and fires any
@@ -131,10 +135,15 @@ needs a person, or fails. See [Factory files](docs/factory.md#pipelines).
 | `waiting` | Paused at a human approval gate with a saved checkpoint; runner slot is free until approved, denied, cancelled, or timed out |
 | `pr_ready` | A pull request is open and no run is active |
 | `done` | Finished with no open pull request |
-| `failed` | A step failed, a gate checkpoint could not be saved, an automation hit a gate without a timeout, the pipeline is gone, or the runner was lost three times |
+| `failed` | Its attempts are used up. A step failed, a gate checkpoint could not be saved, an automation hit a gate without a timeout, or the pipeline is gone — after three runs at most. A run that wrote `result.md` and reported an outcome is never retried; it goes to a person |
 | `cancelled` | Someone cancelled or denied the job, or a gate timed out. Its pull request stays open |
 
-A run whose runner is lost is retried up to three times in all. Each run has a deadline from
+A run that ends without a report is retried, whether its runner was lost or a step failed. The
+three-attempt cap is shared between both, so a job runs at most three times before it fails, and
+a person is only told when the attempts are exhausted. A lost runner retries at once; a failed
+run waits 30s, then 60s, and resumes from the failed step's checkpoint when one exists. The retry
+is recorded in the job timeline as a `retry` entry, which does not count as human input. See
+[retry failed runs](docs/designs/retry-failed-runs.md). Each run has a deadline from
 the pipeline's `timeout` or `server.run_timeout`. A step that prints nothing for its
 `idle_timeout` (15 minutes by default) is stopped so a hung agent frees its slot. Machinist
 records tokens and cost reported by agents, but does not enforce a spend cap. Use your model

@@ -81,7 +81,11 @@ child job.
 
 Each command step runs with `sh -e` in one workspace on one runner. The workspace starts empty,
 so cloning the repository is a step like any other. Steps run in order. The first command
-that fails ends its step and the job, and the steps after it are skipped. A `loop:` step repeats
+that fails ends its step and its run, and the steps after it are skipped. A run that ends with no
+report is then retried automatically — 30s, then 60s — resuming from the failed step's checkpoint
+if one was saved, and the job fails only when the three attempts are used up. A run that did write
+`result.md` and reported an outcome is not retried; it is handed to a person. See
+[Automatic retries](#automatic-retries). A `loop:` step repeats
 a group of steps until a break condition is met or its retries are exhausted (see
 [Loop steps](#loop-steps)); there are no branches or parallel steps.
 
@@ -281,7 +285,8 @@ How pause and resume work:
    `details` file and captures a workspace checkpoint containing the pinned base commit SHA,
    commits beyond that base, uncommitted worktree changes, Machinist control files, and the
    `details` file. Unlike failure checkpoints, if a gate checkpoint exceeds `4 MiB` or the git
-   snapshot fails, the run fails immediately instead of parking an unresumable job. Otherwise the
+   snapshot fails, the run fails immediately instead of parking an unresumable job, and the retry
+that follows starts from the beginning because there is nothing to resume from. Otherwise the
    runner frees its slot, deletes its workspace, and the control plane moves the job to `waiting`.
 2. **Notifications and visibility:** Waiting jobs appear in the Board's **Review** column with a
    `Gate` badge, increment the Dashboard's waiting count, and show a **Gate** panel on the job
@@ -302,7 +307,8 @@ How pause and resume work:
    `cancelled` and queues no further runs.
 5. **Automations and gates:** A job started by an automation can pause at a gate **only** when the
    gate declares a `timeout:` (so a scheduled job cannot block its schedule indefinitely). If an
-   automated job reaches a gate with no `timeout:`, the control plane fails the job immediately.
+   automated job reaches a gate with no `timeout:`, the control plane ends that run immediately; the
+automatic retry rules below then apply, so the job fails when its attempts are used up.
 
 ### Loop steps
 
@@ -336,7 +342,7 @@ Fields and syntax rules:
   loop when the top-level string field `key` equals `value`. A missing file, bad JSON, or another
   value keeps the loop going. `file` must match the control file name rules (no `/`, no `..`).
 - `on_exhaust` decides what happens when the loop reaches `max_iterations` without a break:
-  `fail` (the default) fails the job at the loop step, `continue` records the loop as
+  `fail` (the default) ends the run at the loop step, `continue` records the loop as
   finished-without-break and runs the steps after it.
 - Any step kind is allowed inside a loop, including `gate:` and `trigger:`. Loop children use
   the normal step rules minus `before`/`after` and nesting. Names must be unique within the
@@ -348,8 +354,8 @@ How a loop runs:
    for example `review-loop#2:check`). Top-level steps keep their bare names. The path is the
    name in the event log, the stage results, checkpoints, and gate/resume: the job view shows
    `review-loop#1:check`, `review-loop#1:revise`, … per iteration.
-2. A child that fails ends the job immediately, like any failing step, with a checkpoint when
-   the loop runs after `checkout`.
+2. A child that fails ends the run immediately, like any failing step, with a checkpoint when
+   the loop runs after `checkout`, so the retry resumes at that child.
 3. A `gate:` child pauses the job exactly like a top-level gate. Approving resumes at the step
    after the gate: its next sibling, the first child of the next iteration, or — when the gate
    closes the last iteration — the first step after the loop.
@@ -629,8 +635,20 @@ of everything the branch changed since it forked from `$MACHINIST_BASE_REF`, res
 The control plane keeps it with the run, and the job page links to it. Download it and apply
 it with `git am`, then push it yourself, without running the agent again. Any step can leave `change.patch` the same way. A patch over 4 MiB is not kept.
 
-When any step fails, the job's result is the step's error and the last line the step wrote
+When any step fails, the run's result is the step's error and the last line the step wrote
 to stderr.
+
+### Automatic retries
+
+A run that ends without a report — a step failed, the harness crashed, `checkout` could not
+reach the repository, or the run timed out before writing `result.md` — queues another attempt on
+the same job. The first retry waits 30s, the second 60s. When the failed step captured a
+checkpoint, the retry resumes at that step; when it did not, the retry starts from the top of the
+pipeline. Retries share the three-attempt cap with lost-runner retries, so a job runs at most
+three times, and it only goes to `failed` — and to a person — after those attempts. A human
+rerun rearms the cap. A run that reported an outcome in `result.md` (`failed:` or `no_change`) is
+a decision the agent already made, so it is not retried. See
+[retry failed runs](designs/retry-failed-runs.md).
 
 ### Prompts and scripts
 
