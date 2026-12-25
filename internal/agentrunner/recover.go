@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 )
 
@@ -67,7 +68,7 @@ func (d *Daemon) recoverLostRuns(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		reported := d.report(ctx, runID, runner.RunResult{State: runner.StateCancelled, Error: "the runner restarted and lost this run"})
+		reported := d.report(ctx, runID, protocol.Completion{State: string(runner.StateCancelled), Error: "the runner restarted and lost this run"})
 		var response *ResponseError
 		if reported != nil && !(errors.As(reported, &response) && response.Stopped()) {
 			fmt.Fprintf(d.log, "machinist: keeping run %s for the next start: reporting it failed\n", runID)
