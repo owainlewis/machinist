@@ -23,9 +23,18 @@ import (
 
 const tickInterval = time.Second
 
-// maxAttempts caps the runs of one job. A run only repeats when its runner was
-// lost, so a runner that keeps dying cannot retry a job forever.
+// maxAttempts caps the runs of one job. A run repeats when it ended with no
+// report, whether its runner was lost or a step failed, so a job that keeps
+// failing cannot run forever.
 const maxAttempts = 3
+
+// retryDelay is how long a job waits before its next attempt after a run that
+// ended with no report: 30s after the first, 60s after the second. maxAttempts
+// bounds the retries, so an attempt beyond the second never gets here.
+const (
+	firstRetryDelay  = 30 * time.Second
+	secondRetryDelay = 60 * time.Second
+)
 
 // ErrInvalidCompletion means a runner sent a state Machinist does not know.
 var ErrInvalidCompletion = errors.New("invalid run completion")
@@ -412,7 +421,8 @@ func (e *Engine) advance(ctx context.Context, ticket tickets.Ticket) error {
 		return err
 	}
 	if attempts >= maxAttempts {
-		message := fmt.Sprintf("Stopped after %d attempts, because the runner was lost each time.", maxAttempts)
+		status, failedStep := lastTurnEnd(ctx, e.Store, ticket.ID)
+		message := attemptsExhausted(attempts, status, failedStep, "")
 		return e.apply(ctx, ticket.ID, tickets.StateWorking, tickets.Transition{State: tickets.StateFailed, Message: message})
 	}
 	cfg := e.configForTicket(ticket.ID, ticket.UpdatedAt)
@@ -424,6 +434,35 @@ func (e *Engine) advance(ctx context.Context, ticket tickets.Ticket) error {
 		return nil
 	}
 	return err
+}
+
+// lastTurnEnd says how a job's most recent run ended, so the message that stops
+// a job that used up its attempts can name what happened.
+func lastTurnEnd(ctx context.Context, store *tickets.Store, ticketID string) (string, string) {
+	runs, err := store.Runs(ctx, ticketID)
+	if err != nil || len(runs) == 0 {
+		return "", ""
+	}
+	last := runs[len(runs)-1]
+	return last.Status, last.FailedStep
+}
+
+// attemptsExhausted explains a job that stopped retrying. It names the attempts
+// and how the last one ended, which is true whether the runner was lost or a
+// step failed.
+func attemptsExhausted(attempts int, status, failedStep, reason string) string {
+	message := fmt.Sprintf("Stopped after %d attempts, none of which produced a report.", attempts)
+	last := status
+	if failedStep != "" {
+		last = fmt.Sprintf("%s at step %q", last, failedStep)
+	}
+	if reason != "" {
+		last = fmt.Sprintf("%s: %s", last, reason)
+	}
+	if last != "" {
+		message += " The last run ended " + last + "."
+	}
+	return message
 }
 
 func missingPresetMessage(preset string) string {
@@ -719,6 +758,18 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	if runStatus == tickets.RunSucceeded {
 		runReport = reached(report, pr)
 	}
+	// A run that ended with no report is retried, so the engine needs the
+	// attempts this job has spent, counting the run that just ended.
+	attempts := 0
+	if (report == nil || automationNoTimeout) && runStatus != tickets.RunInterrupted && runStatus != tickets.RunCancelled && runStatus != tickets.RunWaiting {
+		if err := loadRunAndTicket(); err != nil {
+			return err
+		}
+		attempts, err = e.Store.TurnsSinceHuman(ctx, loadedTicket.ID)
+		if err != nil {
+			return err
+		}
+	}
 	failedStep := completion.FailedStep
 	if automationNoTimeout {
 		failedStep = gateStepName
@@ -756,12 +807,12 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	ticket, transitioned, err := e.completeRunWithResult(ctx, tickets.RunCompletion{RunID: runID, Status: runStatus, Report: runReport, Tokens: completion.Tokens, Cost: completion.Cost, Stages: completion.Stages, Patch: completion.Patch, FailedStep: failedStep, Checkpoint: checkpoint}, func(ticket tickets.Ticket, status string) tickets.Transition {
 		enqueuedTriggers = 0
 		if automationNoTimeout {
-			return tickets.Transition{
-				State:   tickets.StateFailed,
-				Message: fmt.Sprintf("Gate %q has no timeout and cannot pause an automated job.", gateStepName),
-			}
+			// An automated job cannot sit at a gate with no timeout, so the run
+			// ends failed with no result and the retry rule decides what follows.
+			reason = fmt.Sprintf("gate %q has no timeout and cannot pause an automated job", gateStepName)
+			report = nil
 		}
-		transition := decide(status, report, reason, pr, e.expectsPullRequest(ticket.Agent))
+		transition := decide(status, report, reason, pr, e.expectsPullRequest(ticket.Agent), attempts, failedStep, e.now())
 		if transition.State == tickets.StateWaiting {
 			if remainingTimeoutMillis != nil {
 				transition.RemainingTimeoutMillis = remainingTimeoutMillis
@@ -798,11 +849,16 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			transition.Reviews = reviews
 		}
 		if transition.State != tickets.StateFailed && transition.State != tickets.StateCancelled {
-			if (status == tickets.RunSucceeded || status == tickets.RunWaiting) && len(stepTriggers) > 0 {
-				transition.Triggers = append(transition.Triggers, stepTriggers...)
-			}
-			if transition.MergedAt != nil && pr != nil && pr.Merged && len(onMergeTriggers) > 0 {
-				transition.Triggers = append(transition.Triggers, onMergeTriggers...)
+			// A run retried because it ended with no report never finished the work
+			// that asked for follow-up, so its triggers wait for the retry instead of
+			// running twice.
+			if transition.RetryAfter == nil {
+				if (status == tickets.RunSucceeded || status == tickets.RunWaiting) && len(stepTriggers) > 0 {
+					transition.Triggers = append(transition.Triggers, stepTriggers...)
+				}
+				if transition.MergedAt != nil && pr != nil && pr.Merged && len(onMergeTriggers) > 0 {
+					transition.Triggers = append(transition.Triggers, onMergeTriggers...)
+				}
 			}
 		}
 		enqueuedTriggers = len(transition.Triggers)
@@ -1315,9 +1371,19 @@ func (e *Engine) expectsPullRequest(pipeline string) bool {
 	return !ok || !preset.NoPullRequest
 }
 
+// retryDelay is how long to wait before the next attempt of a job that has
+// spent `attempts` runs.
+func retryDelay(attempts int) time.Duration {
+	if attempts > 1 {
+		return secondRetryDelay
+	}
+	return firstRetryDelay
+}
+
 // decide is the state table for the end of a run. A job ends done (with a pull
-// request or without one), waiting at a gate, or failed.
-func decide(status string, report *protocol.Report, reason string, pr *PR, expectsPR bool) tickets.Transition {
+// request or without one), waiting at a gate, or failed. A run that ended with
+// no report is an accident, so it retries until maxAttempts is used up.
+func decide(status string, report *protocol.Report, reason string, pr *PR, expectsPR bool, attempts int, failedStep string, now time.Time) tickets.Transition {
 	transition := tickets.Transition{}
 	if pr != nil {
 		transition.PRNumber = pr.Number
@@ -1338,25 +1404,25 @@ func decide(status string, report *protocol.Report, reason string, pr *PR, expec
 		}
 		return transition
 	}
-	if status != tickets.RunSucceeded {
-		transition.State = tickets.StateFailed
-		if report != nil {
-			transition.Report = report.Outcome + ": " + report.Summary
-			transition.Message = report.Summary
-			return transition
-		}
-		if reason == "" {
-			reason = status
-		}
-		transition.Message = "The run ended without a report: " + reason
-		return transition
-	}
 	if report == nil {
 		if reason == "" {
 			reason = status
 		}
+		if attempts < maxAttempts {
+			retryAt := now.Add(retryDelay(attempts))
+			transition.State = tickets.StateWorking
+			transition.RetryAfter = &retryAt
+			transition.Message = "The run ended without a report: " + reason
+			return transition
+		}
 		transition.State = tickets.StateFailed
-		transition.Message = "The run ended without a report: " + reason
+		transition.Message = attemptsExhausted(attempts, status, failedStep, reason)
+		return transition
+	}
+	if status != tickets.RunSucceeded {
+		transition.State = tickets.StateFailed
+		transition.Report = report.Outcome + ": " + report.Summary
+		transition.Message = report.Summary
 		return transition
 	}
 	transition.Report = report.Outcome + ": " + report.Summary

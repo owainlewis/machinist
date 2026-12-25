@@ -532,7 +532,7 @@ func TestFailedRerunAfterMergedPRDoesNotReattachHistoricalPR(t *testing.T) {
 		return tickets.Reviews{Count: 1}, nil
 	}
 	req := assignRun(t, e)
-	if err := e.Complete(t.Context(), req.RunID, protocol.Completion{State: tickets.RunFailed, Error: "tests failed"}); err != nil {
+	if err := e.Complete(t.Context(), req.RunID, protocol.Completion{State: tickets.RunFailed, Error: "tests failed", Report: &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "Tests failed"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -702,7 +702,7 @@ func TestRerunAfterEndedPRHandlesNewPRAndMultipleReruns(t *testing.T) {
 		}
 		github.pr = PR{Number: 43}
 		req := assignRun(t, e)
-		if err := e.Complete(t.Context(), req.RunID, protocol.Completion{State: tickets.RunFailed, Error: "ci failed"}); err != nil {
+		if err := e.Complete(t.Context(), req.RunID, protocol.Completion{State: tickets.RunFailed, Error: "ci failed", Report: &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "CI failed"}}); err != nil {
 			t.Fatal(err)
 		}
 		got := ticketOf(t, e, ticket.ID)
@@ -728,7 +728,7 @@ func TestRerunAfterEndedPRHandlesNewPRAndMultipleReruns(t *testing.T) {
 			t.Fatal(err)
 		}
 		req := assignRun(t, e)
-		if err := e.Complete(t.Context(), req.RunID, protocol.Completion{State: tickets.RunFailed, Error: "boom"}); err != nil {
+		if err := e.Complete(t.Context(), req.RunID, protocol.Completion{State: tickets.RunFailed, Error: "boom", Report: &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "Boom"}}); err != nil {
 			t.Fatal(err)
 		}
 		if got := ticketOf(t, e, ticket.ID); got.State != tickets.StateFailed || got.PRNumber != 0 {

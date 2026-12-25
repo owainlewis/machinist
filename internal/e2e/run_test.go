@@ -687,8 +687,10 @@ func TestARejectedPushFailsTheJob(t *testing.T) {
 	if merged := s.github.Merged(); len(merged) != 0 {
 		t.Fatalf("merged = %v", merged)
 	}
+	// The publish step fails with no report, so the job retries three times
+	// before it gives up.
 	runs, err := s.store.Runs(t.Context(), ticket.ID)
-	if err != nil || len(runs) != 1 {
+	if err != nil || len(runs) != 3 {
 		t.Fatalf("runs = %+v, err = %v", runs, err)
 	}
 	if got := stepStates(runs[0]); got != "checkout=succeeded implement=succeeded publish=failed merge-gate="+protocol.StageSkipped+" merge="+protocol.StageSkipped {

@@ -40,10 +40,12 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		t.Fatalf("run1 = %+v, err = %v", run1, err)
 	}
 
-	// Complete run1 as failed at review with a checkpoint.
+	// Complete run1 as failed at review with a checkpoint. The report makes it a
+	// reported failure, so the job ends failed instead of retrying.
 	completion := protocol.Completion{
 		State:      tickets.RunFailed,
 		Error:      "step review: exit 1",
+		Report:     &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "review failed"},
 		FailedStep: "review",
 		Checkpoint: &protocol.Checkpoint{
 			FailedStep:   "review",
@@ -110,10 +112,12 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		t.Fatalf("run2 = %+v", run2)
 	}
 
-	// Complete run2 as failed WITHOUT a checkpoint (e.g. checkout failed).
+	// Complete run2 as failed WITHOUT a checkpoint (e.g. checkout failed). The
+	// report ends the job failed at once instead of retrying.
 	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+run2.RunID+"/complete", f.token, protocol.Completion{
 		State:      tickets.RunFailed,
 		Error:      "step checkout: exit 1",
+		Report:     &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "checkout failed"},
 		FailedStep: "checkout",
 	}); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("complete run2 status = %d: %s", resp.StatusCode, body)
@@ -191,6 +195,7 @@ func TestRerunControlFilesHTTP(t *testing.T) {
 	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+run1.RunID+"/complete", f.token, protocol.Completion{
 		State:      tickets.RunFailed,
 		Error:      "step review: exit 1",
+		Report:     &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "review failed"},
 		FailedStep: "review",
 		Checkpoint: &protocol.Checkpoint{FailedStep: "review", HeadSHA: "1111111", ControlFiles: map[string]string{"review.json": `{"verdict":"revision_needed"}`}},
 	}); resp.StatusCode != http.StatusNoContent {
@@ -239,6 +244,7 @@ func TestRerunControlFilesHTTP(t *testing.T) {
 	// The same route without control_files seeds nothing.
 	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+run2.RunID+"/complete", f.token, protocol.Completion{
 		State: tickets.RunFailed, Error: "step review: exit 1", FailedStep: "review",
+		Report:     &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "review failed"},
 		Checkpoint: &protocol.Checkpoint{FailedStep: "review", HeadSHA: "2222222"},
 	}); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("complete run2 status = %d: %s", resp.StatusCode, body)

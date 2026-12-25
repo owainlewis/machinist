@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -294,11 +295,12 @@ func TestReportRows(t *testing.T) {
 		{"no change with a merged PR", succeed("no_change", "Merged"), &PR{Number: 42, Merged: true}, tickets.StateDone, "Merged"},
 		{"no change with a closed PR", succeed("no_change", "Closed"), &PR{Number: 42, Closed: true}, tickets.StateFailed, "The run reported no change and no pull request is attached"},
 		{"failed report", succeed("failed", "Tests cannot run"), nil, tickets.StateFailed, "Tests cannot run"},
-		{"no report", protocol.Completion{State: tickets.RunSucceeded}, nil, tickets.StateFailed, "The run ended without a report: succeeded"},
-		{"malformed report", succeed("complete", "old"), nil, tickets.StateFailed, "The run ended without a report: report outcome"},
-		{"run failed", protocol.Completion{State: tickets.RunFailed, Error: "exit 7"}, nil, tickets.StateFailed, "The run ended without a report: exit 7"},
+		// With no report the run is retried, so these stay working on their first attempt.
+		{"no report", protocol.Completion{State: tickets.RunSucceeded}, nil, tickets.StateWorking, "The run ended without a report: succeeded"},
+		{"malformed report", succeed("complete", "old"), nil, tickets.StateWorking, "The run ended without a report: report outcome"},
+		{"run failed", protocol.Completion{State: tickets.RunFailed, Error: "exit 7"}, nil, tickets.StateWorking, "The run ended without a report: exit 7"},
 		{"run failed with report", protocol.Completion{State: tickets.RunFailed, Error: "step check: exit 1", Report: &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "Check test failed: https://ci.example.test/1"}}, found, tickets.StateFailed, "Check test failed: https://ci.example.test/1"},
-		{"deadline", protocol.Completion{State: tickets.RunTimedOut, Error: "command exceeded timeout"}, nil, tickets.StateFailed, "The run ended without a report: command exceeded"},
+		{"deadline", protocol.Completion{State: tickets.RunTimedOut, Error: "command exceeded timeout"}, nil, tickets.StateWorking, "The run ended without a report: command exceeded"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			e := newEngine(t)
@@ -328,35 +330,249 @@ func TestReportRows(t *testing.T) {
 	}
 }
 
+// countingNotifier records every notification the engine sends, so a test can
+// check that a retrying job stays quiet.
+type countingNotifier struct {
+	calls int
+}
+
+func (n *countingNotifier) Notify(ticket tickets.Ticket) { n.calls++ }
+
+// retryNotes is the timeline's retry entries for a job, oldest first.
+func retryNotes(t *testing.T, e *Engine, id string) []tickets.Entry {
+	t.Helper()
+	entries, err := e.Store.Entries(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := []tickets.Entry{}
+	for _, entry := range entries {
+		if entry.Kind == tickets.EntryRetry {
+			notes = append(notes, entry)
+		}
+	}
+	return notes
+}
+
+// A run that ended with no report is an accident, so machinist retries it on
+// its own: after 30s, then 60s, staying quiet while it does.
+func TestFailedRunWithNoReportRetriesWithBackoff(t *testing.T) {
+	e := newEngine(t)
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	e.now = func() time.Time { return now }
+	e.Store.SetClock(func() time.Time { return now })
+	notifier := &countingNotifier{}
+	e.Notify = notifier
+
+	ticket := newTicket(t, e, "api:retry-backoff")
+	request := assignRun(t, e)
+	if err := e.Complete(t.Context(), request.RunID, protocol.Completion{State: tickets.RunFailed, Error: "step review: exit 1", FailedStep: "review"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := e.Store.Ticket(t.Context(), ticket.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != tickets.StateWorking {
+		t.Fatalf("state after a run that failed with no report = %q, want working", got.State)
+	}
+	if got.RetryAfter == nil || !got.RetryAfter.Equal(now.Add(30*time.Second)) {
+		t.Fatalf("retry_after = %v, want %v", got.RetryAfter, now.Add(30*time.Second))
+	}
+	if notifier.calls != 0 {
+		t.Fatalf("notifications while retrying = %d, want 0", notifier.calls)
+	}
+	notes := retryNotes(t, e, ticket.ID)
+	if len(notes) != 1 || !strings.Contains(notes[0].Body, "review") || !strings.Contains(notes[0].Body, "30s") {
+		t.Fatalf("retry entries = %+v, want one naming the step and the wait", notes)
+	}
+
+	// Before the deadline, no run is queued.
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if request, err := e.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false); err != nil || request != nil {
+		t.Fatalf("a run was queued before the retry deadline: %+v, err = %v", request, err)
+	}
+
+	now = now.Add(30 * time.Second)
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	request, err = e.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	if err != nil || request == nil {
+		t.Fatalf("retry run = %+v, err = %v", request, err)
+	}
+
+	// The second failed attempt waits 60s, not 30s.
+	if err := e.Complete(t.Context(), request.RunID, protocol.Completion{State: tickets.RunTimedOut, Error: "command exceeded timeout", FailedStep: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = e.Store.Ticket(t.Context(), ticket.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != tickets.StateWorking {
+		t.Fatalf("state after the second failed run = %q, want working", got.State)
+	}
+	if got.RetryAfter == nil || !got.RetryAfter.Equal(now.Add(60*time.Second)) {
+		t.Fatalf("retry_after = %v, want %v", got.RetryAfter, now.Add(60*time.Second))
+	}
+	if notifier.calls != 0 {
+		t.Fatalf("notifications while retrying = %d, want 0", notifier.calls)
+	}
+	if got.FixerAttempts != 0 {
+		t.Fatalf("fixer_attempts after retries = %d, want 0; a retry must not touch the fixer's budget", got.FixerAttempts)
+	}
+}
+
+// Three failed attempts is the end of the job, and the message says what the
+// attempts actually did instead of blaming the runner.
+func TestExhaustedAttemptsFailWithWhatWentWrong(t *testing.T) {
+	e := newEngine(t)
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	e.now = func() time.Time { return now }
+	e.Store.SetClock(func() time.Time { return now })
+	notifier := &countingNotifier{}
+	e.Notify = notifier
+
+	ticket := newTicket(t, e, "api:retry-exhausted")
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		request := assignRun(t, e)
+		if err := e.Complete(t.Context(), request.RunID, protocol.Completion{State: tickets.RunFailed, Error: fmt.Sprintf("attempt %d: step review: exit 1", attempt), FailedStep: "review"}); err != nil {
+			t.Fatalf("attempt %d: %v", attempt, err)
+		}
+		now = now.Add(time.Minute)
+	}
+
+	got, err := e.Store.Ticket(t.Context(), ticket.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != tickets.StateFailed {
+		t.Fatalf("state after %d attempts = %q, want failed", maxAttempts, got.State)
+	}
+	if got.RetryAfter != nil {
+		t.Fatalf("retry_after = %v on a failed job, want none", got.RetryAfter)
+	}
+	message := lastMessage(t, e, ticket.ID)
+	for _, want := range []string{fmt.Sprintf("%d attempts", maxAttempts), "review", "attempt 3: step review: exit 1"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("message = %q, want it to name %q", message, want)
+		}
+	}
+	if strings.Contains(message, "runner was lost") {
+		t.Fatalf("message = %q; a step failure is not a lost runner", message)
+	}
+	if notifier.calls != 1 {
+		t.Fatalf("notifications = %d, want 1: only the exhausted job needs a person", notifier.calls)
+	}
+	if len(retryNotes(t, e, ticket.ID)) != 2 {
+		t.Fatalf("retry entries = %d, want 2 (attempts 1 and 2 retried, attempt 3 ended the job)", len(retryNotes(t, e, ticket.ID)))
+	}
+}
+
+// A run that wrote result.md and reported failure has said its piece. It goes
+// to a person; retrying it would spend tokens on the same answer.
+func TestAReportedFailureIsNotRetried(t *testing.T) {
+	e := newEngine(t)
+	ticket := newTicket(t, e, "api:reported-failure")
+	request := assignRun(t, e)
+	if err := e.Complete(t.Context(), request.RunID, succeed("failed", "Tests cannot run")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.Store.Ticket(t.Context(), ticket.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != tickets.StateFailed {
+		t.Fatalf("state = %q, want failed", got.State)
+	}
+	if got.RetryAfter != nil {
+		t.Fatalf("retry_after = %v on a run that reported a result, want none", got.RetryAfter)
+	}
+	if notes := retryNotes(t, e, ticket.ID); len(notes) != 0 {
+		t.Fatalf("retry entries = %+v, want none", notes)
+	}
+}
+
+// A runner that keeps dying still stops after the same cap, and the message
+// says what the attempts did rather than assuming the cause.
+func TestLostRunnerStopsAfterTheAttemptCap(t *testing.T) {
+	e := newEngine(t)
+	ticket := newTicket(t, e, "api:lost-runner-cap")
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		request := assignRun(t, e)
+		if err := e.Complete(t.Context(), request.RunID, protocol.Completion{State: tickets.RunCancelled}); err != nil {
+			t.Fatalf("attempt %d: %v", attempt, err)
+		}
+		if got := state(t, e, ticket.ID); got != tickets.StateWorking && attempt < maxAttempts {
+			t.Fatalf("attempt %d: state = %q, want working", attempt, got)
+		}
+	}
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.Store.Ticket(t.Context(), ticket.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != tickets.StateFailed {
+		t.Fatalf("state = %q, want failed", got.State)
+	}
+	message := lastMessage(t, e, ticket.ID)
+	if !strings.Contains(message, fmt.Sprintf("%d attempts", maxAttempts)) || !strings.Contains(message, "interrupted") {
+		t.Fatalf("message = %q, want it to name the attempts and how the last run ended", message)
+	}
+}
+
 func TestAutomationNeverWaitsForAPerson(t *testing.T) {
-	for _, completion := range []protocol.Completion{succeed("failed", "Broken"), succeed("pr_ready", "Opened"), {State: tickets.RunFailed, Error: "exit 1"}} {
+	for _, test := range []struct {
+		completion protocol.Completion
+		want       string
+	}{
+		{succeed("failed", "Broken"), tickets.StateFailed},
+		{succeed("pr_ready", "Opened"), tickets.StateFailed},
+		{protocol.Completion{State: tickets.RunFailed, Error: "exit 1"}, tickets.StateWorking},
+	} {
 		e := newEngine(t)
 		ticket := newTicket(t, e, "schedule:nightly")
 		request := assignRun(t, e)
-		if err := e.Complete(t.Context(), request.RunID, completion); err != nil {
+		if err := e.Complete(t.Context(), request.RunID, test.completion); err != nil {
 			t.Fatal(err)
 		}
-		if got := state(t, e, ticket.ID); got != tickets.StateFailed {
-			t.Fatalf("%+v: state = %s", completion, got)
+		if got := state(t, e, ticket.ID); got != test.want {
+			t.Fatalf("%+v: state = %s, want %s", test.completion, got, test.want)
 		}
 	}
 }
 
 // A failed job whose change was saved says how to get it back, and the
 // patch is kept with the run.
+// A job that used up its attempts hands the person the patch it saved, and the
+// patch stays with the run that wrote it.
 func TestAFailedRunWithAPatchSaysHowToRecoverTheChange(t *testing.T) {
 	e := newEngine(t)
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	e.now = func() time.Time { return now }
+	e.Store.SetClock(func() time.Time { return now })
 	ticket := newTicket(t, e, "api")
-	request := assignRun(t, e)
-	completion := protocol.Completion{State: tickets.RunFailed, Error: "step publish: GitHub rejected the push", Patch: []byte("Subject: [PATCH] Use Postgres\n")}
-	if err := e.Complete(t.Context(), request.RunID, completion); err != nil {
-		t.Fatal(err)
+	completion := protocol.Completion{State: tickets.RunFailed, Error: "step publish: GitHub rejected the push", FailedStep: "publish", Patch: []byte("Subject: [PATCH] Use Postgres\n")}
+	lastRunID := ""
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		request := assignRun(t, e)
+		if err := e.Complete(t.Context(), request.RunID, completion); err != nil {
+			t.Fatal(err)
+		}
+		lastRunID = request.RunID
+		now = now.Add(time.Minute)
 	}
-	want := "The run ended without a report: step publish: GitHub rejected the push. " + PatchSaved
-	if message := lastMessage(t, e, ticket.ID); message != want {
-		t.Fatalf("message = %q\nwant %q", message, want)
+	message := lastMessage(t, e, ticket.ID)
+	if !strings.Contains(message, fmt.Sprintf("%d attempts", maxAttempts)) || !strings.Contains(message, PatchSaved) {
+		t.Fatalf("message = %q, want it to name the attempts and the saved patch", message)
 	}
-	if body, err := e.Store.RunPatch(t.Context(), request.RunID); err != nil || string(body) != string(completion.Patch) {
+	if body, err := e.Store.RunPatch(t.Context(), lastRunID); err != nil || string(body) != string(completion.Patch) {
 		t.Fatalf("patch = %q, %v", body, err)
 	}
 }

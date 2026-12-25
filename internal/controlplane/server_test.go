@@ -359,6 +359,9 @@ func TestControlPlanePostsWebhookNotificationOnFailure(t *testing.T) {
 	response, body := f.call(t, http.MethodPost, "/api/v1/runs/"+run.RunID+"/complete", f.token, protocol.Completion{
 		State: tickets.RunFailed,
 		Error: "private failure details",
+		// A report makes this a reported failure, so the job ends failed at once
+		// instead of retrying; the webhook test is about the notification.
+		Report: &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "the run failed"},
 	})
 	if response.StatusCode != http.StatusNoContent {
 		t.Fatalf("complete = %d: %s", response.StatusCode, body)
@@ -444,7 +447,7 @@ func TestServeDrainsInFlightWebhooksOnShutdown(t *testing.T) {
 	}
 	pollResp.Body.Close()
 
-	compBody, _ := json.Marshal(protocol.Completion{State: tickets.RunFailed, Error: "boom"})
+	compBody, _ := json.Marshal(protocol.Completion{State: tickets.RunFailed, Error: "boom", Report: &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "boom"}})
 	compReq, _ := http.NewRequest(http.MethodPost, "http://"+addr.String()+"/api/v1/runs/"+run.RunID+"/complete", bytes.NewReader(compBody))
 	compReq.Header.Set("Authorization", "Bearer "+token)
 	compReq.Header.Set("Content-Type", "application/json")
@@ -550,7 +553,7 @@ func TestServeShutdownBoundsWebhookDrainTimeout(t *testing.T) {
 	}
 	pollResp.Body.Close()
 
-	compBody, _ := json.Marshal(protocol.Completion{State: tickets.RunFailed, Error: "boom"})
+	compBody, _ := json.Marshal(protocol.Completion{State: tickets.RunFailed, Error: "boom", Report: &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "boom"}})
 	compReq, _ := http.NewRequest(http.MethodPost, "http://"+addr.String()+"/api/v1/runs/"+run.RunID+"/complete", bytes.NewReader(compBody))
 	compReq.Header.Set("Authorization", "Bearer "+token)
 	compReq.Header.Set("Content-Type", "application/json")

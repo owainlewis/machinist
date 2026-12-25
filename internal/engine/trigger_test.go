@@ -675,26 +675,31 @@ func TestTriggerAuthorizationRejectsForgedUnknownMismatchedAndPostGateTriggers(t
 	})
 }
 
-func TestRunSucceededTransitioningToFailedDoesNotFireTriggers(t *testing.T) {
+func TestRunEndingInFailureDoesNotFireTriggers(t *testing.T) {
 	cases := []struct {
-		name   string
-		report *protocol.Report
+		name      string
+		report    *protocol.Report
+		wantState string
 	}{
 		{
-			name:   "nil report",
-			report: nil,
+			name:      "nil report",
+			report:    nil,
+			wantState: tickets.StateWorking, // retried, so the triggers wait for the retry
 		},
 		{
-			name:   "invalid report",
-			report: &protocol.Report{Outcome: "invalid_outcome", Summary: "bad"},
+			name:      "invalid report",
+			report:    &protocol.Report{Outcome: "invalid_outcome", Summary: "bad"},
+			wantState: tickets.StateWorking, // retried too
 		},
 		{
-			name:   "failed outcome",
-			report: &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "Checks failed."},
+			name:      "failed outcome",
+			report:    &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: "Checks failed."},
+			wantState: tickets.StateFailed,
 		},
 		{
-			name:   "pr_ready without open PR",
-			report: &protocol.Report{Outcome: protocol.OutcomePRReady, Summary: "Opened PR."},
+			name:      "pr_ready without open PR",
+			report:    &protocol.Report{Outcome: protocol.OutcomePRReady, Summary: "Opened PR."},
+			wantState: tickets.StateFailed,
 		},
 	}
 
@@ -733,12 +738,12 @@ func TestRunSucceededTransitioningToFailedDoesNotFireTriggers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.State != tickets.StateFailed {
-				t.Fatalf("ticket state = %q, want failed", got.State)
+			if got.State != tc.wantState {
+				t.Fatalf("ticket state = %q, want %q", got.State, tc.wantState)
 			}
 			children, err := store.ChildTickets(ctx, parent.ID)
 			if err != nil || len(children) != 0 {
-				t.Fatalf("RunSucceeded transitioning to failed must not fire triggers, got %+v (err=%v)", children, err)
+				t.Fatalf("a run that ended in failure must not fire triggers, got %+v (err=%v)", children, err)
 			}
 		})
 	}
