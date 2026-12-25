@@ -44,7 +44,7 @@ dependency that produced nothing keeps its dependents queued too.
 | `POST /machinist/jobs/{id}/approve` | Approves a job paused at a gate (`state: "waiting"`) so it resumes from the next step. Optional JSON body `{"reason": "..."}` (trimmed, max 1024 bytes). Requires `run` scope (`403` for `read` tokens or `viewer` users); returns `409` if the job is not `waiting` or the gate can no longer be resumed |
 | `POST /machinist/jobs/{id}/deny` | Denies a job paused at a gate (`state: "waiting"`), cancelling it. Optional JSON body `{"reason": "..."}` (trimmed, max 1024 bytes). Requires `run` scope (`403` for `read` tokens or `viewer` users); returns `409` if the job is not `waiting` |
 | `POST /machinist/jobs/{id}/cancel` | Stops a `queued`, `running`, or `waiting` job. Its pull request stays open |
-| `POST /machinist/jobs/{id}/rerun` | Runs an ended job again, on the same branch, and returns it. Optional JSON body `{"from_step": "review"}` resumes from that step's saved checkpoint, and `{"control_files": {"plan.md": "..."}}` starts the resumed run with those `$MACHINIST_DIR` files already written over the restored ones. `control_files` needs a `from_step`, and one invalid name or body over `65536` bytes rejects the whole request with `400`. Returns `409` while the job is `queued`, `running`, or `waiting` |
+| `POST /machinist/jobs/{id}/rerun` | Runs an ended job again, on the same branch, and returns it. Optional JSON body `{"from_step": "review"}` resumes from that step's saved checkpoint, and `{"control_files": {"plan.md": "..."}}` starts the resumed run with those `$MACHINIST_DIR` files already written over the restored ones. `control_files` needs a `from_step`, and one invalid name or body over `65536` bytes rejects the whole request with `400`. Returns `409` while the job is `queued`, `running`, or `waiting`. A rerun by a person rearms the automatic retry cap |
 
 ```sh
 # Approve or deny a job waiting at a gate
@@ -92,6 +92,7 @@ A job looks like this:
 | `pipeline`, `vars`, `title` | What the job runs, as in the request (`vars` includes `repo` plus resolved pipeline inputs; `preset` is also returned as a backwards-compatible alias of `pipeline`) |
 | `base_branch` | Target base branch when the job targets a non-default branch. Left out when targeting the repository's default branch |
 | `state` | Where the job is. See the table below |
+| `retry_after` | When the control plane will queue the next automatic attempt of a job that ended with no report, as an ISO 8601 timestamp. Present only while a retry is pending — left out once the attempts are used up, or after a person reruns the job |
 | `gate` | Present when a job is waiting at an [approval gate](factory.md#approval-gates) or has a recorded gate decision. While `waiting`, includes `step`, `message`, optional `details`, `waiting_since`, and optional `timeout_at`. `step` is a [loop](factory.md#loop-steps) child's step path (`loopName#i:childName`) when the gate is inside a loop. Once decided, retains decision history (`decided_by`, `decided_at`, `decision`, and optional `reason`) |
 | `parent_id` | The parent job's ID when this job was started by a `trigger:` step or `on_merge`. Left out otherwise |
 | `depends_on` | The job's ID when the job was started with `depends_on`. It stays `queued` until that job is `done` and its pull request merged |
@@ -108,11 +109,11 @@ A job looks like this:
 
 | State | Meaning |
 | --- | --- |
-| `queued` | Waiting for a runner, or for the job named in `depends_on` to merge |
+| `queued` | Waiting for a runner, or for the job named in `depends_on` to merge. A job sitting out an automatic retry backoff appears here |
 | `running` | A runner holds it |
 | `waiting` | Paused at a human approval gate (`gate` describes what it is waiting on). Approve it to resume from the next step, or deny/cancel it |
 | `done` | It finished. `pr_number` is set when it opened a pull request, and `pr_state` says whether that pull request is `open`, `merged` or `closed` |
-| `failed` | It could not finish |
+| `failed` | It could not finish: its runs ended with no report and the three attempts are used up, or a run reported an outcome a person has to act on. Automatic retries are described in [Factory files](factory.md#automatic-retries) |
 | `cancelled` | Someone cancelled or denied it, or a gate timed out |
 
 Machinist checks each open pull request on the job's branch every minute, so `pr_state`

@@ -133,11 +133,20 @@ steps:
 
 `break_when` is optional and defaults to `review.json` / `verdict` / `accepted`, so any step can
 write its own control file, JSON key, and token to end the loop. `on_exhaust` decides what happens
-when the retries run out without a break: `fail` (the default) fails the job at the loop step,
+when the retries run out without a break: `fail` (the default) ends the run at the loop step,
 `continue` runs the steps after the loop. Any step kind is allowed inside a loop, including
 gates and triggers; a gate inside a loop pauses the job like any other, and approving it resumes
 at the right point of the right iteration. See
 [Loop steps](factory.md#loop-steps) for the full rules.
+
+## When a step fails
+
+A failing step ends its run, not necessarily its job. A run that ends with no report is retried
+automatically after 30s, then 60s, resuming from the failed step's checkpoint when one was saved,
+and the job only fails once the three attempts are used up. A recipe with a flaky `checkout` or a
+model that timed out therefore keeps trying on its own, while a recipe that genuinely cannot do
+the work still ends up with a person. See [Automatic retries](factory.md#automatic-retries) and
+the [design note](designs/retry-failed-runs.md).
 
 ## Installing and reloading recipes
 

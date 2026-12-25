@@ -66,10 +66,11 @@ The break check reads the file as JSON and matches `.<key> == <value>`; a simple
 agent output like `{"verdict":"accepted"}` satisfies the default, and extra
 fields are ignored.
 
-### Retry exhaustion
+### Loop exhaustion
 
-`on_exhaust: fail` (default) fails the job at the loop step, consistent with
-"the first failing step ends the job." `on_exhaust: continue` records the loop
+`on_exhaust: fail` (default) ends the run at the loop step, consistent with
+"a failing step ends the run"; the automatic retry then applies, bounded by
+the three-attempt cap. `on_exhaust: continue` records the loop
 as finished-without-break and runs the steps after the loop.
 
 ## Runtime model
