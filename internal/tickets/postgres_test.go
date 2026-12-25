@@ -556,6 +556,17 @@ func TestPostgresMigrationV12AddsSeedControlFilesColumns(t *testing.T) {
 	}
 }
 
+func TestPostgresMigrationV14AddsRetryAfterColumn(t *testing.T) {
+	joined := strings.Join(migrationOf(t, 14).statements, "\n")
+	for _, want := range []string{
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS retry_after TEXT`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v14 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
 // migrationOf returns the migration of version want.
 func migrationOf(t *testing.T, version int) *postgresMigration {
 	t.Helper()
