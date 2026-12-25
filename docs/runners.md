@@ -13,6 +13,18 @@ in to the web app or use the API. Save the printed token in the file `token_file
 
 Upgrade the control plane and runners together.
 
+If delivery of a finished local run's completion remains uncertain after bounded network
+retries, the runner stops heartbeats, frees its slot and removes the run directory. It retains
+only the completion JSON in `<data_directory>/completion-evidence/<run_id>.json`, if that
+private directory can be opened safely. At most eight files (13 MiB each) are kept, expiring
+after 24 hours when checked at runner start and hourly while it runs. An offline runner's
+files remain until its next start. These files may contain a report or saved patch: protect
+the runner's data directory and never copy them to public logs or repositories. Acknowledged,
+rejected, stopped and cancelled runs do not create evidence. Docker and Kubernetes runners
+do not retain these files. This diagnostic evidence does **not** prevent re-execution after
+lease expiry or automatically replay completion: verify the control plane's record and
+current run state before taking any recovery action.
+
 ## Local runner
 
 Each step is a process on that machine, in a private workspace, with a private home for each

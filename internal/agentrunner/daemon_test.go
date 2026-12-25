@@ -1,6 +1,7 @@
 package agentrunner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -690,6 +691,7 @@ func TestDaemonGivesUpOnPersistentCompletion5xxStopsLeaseAndFreesSlot(t *testing
 	var mu sync.Mutex
 	queue := []string{fixtureRun, secondRun}
 	var firstAttempts []time.Time
+	var firstPayload []byte
 	heartbeats := map[string]int{}
 	doneSecond := make(chan protocol.Completion, 1)
 
@@ -715,7 +717,12 @@ func TestDaemonGivesUpOnPersistentCompletion5xxStopsLeaseAndFreesSlot(t *testing
 		case strings.HasSuffix(r.URL.Path, "/complete"):
 			id := strings.Split(r.URL.Path, "/")[4]
 			if id == fixtureRun {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read completion: %v", err)
+				}
 				mu.Lock()
+				firstPayload = body
 				firstAttempts = append(firstAttempts, time.Now())
 				mu.Unlock()
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -730,11 +737,19 @@ func TestDaemonGivesUpOnPersistentCompletion5xxStopsLeaseAndFreesSlot(t *testing
 	t.Cleanup(server.Close)
 
 	log := &lockedBuffer{}
+	dataDirectory := t.TempDir()
 	daemon := &Daemon{
-		config: config.Runner{DataDirectory: t.TempDir(), Slots: 1},
+		config: config.Runner{DataDirectory: dataDirectory, Slots: 1},
 		client: NewClient(server.URL, "runner-token"),
-		executor: executorFunc(func(context.Context, runner.RunRequest) runner.RunResult {
-			return runner.RunResult{State: runner.StateSucceeded}
+		executor: executorFunc(func(_ context.Context, request runner.RunRequest) runner.RunResult {
+			runDir := filepath.Join(dataDirectory, "runs", request.RunID)
+			if err := os.MkdirAll(runDir, 0o700); err != nil {
+				t.Errorf("create synthetic run directory: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(runDir, "fixture.txt"), []byte("synthetic private run file"), 0o600); err != nil {
+				t.Errorf("write synthetic run file: %v", err)
+			}
+			return runner.RunResult{State: runner.StateSucceeded, Report: &protocol.Report{Outcome: "no_change", Summary: "Synthetic completion."}, Patch: []byte("synthetic patch")}
 		}),
 		log:               log,
 		pollInterval:      5 * time.Millisecond,
@@ -765,6 +780,7 @@ func TestDaemonGivesUpOnPersistentCompletion5xxStopsLeaseAndFreesSlot(t *testing
 	mu.Lock()
 	beatsAfterRelease := heartbeats[fixtureRun]
 	attempts := append([]time.Time(nil), firstAttempts...)
+	payload := append([]byte(nil), firstPayload...)
 	mu.Unlock()
 	time.Sleep(40 * time.Millisecond)
 	mu.Lock()
@@ -783,6 +799,19 @@ func TestDaemonGivesUpOnPersistentCompletion5xxStopsLeaseAndFreesSlot(t *testing
 	}
 	if _, err := os.Stat(daemon.runDirectory(fixtureRun)); !os.IsNotExist(err) {
 		t.Fatalf("abandoned run directory was not cleaned up: %v", err)
+	}
+	// The failed delivery must preserve only the exact completion, not the run
+	// directory or a second agent execution. Acknowledged results are not retained.
+	evidenceDir := filepath.Join(daemon.config.DataDirectory, "completion-evidence")
+	evidence, err := os.ReadFile(filepath.Join(evidenceDir, fixtureRun+".json"))
+	if err != nil {
+		t.Fatalf("undelivered completion evidence missing: %v", err)
+	}
+	if !bytes.Equal(evidence, payload) {
+		t.Fatal("retained completion differs from submitted payload")
+	}
+	if _, err := os.Stat(filepath.Join(evidenceDir, secondRun+".json")); !os.IsNotExist(err) {
+		t.Fatalf("acknowledged completion retained: %v", err)
 	}
 }
 
