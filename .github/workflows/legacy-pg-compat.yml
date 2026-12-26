@@ -1,0 +1,45 @@
+name: Legacy PostgreSQL compatibility
+on:
+  pull_request:
+    paths:
+      - scripts/compat/legacy-pg.sh
+      - scripts/compat/legacy_upgrade_test.go.txt
+      - .github/workflows/legacy-pg-compat.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  legacy:
+    name: Released and production legacy PostgreSQL 16 upgrade
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: machinist_ci
+          POSTGRES_PASSWORD: machinist_ci
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.26.6
+          cache: true
+      - name: Run exact pinned-source upgrade tests
+        shell: bash
+        run: |
+          test "$(go env GOVERSION)" = go1.26.6
+          command -v psql
+          bash scripts/compat/legacy-pg.sh "$GITHUB_WORKSPACE" "$(git rev-parse HEAD)" 5432 16

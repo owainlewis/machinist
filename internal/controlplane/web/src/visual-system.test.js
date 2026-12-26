@@ -191,3 +191,12 @@ test("desktop utility navigation stays reachable while the workflow pages fill t
   assert.match(styles, /\.board \{[^}]*grid-template-columns: repeat\(4, minmax\(0, 1fr\)\)/);
   assert.match(styles, /\.board-dot\[data-column="done"\] \{[^}]*var\(--faint\)/);
 });
+
+test("automation table contains its offscreen Actions header while retaining inner horizontal scrolling", async () => {
+  const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  const page = await readFile(new URL("./automations-view.jsx", import.meta.url), "utf8");
+  assert.match(page, /className="list-card table-scroll"/);
+  assert.match(page, /className="automation-action-col"><span className="sr-only">Actions<\/span>/);
+  assert.match(styles, /\.table-scroll \{[^}]*overflow-x: auto;/);
+  assert.match(styles, /\.automations-page \.table-scroll \{[^}]*position: relative;/);
+});

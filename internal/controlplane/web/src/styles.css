@@ -906,6 +906,8 @@ span.retry-as-new { display: inline-flex; }
 .runner-job-step { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 /* Automations table, empty state, and run-prompt modal. */
+/* Contain the absolutely-positioned, screen-reader-only Actions header. */
+.automations-page .table-scroll { position: relative; }
 .automations { width: 100%; border-collapse: collapse; }
 .automations th { border-bottom: 1px solid var(--border); padding: 9px 14px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; text-align: left; white-space: nowrap; }
 .automations td { padding: 12px 14px; vertical-align: middle; white-space: nowrap; }
