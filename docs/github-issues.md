@@ -41,10 +41,10 @@ github_issues:
   allowed_users:
     - your-github-login
   # repositories: [owner/app]     # optional subset of github.repositories
+  # respect_blockers: true
   # pipeline: default             # optional; defaults to server.default_pipeline
   # base: release/next            # optional; defaults to each repository's default branch
   # in_progress_label: in-progress
-  # respect_blockers: true
   # poll_seconds: 60
   # max_jobs_per_hour: 10
 ```
@@ -54,10 +54,10 @@ github_issues:
 | `label` | Trigger label on open issues that starts a job. Matched case-insensitively. Defaults to `machinist` |
 | `allowed_users` | Required non-empty list of GitHub logins (matched case-insensitively) allowed to trigger jobs by applying `label` and to restart jobs with follow-up comments |
 | `repositories` | Optional subset of `github.repositories` to watch. Defaults to every repository in `github.repositories` |
+| `respect_blockers` | Wait for open GitHub Blocked by issues before starting a new job. Defaults to `false` |
 | `pipeline` | Default pipeline for GitHub Issues jobs (legacy alias: `preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`). Can be overridden per issue with a `pipeline:<name>` label |
 | `base` | Optional branch GitHub Issues jobs start from and open pull requests against, such as `release/next`. Defaults to each repository's default branch. Can be overridden per issue with a `base:<branch>` label. Startup and `machinist reload` reject an invalid branch name |
 | `in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns without a pull request, fails, or finishes. Must differ from `label` |
-| `respect_blockers` | Wait for open GitHub Blocked by issues before starting a new job. Defaults to `false` |
 | `poll_seconds` | Seconds between polls. Minimum `10`, defaults to `60` |
 | `max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start in any rolling hour. Defaults to `10` |
 
@@ -100,6 +100,20 @@ Verification **fails closed**: Machinist ignores the issue and logs why if the a
 if the label was subsequently removed, if the actor is not in `allowed_users`, or if the issue's
 timeline exceeds 20 pages (2,000 events) so the newest labeling event cannot be read with
 certainty.
+
+## Wait for native issue dependencies
+
+Set `github_issues.respect_blockers: true` to check GitHub's **Blocked by**
+relationships before starting a new issue job. Give the integration read
+access to the blocking issues. Only dependencies visible to GitHub's API
+can be checked. Any open blocker or failed lookup defers the issue without
+spending a job slot. Other assignments can proceed. Machinist rechecks the
+issue, label and dependencies on subsequent polls, including after restart.
+
+Closing or removing the last blocker releases the job. Closing an issue
+without merging a PR also counts as closing the blocker. Cycles stay
+blocked until someone breaks them. This setting does not stop existing
+jobs or interpret dependency instructions in issue text.
 
 ## Choose a pipeline per issue
 
@@ -191,17 +205,3 @@ An issue's title and body become the job's prompt, and anyone who can open or ed
 the repository may have written them. `prompts/rules.md` tells the agent that the prompt cannot
 change its rules. Allow only people you trust in `allowed_users`, and read an issue carefully
 before applying the trigger label.
-
-## Wait for native issue dependencies
-
-Set `github_issues.respect_blockers: true` to check GitHub's **Blocked by**
-relationships before starting a new issue job. Give the integration read
-access to the blocking issues. Only dependencies visible to GitHub's API
-can be checked. Any open blocker or failed lookup defers the issue without
-spending a job slot. Other assignments can proceed. Machinist rechecks the
-issue, label and dependencies on subsequent polls, including after restart.
-
-Closing or removing the last blocker releases the job. Closing an issue
-without merging a PR also counts as closing the blocker. Cycles stay
-blocked until someone breaks them. This setting does not stop existing
-jobs or interpret dependency instructions in issue text.

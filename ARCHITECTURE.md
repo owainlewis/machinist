@@ -147,6 +147,10 @@ Work comes from the web app (**New job** and **Automations**), the [run API](doc
 `trigger`, `github`, or `linear`) and a link to the original issue or parent job when there is one; see
 [job sources](docs/designs/issue-sources.md).
 
+GitHub dependency checks store a per-issue retry cursor under `github-blocked`
+before the assignment cursor advances. Polls re-read the current issue and label
+actor before retrying. No issue content is saved in these cursors.
+
 A tracker such as Linear implements `sources.Tracker`. `sources.Poller` polls every minute,
 starts jobs through the same intake, and reports each milestone back once (In Progress with a
 comment, an approval-gate comment with the static gate message and job link, the pull request
@@ -156,10 +160,6 @@ the reply in its log; replies left while a job is `working` or `waiting` at a ga
 until it ends. Removing Machinist or moving the issue out of started states cancels a `working`
 or `waiting` job. Sent updates live in `tracker_reports`, and the read position is stored as a
 cursor.
-
-GitHub dependency checks store a per-issue retry cursor under `github-blocked`
-before the assignment cursor advances. Polls re-read the current issue and label
-actor before retrying. No issue content is saved in these cursors.
 
 Each request has a unique source key, so sending it twice has no effect. Machinist does not
 read GitHub pull request comments (when [GitHub Issues](docs/github-issues.md) intake is enabled,
