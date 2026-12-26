@@ -878,8 +878,14 @@ span.retry-as-new { display: inline-flex; }
 .agent-badge-mark { width: 11px; height: 11px; flex: none; color: var(--foreground); }
 .agent-badge-name { color: var(--foreground); font-weight: 500; }
 .agent-badge-model { overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; }
-.pipeline-agents { grid-column: 1 / -1; grid-row: 3; flex-direction: column; align-items: flex-start; align-self: end; margin-top: 6px; }
-.pipeline-agents .agent-badge-model { max-width: 132px; }
+.step-title { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; gap: 3px; }
+.step-title .step-name { overflow-wrap: anywhere; }
+.step-executor { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; max-width: 100%; color: var(--faint); font-size: 10.5px; line-height: 15px; overflow-wrap: anywhere; }
+.step-executor-runner, .step-executor-label { max-width: 100%; }
+.pipeline-executor { grid-column: 1 / -1; grid-row: 3; align-self: end; margin-top: 4px; max-width: 180px; }
+.step-executor .agent-badge { white-space: normal; }
+.step-executor .agent-badge-model { max-width: 100%; overflow-wrap: anywhere; text-overflow: clip; }
+.pipeline-executor .agent-badge-model { max-width: 132px; }
 .pipeline li[data-state="skipped"] .agent-badge, .pipeline li[data-state="pending"] .agent-badge { opacity: .7; }
 .preset-step-mark { display: inline-block; width: 11px; height: 11px; margin-left: 5px; vertical-align: -1px; color: var(--foreground); }
 .preset-agents { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 0; }

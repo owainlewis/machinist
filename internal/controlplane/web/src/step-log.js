@@ -83,7 +83,7 @@ export function pipeline(presetSteps = [], ran = [], runStatus = "") {
   const names = ran.length && ran.some(step => !planned.has(step.name)) ? ran.map(step => step.name) : preset.length ? preset.map(step => step.name) : ran.map(step => step.name);
   return names.map(name => {
     const step = seen.get(name) || { name, output: "", error: "", state: going ? "pending" : "skipped" };
-    return { ...step, agents: Array.isArray(step.agents) ? step.agents : planned.get(name) || [] };
+    return { ...step, agentSource: Array.isArray(step.agents) ? "recorded" : "planned", agents: Array.isArray(step.agents) ? step.agents : planned.get(name) || [] };
   });
 }
 
@@ -252,7 +252,12 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
     const isLastGateInGroup = !runs.slice(index + 1).some(later => later.status === "waiting");
     const nextBoundaryAt = !isLast ? (runs[index + 1].started_at || "") : nextExecutionStartedAt;
     const runEvents = eventsByRun[run.id] || [];
-    const runSteps = steps(runEvents, run.stages || [], run.status);
+    // Keep each step's owning run, including across gate continuations. A
+    // skipped or pending step has no execution attribution.
+    const runSteps = steps(runEvents, run.stages || [], run.status).map(step =>
+      step.state !== "skipped" && step.state !== "pending"
+        ? { ...step, executionRecorded: true, runner: run.runner || "" }
+        : step);
 
     if (isContinuation) {
       const checkoutStep = runSteps.find(step => step.name === "checkout");

@@ -147,6 +147,27 @@ function stepStatusText(step, now, fallbackToWord = false) {
   return timed || (fallbackToWord ? stateWords[step.state] || "" : "");
 }
 
+// Agent records identify the invoked harness and requested or harness-reported
+// model, not an independently provider-confirmed model. A script can call other tools, so an empty agent
+// record is not proof that no external model was used.
+function StepExecutionDetails({ step, pipeline = false }) {
+  const recorded = step.agentSource === "recorded" || (!step.agentSource && Array.isArray(step.agents));
+  const hasAgents = Array.isArray(step.agents) && step.agents.length > 0;
+  if (!step.executionRecorded && !hasAgents) return null;
+  const executor = hasAgents
+    ? recorded ? "Recorded · model" : "Planned · requested model"
+    : step.kind === "gate" ? "Approval gate"
+    : step.kind === "trigger" ? "Trigger"
+    : recorded && (step.kind === "step" || step.kind === "script") ? "Shell · no agent recorded"
+    : "Executor not recorded";
+  return <span className={pipeline ? "step-executor pipeline-executor" : "step-executor"}>
+    <span className="step-executor-label" title={hasAgents ? (recorded ? "Recorded requested or harness-reported model; not independently provider-confirmed." : "Planned harness and requested model; execution not yet recorded.") : undefined}>{executor}</span>
+    {hasAgents && <AgentBadges agents={step.agents} step={step.name} compact={pipeline} showHarness />}
+    {hasAgents && step.agents.some(agent => !agent.model) && <span className="step-executor-label">Default model not reported</span>}
+    {step.executionRecorded && <span className="step-executor-runner">{step.runner ? `Runner: ${step.runner}` : "Runner not recorded"}</span>}
+  </span>;
+}
+
 // Pipeline draws the pipeline's steps left to right, joined in the order they
 // run. Each node shows how far the latest attempt got. Choosing one opens its
 // output below.
@@ -162,7 +183,7 @@ function Pipeline({ nodes, onChoose, now = Date.now(), compact = false, ariaLabe
           <Icon className={`size-4 shrink-0 ${tone}`} aria-hidden="true" />
           <span className="pipeline-name">{step.name}</span>
           <span className="pipeline-meta">{meta}</span>
-          {!compact && <AgentBadges agents={step.agents} step={step.name} compact className="pipeline-agents" />}
+          {!compact && <StepExecutionDetails step={step} pipeline />}
         </button>
       </li>;
     })}</ol>
@@ -311,7 +332,7 @@ function Step({ step, chosen, now, eventsLoaded = true }) {
   return <li ref={item} className="step" data-state={step.state}>
     <button type="button" className="step-row" aria-expanded={open} disabled={empty} onClick={() => setOpen(value => !value)}>
       <Icon className={`size-4 shrink-0 ${tone}`} aria-hidden="true" />
-      <span className="step-name">{step.name}</span>
+      <span className="step-title"><span className="step-name">{step.name}</span><StepExecutionDetails step={step} /></span>
       {step.error
         ? <span className="step-error">{step.error}</span>
         : gateNote

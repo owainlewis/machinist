@@ -1342,3 +1342,43 @@ test("JobView displays Base branch only when base_branch is set", { timeout: 300
   const withBase = page({ ticket: { ...ticket, state: "done", base_branch: "release/1.2" }, runs: [] });
   assert.match(withBase, /<dt>Base branch<\/dt><dd><code>release\/1\.2<\/code><\/dd>/);
 });
+
+
+test("step execution shows recorded shell, runner and requested agent model separately from planned agents", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const steps = [
+    { name: "checkout", agents: [] },
+    { name: "implement", agents: [{ name: "implement", harness: "claude", model: "planned-only" }] },
+    { name: "review", agents: [{ name: "review", harness: "codex" }] },
+    { name: "future", agents: [{ name: "future", harness: "agy", model: "planned-next" }] },
+  ];
+  const render = (detail) => new JSDOM(renderToStaticMarkup(React.createElement(JobView, { detail }))).window.document;
+  const doc = render({
+    ticket: { ...ticket, state: "failed" }, steps,
+    runs: [{ id: "run_meta", status: "failed", runner: "staging-worker", stages: [
+      { name: "checkout", kind: "step", state: "succeeded" },
+      { name: "implement", kind: "step", state: "succeeded", agents: [{ name: "implement", harness: "codex", model: "recorded-request" }] },
+      { name: "review", kind: "step", state: "failed", agents: [{ name: "review", harness: "codex" }] },
+      { name: "future", kind: "step", state: "skipped" },
+    ] }],
+  });
+  const nodes = [...doc.querySelectorAll(".pipeline-node")];
+  assert.match(nodes[0].textContent, /Shell · no agent recorded.*Runner: staging-worker/);
+  assert.match(nodes[1].textContent, /Recorded · model.*Codex · recorded-request.*Runner: staging-worker/);
+  assert.doesNotMatch(nodes[1].textContent, /planned-only/);
+  assert.match(nodes[2].textContent, /Recorded · model.*Codex · default/);
+  assert.match(nodes[2].textContent, /Default model not reported/);
+  assert.match(nodes[3].textContent, /Planned · requested model.*Antigravity · planned-next/);
+  assert.doesNotMatch(nodes[3].textContent, /Runner:/);
+  const rows = [...doc.querySelectorAll(".step-row")];
+  assert.match(rows[0].textContent, /Shell · no agent recorded.*Runner: staging-worker/);
+  assert.match(rows[1].textContent, /Recorded · model.*Codex · recorded-request.*Runner: staging-worker/);
+  assert.doesNotMatch(rows[3].textContent, /Runner:/);
+  const legacy = render({
+    ticket: { ...ticket, state: "done" }, steps: [{ name: "legacy", agents: [] }],
+    runs: [{ id: "run_legacy", status: "succeeded", stages: [{ name: "legacy", state: "succeeded" }] }],
+  });
+  assert.match(legacy.querySelector(".pipeline-node").textContent, /Executor not recorded.*Runner not recorded/);
+});
