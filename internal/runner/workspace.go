@@ -243,8 +243,9 @@ runSteps:
 			continue
 		}
 		if resumeIdx >= 0 && index == resumeIdx && !restored && resumeIteration == 0 {
-			// Only a bare resume target restores here; a loop path resume
-			// restores at the top of the loop step, before its first iteration.
+			// Only a bare-name resume target restores here, at the resumed step
+			// itself before it runs; a loop path resume restores at the top of the
+			// loop step in runLoopStep, before its first iteration.
 			if restoreErr := restoreCheckpoint(ctx, workspace, request.Checkpoint, request.SeedControlFiles, log); restoreErr != nil {
 				output.State = StateFailed
 				output.FailedStep = step.Name
@@ -351,9 +352,10 @@ runSteps:
 		}
 		results = append(results, entry)
 		if resumeIdx >= 0 && index == checkoutIdx && index < resumeIdx && !restored && resumeIteration == 0 {
-			// Same for a bare resume target that resumes after checkout; a loop
-			// path resume restores at the top of the loop step, before its first
-			// iteration.
+			// Same for a bare-name resume target that resumes after checkout: the
+			// checkpoint's control files are back before the resumed step runs.
+			// A loop path resume restores at the top of the loop step in
+			// runLoopStep, before its first iteration.
 			if restoreErr := restoreCheckpoint(ctx, workspace, request.Checkpoint, request.SeedControlFiles, log); restoreErr != nil {
 				output.State = StateFailed
 				output.FailedStep = request.Steps[resumeIdx].Name
