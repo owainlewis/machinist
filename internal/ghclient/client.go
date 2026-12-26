@@ -467,6 +467,20 @@ type Check struct {
 	Link   string `json:"link"`
 }
 
+// IsCheckAccessDenied reports a permanent permission failure in reading CI
+// checks. GraphQL may report the denial without an HTTP status. Rate limits,
+// timeouts and other retryable errors must not be treated as permission holds.
+func IsCheckAccessDenied(err error) bool {
+	var failure *Error
+	if IsTransient(err) || !errors.As(err, &failure) || failure.Operation != "read checks" {
+		return false
+	}
+	detail := strings.ToLower(failure.Detail)
+	return HTTPStatus(err) == http.StatusForbidden ||
+		strings.Contains(detail, "resource not accessible by personal access token") ||
+		strings.Contains(detail, "resource not accessible by integration")
+}
+
 // Checks lists the checks on a pull request's head commit. A pull request
 // with none has an empty list.
 func (c *Client) Checks(ctx context.Context, repository string, number int) ([]Check, error) {
@@ -474,6 +488,11 @@ func (c *Client) Checks(ctx context.Context, repository string, number int) ([]C
 		return nil, err
 	}
 	output, err := c.run(ctx, repository, "read checks", nil, "pr", "checks", strconv.Itoa(number), "--repo", repository, "--json", "name,bucket,link")
+	// A failing API request can include incomplete JSON. Never interpret that
+	// as a complete list of CI checks, even if the visible checks passed.
+	if IsCheckAccessDenied(err) || IsTransient(err) {
+		return nil, err
+	}
 	var checks []Check
 	if json.Unmarshal(output, &checks) == nil {
 		// gh exits 8 while checks are pending, with the list on stdout.

@@ -524,6 +524,9 @@ func (p pullRequest) PullRequest(ctx context.Context) (ship.PullRequest, error) 
 
 func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
 	found, err := p.client.Checks(ctx, p.repository, p.number)
+	if ghclient.IsCheckAccessDenied(err) {
+		return nil, fmt.Errorf("%w: %w", ship.ErrCheckAccessDenied, err)
+	}
 	checks := make([]ship.Check, len(found))
 	for i, check := range found {
 		checks[i] = ship.Check(check)

@@ -438,3 +438,24 @@ func TestCommitReadsParentsAndFilePatches(t *testing.T) {
 		t.Fatalf("missing commit error = %v, want NotFound", err)
 	}
 }
+
+func TestCheckReadErrorDiscardsPartialJSON(t *testing.T) {
+	for _, message := range []string{
+		"GraphQL: Resource not accessible by personal access token (node.statusCheckRollup.nodes.0.commit.statusCheckRollup.contexts.nodes.0)",
+		"gh: API rate limit exceeded (HTTP 403)",
+		"gh: Server Error (HTTP 502)",
+	} {
+		t.Run(message, func(t *testing.T) {
+			script := filepath.Join(t.TempDir(), "gh")
+			body := "#!/bin/sh\nprintf '%s\\n' '[{\"name\":\"one\",\"bucket\":\"pass\"}]'\nprintf '%s\\n' '" + message + "' >&2\nexit 1\n"
+			if err := os.WriteFile(script, []byte(body), 0700); err != nil {
+				t.Fatal(err)
+			}
+			client := &Client{executable: script, timeout: time.Minute}
+			checks, err := client.Checks(t.Context(), "owner/repo", 7)
+			if err == nil || len(checks) != 0 {
+				t.Fatalf("incomplete check output was accepted: checks=%+v err=%v", checks, err)
+			}
+		})
+	}
+}

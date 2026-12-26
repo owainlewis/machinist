@@ -586,3 +586,50 @@ func TestServeShutdownBoundsWebhookDrainTimeout(t *testing.T) {
 		t.Fatalf("expected timeout warning in log, got %q", logBuf.String())
 	}
 }
+
+func TestCheckAccessDeniedLeavesPROpen(t *testing.T) {
+	for _, message := range []string{
+		"GraphQL: Resource not accessible by personal access token (node.statusCheckRollup.nodes.0.commit.statusCheckRollup.contexts.nodes.0)",
+		"GraphQL: Resource not accessible by integration (node.statusCheckRollup.nodes.0.commit.statusCheckRollup.contexts.nodes.0.checkSuite.workflowRun)",
+		"gh: Forbidden (HTTP 403)",
+	} {
+		t.Run(message, func(t *testing.T) {
+			github := fakegh.Install(t, "bot")
+			github.SetBranchPR("machinist/t_1", 7, "OPEN", false)
+			github.FailOn("pr checks", message)
+			pull := pullRequest{client: ghclient.New(), repository: "owner/repo", number: 7}
+			now := time.Now()
+			got, err := ship.LookOnce(t.Context(), pull, ship.Watch{Since: now.Add(-2 * ship.StartGrace)}, now)
+			if err != nil || got.Outcome != ship.LeftOpen || !strings.Contains(got.Message, "Checks") || !strings.Contains(got.Message, "GitHub App") || got.Steward != nil || len(github.Merged()) != 0 {
+				t.Fatalf("look=%+v err=%v merges=%v", got, err, github.Merged())
+			}
+		})
+	}
+}
+
+func TestCheckReadTransientErrorsStillWait(t *testing.T) {
+	for _, message := range []string{
+		"gh: API rate limit exceeded (HTTP 403)",
+		"gh: Server Error (HTTP 502)",
+		"gh: Bad credentials (HTTP 401)",
+	} {
+		t.Run(message, func(t *testing.T) {
+			github := fakegh.Install(t, "bot")
+			github.SetBranchPR("machinist/t_1", 7, "OPEN", false)
+			github.FailOn("pr checks", message)
+			pull := pullRequest{client: ghclient.New(), repository: "owner/repo", number: 7}
+			now := time.Now()
+			watch := ship.Watch{Since: now.Add(-2 * ship.StartGrace)}
+			got, err := ship.LookOnce(t.Context(), pull, watch, now)
+			if err == nil || got.Outcome != ship.Waiting || len(github.Merged()) != 0 {
+				t.Fatalf("look=%+v err=%v merges=%v", got, err, github.Merged())
+			}
+			github.Recover()
+			github.SetChecks([]map[string]string{{"name": "test", "bucket": "pass"}})
+			got, err = ship.LookOnce(t.Context(), pull, got.Watch, now)
+			if err != nil || got.Outcome != ship.Merged || len(github.Merged()) != 1 {
+				t.Fatalf("recovered look=%+v err=%v merges=%v", got, err, github.Merged())
+			}
+		})
+	}
+}
