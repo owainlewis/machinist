@@ -416,17 +416,17 @@ func (p *Poller) Poll(ctx context.Context) error {
 			return err
 		}
 	}
+	if g, ok := p.Tracker.(*GitHubIssues); ok {
+		if err := p.retryBlocked(ctx, g); err != nil {
+			return err
+		}
+	}
 	assignments, err := p.Tracker.Assignments(ctx, since)
 	if err != nil {
 		return err
 	}
 	started := 0
 	advanced := since
-	if g, ok := p.Tracker.(*GitHubIssues); ok {
-		if err := p.retryBlocked(ctx, g); err != nil {
-			return err
-		}
-	}
 	for i, assignment := range assignments {
 		outcome, err := p.handle(ctx, assignment)
 		if err != nil {
