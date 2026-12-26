@@ -494,18 +494,43 @@ func (c *Client) Checks(ctx context.Context, repository string, number int) ([]C
 		return nil, err
 	}
 	var checks []Check
-	if json.Unmarshal(output, &checks) == nil {
-		// gh exits 8 while checks are pending, with the list on stdout.
-		return checks, nil
+	if json.Unmarshal(output, &checks) == nil && checks != nil {
+		pending, failed, valid := false, false, true
+		for _, check := range checks {
+			switch check.Bucket {
+			case "pass", "skipping":
+			case "pending":
+				pending = true
+			case "fail", "cancel":
+				failed = true
+			default:
+				valid = false
+			}
+		}
+		if valid && (err == nil || expectedCheckExit(err, pending, failed)) {
+			return checks, nil
+		}
 	}
 	var failure *Error
-	if errors.As(err, &failure) && strings.Contains(failure.Detail, "no checks reported") {
+	if len(bytes.TrimSpace(output)) == 0 && errors.As(err, &failure) &&
+		strings.HasPrefix(failure.Detail, "no checks reported on the ") && strings.HasSuffix(failure.Detail, " branch") {
 		return nil, nil
 	}
 	if err == nil {
-		err = &Error{Kind: ErrorMalformed, Operation: "read checks", Detail: "gh printed no checks"}
+		err = &Error{Kind: ErrorMalformed, Operation: "read checks", Detail: "gh printed an invalid check list"}
 	}
 	return nil, err
+}
+
+// Modern gh JSON mode exits zero for a complete check list. Retain support for
+// the documented pending/failure exits only when the list agrees and stderr
+// was empty (run then uses the process error itself as the detail). An API error
+// must never turn partial JSON into evidence that every check passed.
+func expectedCheckExit(err error, pending, failed bool) bool {
+	var failure *Error
+	var exit *exec.ExitError
+	return errors.As(err, &failure) && errors.As(err, &exit) && failure.Detail == exit.Error() &&
+		(exit.ExitCode() == 8 && pending || exit.ExitCode() == 1 && failed)
 }
 
 // MergePR merges a pull request and deletes its branch, only if its head is
