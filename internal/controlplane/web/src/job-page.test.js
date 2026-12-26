@@ -167,10 +167,25 @@ test("pr_ready stands out as Needs you, shows Run again and Cancel, and active j
   });
   assert.match(waitingForCI, /class="pill pill-info"[^>]*>.*state-working.*<span>Waiting for CI<\/span><\/span>/);
   assert.doesNotMatch(waitingForCI, /data-state="held"/, "auto-merging PR waiting on CI must not mark merge Held");
+  assert.match(waitingForCI, /Merge handoff complete\. Awaiting CI and GitHub merge confirmation\./);
+  assert.match(waitingForCI, /aria-label="Merge handoff: Awaiting CI"/);
+  assert.match(waitingForCI, /class="step" data-state="waiting_for_ci"/);
+  assert.doesNotMatch(waitingForCI, /aria-label="merge: Passed"/);
+  assert.match(waitingForCI, /#14<\/a> · Open/);
   assert.doesNotMatch(waitingForCI, /Needs you/);
   assert.match(waitingForCI, />Cancel<\/button>/);
   assert.doesNotMatch(waitingForCI, />Run again<\/button>/);
   assert.doesNotMatch(waitingForCI, />Delete<\/button>/);
+  const confirmedMerge = page({
+    ticket: { ...ticket, state: "done", pr_number: 14, pr_state: "merged" },
+    steps: [{ name: "merge", agents: [] }],
+    runs: [{ id: "run_1", status: "succeeded", started_at: now, ended_at: now,
+      stages: [{ name: "merge", state: "succeeded", duration_millis: 1000 }] }],
+  });
+  assert.match(confirmedMerge, /#14<\/a> · Merged/);
+  assert.match(confirmedMerge, /aria-label="merge: Passed"/);
+  assert.doesNotMatch(confirmedMerge, /Awaiting CI|Merge handoff/);
+
 
   for (const endedState of ["done", "failed", "cancelled"]) {
     const endedDetail = {
