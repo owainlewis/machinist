@@ -75,6 +75,7 @@ test("pipeline names each step's agents, from the run once it ran and the preset
   const preset = [{ name: "checkout", agents: [] }, { name: "implement", agents: [implement] }, { name: "review", agents: [review] }];
   const ran = [{ name: "checkout", state: "succeeded", agents: [] }, { name: "implement", state: "succeeded", agents: [{ ...implement, model: "opus" }] }];
   assert.deepEqual(pipeline(preset, ran, "running").map(step => step.agents), [[], [{ ...implement, model: "opus" }], [review]]);
+  assert.deepEqual(pipeline(preset, ran, "running").map(step => step.agentSource), ["recorded", "recorded", "planned"]);
   assert.deepEqual(steps([], [{ name: "review", state: "succeeded", agents: [review] }], "succeeded")[0].agents, [review]);
   const going = steps([{ type: "stage.started", message: "name=implement kind=agent" }, { type: "stage.started", message: "name=review kind=agent" }], [], "running");
   assert.deepEqual(pipeline(preset, going, "running").map(step => step.agents), [[], [implement], [review]]);
@@ -218,6 +219,7 @@ test("stitchExecution merges gate-resumed steps, preserves pre-gate logs, and tu
       ["publish", "succeeded", 10000],
     ],
   );
+  assert.deepEqual(stitched.list.map(s => s.runner), ["vm-1", "vm-1", "vm-1", "vm-2", "vm-2"], "each stage keeps its owning runner across the gate");
   assert.equal(stitched.list[0].output, "original clone\n", "step-1 checkout keeps original pre-gate logs");
   assert.equal(stitched.list[1].output, "wrote spec\n", "pre-gate step keeps original logs");
   assert.equal(stitched.list[2].decided_by, "alice");

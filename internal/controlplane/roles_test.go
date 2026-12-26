@@ -149,3 +149,22 @@ func TestScopedTokensLimitHTTPRoutes(t *testing.T) {
 		})
 	}
 }
+
+// A cancelled run may still be reporting and cleaning up, but cannot renew
+// repository authority after the cancellation has been recorded.
+func TestCancelledRunCannotRefreshGitHubToken(t *testing.T) {
+	f := newFixture(t)
+	run := f.queueRun(t)
+	called := false
+	f.server.engine.GitHubToken = func(_ context.Context, _ string) (string, error) {
+		called = true
+		return "synthetic-token", nil
+	}
+	if _, err := f.store.Cancel(t.Context(), run.TicketID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	response, body := f.call(t, http.MethodPost, "/api/v1/runs/"+run.RunID+"/github-token", f.token, struct{}{})
+	if response.StatusCode != http.StatusConflict || called {
+		t.Fatalf("after cancelling the run: status = %d, token minted = %v, body = %s", response.StatusCode, called, body)
+	}
+}

@@ -1,0 +1,195 @@
+package controlplane
+
+import (
+	"encoding/json"
+	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/fakegh"
+	"github.com/owainlewis/machinist/internal/sources"
+	"github.com/owainlewis/machinist/internal/tickets"
+	"github.com/owainlewis/machinist/internal/triggers"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"reflect"
+	"regexp"
+	"testing"
+	"time"
+)
+
+func TestIndependentLegacyUpgrade(t *testing.T) {
+	ctx := t.Context()
+	mode := os.Getenv("COMPAT_MODE")
+	if mode != "seed" && mode != "verify" && mode != "observe" {
+		t.Fatal("invalid fixture mode")
+	}
+	f := compatibilityFixture(t)
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	f.store.SetClock(func() time.Time { return now })
+	cron, err := triggers.ParseCron("15 9 * * 1-5", "Europe/London")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(err)
+	f.server.schedule.SetAutomations([]factory.Automation{{Name: "file-weekday", Repo: "owner/repo", Preset: "default", Prompt: "File routine", Cron: cron}})
+	call := func(method, path string, body any, want int) []byte {
+		t.Helper()
+		resp, data := f.call(t, method, path, f.token, body)
+		if resp.StatusCode != want {
+			t.Fatalf("%s %s: got %d want %d %s", method, path, resp.StatusCode, want, data)
+		}
+		return data
+	}
+	list := func() []sources.AutomationStatus {
+		var out struct{ Automations []sources.AutomationStatus }
+		data := call("GET", "/api/v1/automations", nil, http.StatusOK)
+		must(json.Unmarshal(data, &out))
+		var raw map[string][]map[string]any
+		must(json.Unmarshal(data, &raw))
+		for _, x := range raw["automations"] {
+			if x["workstream_id"] != nil || x["workstream_paused"] == true {
+				t.Fatalf("unexpected membership: %v", x)
+			}
+		}
+		return out.Automations
+	}
+	type record struct {
+		Name, Schedule, Timezone, Prompt, Latest, State, Outcome string
+		Editable                                                 bool
+		Due                                                      *time.Time
+	}
+	summary := func() []record {
+		rows := []record{}
+		for _, a := range list() {
+			r := record{Name: a.Name, Schedule: a.Schedule, Timezone: a.Timezone, Prompt: a.Prompt, Editable: a.Editable, Due: a.NextDue}
+			if a.LastTicket != nil {
+				r.Latest = a.LastTicket.ID
+				r.State = a.LastTicket.State
+				r.Outcome = a.LastTicket.Outcome
+			}
+			rows = append(rows, r)
+		}
+		return rows
+	}
+	type snapshot struct {
+		R      []record
+		Run    string
+		Runner string
+	}
+	snapPath := os.Getenv("COMPAT_SNAPSHOT")
+	seed := mode == "seed"
+	if snapPath == "" {
+		t.Fatal("missing fixture-only snapshot path")
+	}
+	if seed {
+		must(f.store.AddProject(ctx, "owner/repo", "fixture"))
+		for _, a := range []map[string]string{
+			{"name": "db-weekday", "repo": "owner/repo", "preset": "default", "prompt": "Database routine", "schedule": "0 8 * * 1-5", "timezone": "America/New_York"},
+			{"name": "db-manual", "repo": "owner/repo", "preset": "default", "prompt": "Manual routine"},
+		} {
+			call("POST", "/api/v1/automations", a, http.StatusCreated)
+		}
+		must(f.store.RecordRunner(ctx, "legacy-runner", "local", []string{"codex"}, []string{"macos"}, 1, true))
+		var runID string
+		for _, name := range []string{"file-weekday", "db-weekday", "db-manual"} {
+			tk := decodeTicket(t, call("POST", "/api/v1/automations/"+name+"/run", nil, http.StatusCreated))
+			run, err := f.store.QueueRun(ctx, tk.ID, "codex")
+			must(err)
+			claim, err := f.store.ClaimRun(ctx, "legacy-runner", []string{"codex"}, now.Add(time.Hour), nil)
+			must(err)
+			if claim == nil || claim.Run.ID != run.ID {
+				t.Fatal("claim mismatch")
+			}
+			_, _, err = f.store.CompleteRun(ctx, tickets.RunCompletion{RunID: run.ID, Status: tickets.RunSucceeded}, func(tickets.Ticket, string) tickets.Transition {
+				return tickets.Transition{State: tickets.StateDone, Message: "Legacy completed"}
+			})
+			must(err)
+			runID = run.ID
+		}
+		state := snapshot{R: summary(), Run: runID, Runner: "legacy-runner"}
+		b, e := json.MarshalIndent(state, "", "  ")
+		must(e)
+		must(os.WriteFile(snapPath, b, 0600))
+		t.Logf("Seeded legacy automation history, records %d, runner and run ID persisted", len(state.R))
+		return
+	}
+	b, err := os.ReadFile(snapPath)
+	must(err)
+	var saved snapshot
+	must(json.Unmarshal(b, &saved))
+	if got := summary(); !reflect.DeepEqual(got, saved.R) {
+		t.Fatalf("historical automation status diverged: got %+v want %+v", got, saved.R)
+	}
+	run, err := f.store.Run(ctx, saved.Run)
+	must(err)
+	if run.Status != tickets.RunSucceeded || run.Runner != saved.Runner {
+		t.Fatalf("run history lost: %+v", run)
+	}
+	fleet, _, err := f.store.Fleet(ctx)
+	must(err)
+	found := false
+	for _, r := range fleet {
+		if r.Name == saved.Runner {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("legacy runner missing")
+	}
+	t.Log("All three legacy automations, history, scheduling, manual-only, runner and run receipt preserved")
+	if mode == "verify" {
+		call("PUT", "/api/v1/automations/file-weekday", map[string]string{"repo": "owner/repo", "preset": "default", "prompt": "no"}, http.StatusConflict)
+		call("PUT", "/api/v1/automations/db-weekday", map[string]string{"repo": "owner/repo", "preset": "default", "prompt": "Database routine updated", "schedule": "0 8 * * 1-5", "timezone": "America/New_York"}, http.StatusOK)
+		for _, name := range []string{"file-weekday", "db-weekday", "db-manual"} {
+			tk := decodeTicket(t, call("POST", "/api/v1/automations/"+name+"/run", nil, http.StatusCreated))
+			if tk.Source != "schedule:"+name {
+				t.Fatal("wrong source")
+			}
+			_, _, err := f.store.Apply(ctx, tk.ID, tickets.StateWorking, tickets.Transition{State: tickets.StateDone, Message: "Post-upgrade manual run"})
+			must(err)
+		}
+		saved.R = summary()
+		b, e := json.MarshalIndent(saved, "", "  ")
+		must(e)
+		must(os.WriteFile(snapPath, b, 0600))
+		t.Log("Standalone update, manual runs, exact schedule semantics persisted")
+	}
+}
+
+// Runs only against the explicitly created, local compatibility database.
+func compatibilityFixture(t *testing.T) *fixture {
+	t.Helper()
+	raw := os.Getenv("COMPAT_DB")
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "postgres" || parsed.Hostname() != "127.0.0.1" ||
+		parsed.User == nil || parsed.User.Username() != "machinist_ci" ||
+		!regexp.MustCompile(`^/compat_fixture_[a-f0-9]{16}$`).MatchString(parsed.Path) ||
+		parsed.RawQuery != "sslmode=disable" {
+		t.Fatal("refusing non-fixture database")
+	}
+	password, ok := parsed.User.Password()
+	if !ok || password != "machinist_ci" {
+		t.Fatal("fixture credentials required")
+	}
+	github := fakegh.Install(t, testConfig().GitHub.Handle)
+	store, err := tickets.Open(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	server, err := New(testConfig(), store, testFactory(), "compat-fixture", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := store.CreateToken(t.Context(), "compat-fixture-"+os.Getenv("COMPAT_MODE"), tickets.RoleAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := httptest.NewServer(server.Handler())
+	t.Cleanup(web.Close)
+	return &fixture{server: server, store: store, http: web, token: token, github: github}
+}

@@ -121,7 +121,7 @@ function JobCard({ ticket, state, showState, progress, now, canRetry = false }) 
 }
 
 // JobBoard shows the same jobs as columns, so what is waiting and what is
-// running can be read at a glance. Done is capped to the 20 most recent jobs.
+// running can be read at a glance. Closed is capped to the 20 most recent jobs.
 function JobBoard({ tickets, running, progress, doneTotal, onViewList, canRetry }) {
   const board = boardOf(tickets, running, { doneLimit: boardDoneLimit });
   const totalDone = typeof doneTotal === "number" ? Math.max(doneTotal, board.done.length) : board.doneTotal;
@@ -131,7 +131,7 @@ function JobBoard({ tickets, running, progress, doneTotal, onViewList, canRetry 
     {boardColumns.map(column => {
       const cards = board[column.key];
       const count = column.key === "done" ? totalDone : cards.length;
-      return <section key={column.key} className="board-column" aria-labelledby={`board-${column.key}`}>
+      return <section key={column.key} className="board-column" data-empty={count === 0 ? "true" : undefined} aria-labelledby={`board-${column.key}`}>
         <h2 id={`board-${column.key}`} className="board-column-head"><span className="board-column-name"><span className="board-dot" data-column={column.key} aria-hidden="true" />{column.label}</span><span className="board-count">{count}</span></h2>
         {cards.length
           ? <ul className="board-cards">{cards.map(job => <JobCard key={job.ticket.id} {...job} showState={column.key === "done" || job.state === "waiting_for_ci"} progress={progress.get(job.ticket.id)} now={now} canRetry={canRetry} />)}</ul>

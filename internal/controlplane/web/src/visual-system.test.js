@@ -181,3 +181,22 @@ test("board card retry action sits above the stretched title link overlay", asyn
   assert.match(styles, /\.board-card \.retry-as-new[^{]*\{[^}]*position: relative;[^}]*z-index: 1;/);
   assert.match(styles, /span\.retry-as-new \{[^}]*display: inline-flex;/);
 });
+
+
+test("desktop utility navigation stays reachable while the workflow pages fill the top", async () => {
+  const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  const app = await readFile(new URL("./main.jsx", import.meta.url), "utf8");
+  assert.match(app, /const navigation = \[\["dashboard"[^\n]*"automations"[^\n]*"runners"[^\n]*"settings"/);
+  assert.match(styles, /@media \(min-width: 768px\) \{\s+\.primary-nav \{ flex: 1; \}\s+\.primary-nav \.nav-item:nth-last-child\(2\) \{ margin-top: auto; \}/);
+  assert.match(styles, /\.board \{[^}]*grid-template-columns: repeat\(4, minmax\(0, 1fr\)\)/);
+  assert.match(styles, /\.board-dot\[data-column="done"\] \{[^}]*var\(--faint\)/);
+});
+
+test("automation table contains its offscreen Actions header while retaining inner horizontal scrolling", async () => {
+  const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  const page = await readFile(new URL("./automations-view.jsx", import.meta.url), "utf8");
+  assert.match(page, /className="list-card table-scroll"/);
+  assert.match(page, /className="automation-action-col"><span className="sr-only">Actions<\/span>/);
+  assert.match(styles, /\.table-scroll \{[^}]*overflow-x: auto;/);
+  assert.match(styles, /\.automations-page \.table-scroll \{[^}]*position: relative;/);
+});
