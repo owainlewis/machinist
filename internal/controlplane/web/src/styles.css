@@ -245,7 +245,7 @@ a.source:hover span { text-decoration: underline; }
 
 .page-actions { display: flex; align-items: center; gap: 10px; }
 
-/* The board: 4 Linear-style columns (Queued, Running, In review, Done). */
+/* The board: 4 Linear-style columns (Queued, Running, Review, Closed). */
 .board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: stretch; gap: 12px; }
 .board-column { display: flex; min-width: 0; min-height: calc(100vh - 220px); flex-direction: column; gap: 8px; border-radius: 11px; background: rgb(255 255 255 / .018); box-shadow: inset 0 0 0 1px var(--border-subtle); padding: 10px; }
 .board-column-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 4px; color: var(--muted-foreground); font-size: 12.5px; font-weight: 500; letter-spacing: -.005em; }
@@ -253,7 +253,7 @@ a.source:hover span { text-decoration: underline; }
 .board-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--faint); }
 .board-dot[data-column="running"] { background: var(--info); box-shadow: 0 0 0 3px var(--info-soft); animation: live-pulse 2s ease-in-out infinite; }
 .board-dot[data-column="needs_you"] { background: var(--warning); box-shadow: 0 0 0 3px var(--warning-soft); }
-.board-dot[data-column="done"] { background: var(--success); }
+.board-dot[data-column="done"] { background: var(--faint); }
 .board-count { border-radius: 999px; background: var(--muted); padding: 0 7px; color: var(--faint); font-size: 11px; line-height: 18px; font-variant-numeric: tabular-nums; }
 .board-cards { display: flex; flex-direction: column; gap: 7px; margin: 0; padding: 0; list-style: none; }
 .board-card { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 8px; overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); box-shadow: var(--specular), 0 1px 2px rgb(0 0 0 / .22); padding: 11px 13px; transition: border-color .14s ease, background-color .14s ease; }
@@ -288,6 +288,9 @@ span.retry-as-new { display: inline-flex; }
 @media (max-width: 1120px) {
   .board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .board-column { min-height: 240px; }
+  .board-column[data-empty="true"] { min-height: auto; align-self: start; gap: 0; padding: 8px 10px; }
+  .board-column[data-empty="true"] .board-column-head { padding: 0 4px; }
+  .board-column[data-empty="true"] .board-empty { display: none; }
 }
 @media (max-width: 680px) {
   .board { grid-template-columns: minmax(0, 1fr); }
