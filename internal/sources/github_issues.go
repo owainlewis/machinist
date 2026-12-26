@@ -44,6 +44,8 @@ var errGitHubNotFound = errors.New("github: not found")
 // follow-up comments, and posts status updates back through the GitHub REST API.
 // It implements Tracker.
 type GitHubIssues struct {
+	// Wait for open GitHub Blocked by issues before starting a new job.
+	RespectBlockers bool
 	// Token is a fixed GitHub token (such as GH_TOKEN), used when TokenFor is nil.
 	Token string
 	// TokenFor, when set, returns a repository-scoped token (such as a GitHub
@@ -202,6 +204,48 @@ func (g *GitHubIssues) Assignments(ctx context.Context, since time.Time) ([]Assi
 		return assignments[a].UpdatedAt.Before(assignments[b].UpdatedAt)
 	})
 	return assignments, nil
+}
+
+// Blocked checks only direct dependencies. GitHub may return closed issues too.
+// An unreadable or incomplete response is never permission to start work.
+func (g *GitHubIssues) Blocked(ctx context.Context, issue string) (bool, error) {
+	if !g.RespectBlockers {
+		return false, nil
+	}
+	repo, number, err := parseGitHubIssue(issue)
+	if err != nil {
+		return false, err
+	}
+	next := fmt.Sprintf("%s/repos/%s/issues/%d/dependencies/blocked_by?per_page=%d", g.endpoint(), repo, number, githubPageSize)
+	for page := 0; next != ""; page++ {
+		if page >= maxGitHubPages {
+			return false, errors.New("github: too many dependency pages")
+		}
+		var blockers []struct {
+			State string `json:"state"`
+		}
+		link, err := g.doJSON(ctx, repo, http.MethodGet, next, nil, &blockers)
+		if err != nil {
+			return false, err
+		}
+		if blockers == nil {
+			return false, errors.New("github: missing dependencies")
+		}
+		for _, b := range blockers {
+			switch b.State {
+			case "open":
+				return true, nil
+			case "closed":
+			default:
+				return false, errors.New("github: unknown dependency state")
+			}
+		}
+		next = parseNextLink(link, g.endpoint())
+		if next == "" && strings.Contains(link, `rel="next"`) {
+			return false, errors.New("github: invalid dependency page")
+		}
+	}
+	return false, nil
 }
 
 // labelActor reads the issue's timeline to find who most recently applied label.

@@ -422,6 +422,7 @@ func (p *Poller) Poll(ctx context.Context) error {
 	}
 	started := 0
 	advanced := since
+	blocked := false
 	for i, assignment := range assignments {
 		outcome, err := p.handle(ctx, assignment)
 		if err != nil {
@@ -430,8 +431,16 @@ func (p *Poller) Poll(ctx context.Context) error {
 		if outcome == handledLater {
 			break
 		}
+		// Closing a blocker need not update the dependent issue. Keep the
+		// durable cursor before it, but admit independent assignments below.
+		if outcome == handledBlocked {
+			blocked = true
+		}
 		if outcome == handledStarted {
 			started++
+		}
+		if blocked {
+			continue
 		}
 		advanced = maxTime(advanced, assignment.UpdatedAt)
 		if i+1 < len(assignments) && !assignments[i+1].UpdatedAt.After(advanced) {
@@ -567,6 +576,7 @@ type handled int
 
 const (
 	handledLater handled = iota
+	handledBlocked
 	handledStarted
 	handledSkipped
 )
@@ -608,6 +618,18 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 	if baseReason != "" {
 		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, baseReason)
 		return handledSkipped, p.invalidBase(ctx, assignment, baseReason)
+	}
+	if deps, ok := p.Tracker.(interface {
+		Blocked(context.Context, string) (bool, error)
+	}); ok {
+		blocked, err := deps.Blocked(ctx, assignment.Issue)
+		if errors.Is(err, ErrRateLimited) {
+			return handledLater, err
+		}
+		if err != nil || blocked {
+			fmt.Fprintf(p.log(), "machinist: %s issue %s waits for dependencies: open or unavailable\n", name, assignment.Identifier)
+			return handledBlocked, nil
+		}
 	}
 	if !p.allow(p.clock()) {
 		fmt.Fprintf(p.log(), "machinist: %s issue %s waits: %d jobs started in the last hour\n", name, assignment.Identifier, p.MaxJobsPerHour)

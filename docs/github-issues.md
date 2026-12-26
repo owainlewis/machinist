@@ -44,6 +44,7 @@ github_issues:
   # pipeline: default             # optional; defaults to server.default_pipeline
   # base: release/next            # optional; defaults to each repository's default branch
   # in_progress_label: in-progress
+  # respect_blockers: true
   # poll_seconds: 60
   # max_jobs_per_hour: 10
 ```
@@ -56,6 +57,7 @@ github_issues:
 | `pipeline` | Default pipeline for GitHub Issues jobs (legacy alias: `preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`). Can be overridden per issue with a `pipeline:<name>` label |
 | `base` | Optional branch GitHub Issues jobs start from and open pull requests against, such as `release/next`. Defaults to each repository's default branch. Can be overridden per issue with a `base:<branch>` label. Startup and `machinist reload` reject an invalid branch name |
 | `in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns without a pull request, fails, or finishes. Must differ from `label` |
+| `respect_blockers` | Wait for open GitHub Blocked by issues before starting a new job. Defaults to `false` |
 | `poll_seconds` | Seconds between polls. Minimum `10`, defaults to `60` |
 | `max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start in any rolling hour. Defaults to `10` |
 

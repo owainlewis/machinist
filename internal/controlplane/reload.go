@@ -447,7 +447,8 @@ func githubIssuesPollerChanged(prevCfg config.Config, prevAppHash [32]byte, prev
 		return true
 	}
 	prev, next := prevCfg.GitHubIssues, nextCfg.GitHubIssues
-	return prev.EffectiveLabel() != next.EffectiveLabel() ||
+	return prev.RespectBlockers != next.RespectBlockers ||
+		prev.EffectiveLabel() != next.EffectiveLabel() ||
 		prev.InProgressLabel != next.InProgressLabel ||
 		!slices.Equal(prev.AllowedUsers, next.AllowedUsers) ||
 		effectiveGitHubIssuesPreset(prevCfg) != effectiveGitHubIssuesPreset(nextCfg) ||
@@ -470,6 +471,9 @@ func diffGitHubIssues(prevCfg, nextCfg config.Config) string {
 	}
 	prev, next := prevCfg.GitHubIssues, nextCfg.GitHubIssues
 	var fields []string
+	if prev.RespectBlockers != next.RespectBlockers {
+		fields = append(fields, "respect_blockers")
+	}
 	if prev.EffectiveLabel() != next.EffectiveLabel() {
 		fields = append(fields, "label")
 	}
