@@ -22,6 +22,10 @@ const StartGrace = 150 * time.Second
 // the pull request is left for a person.
 const maxBranchUpdates = 3
 
+// ErrCheckAccessDenied marks a permanent denial of access to CI check results,
+// rather than an empty result or a temporary GitHub failure.
+var ErrCheckAccessDenied = errors.New("GitHub denied access to CI check results")
+
 // PullRequest is a pull request as GitHub reports it.
 type PullRequest struct {
 	Number           int    `json:"number"`
@@ -200,6 +204,9 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	}
 	checks, err := github.Checks(ctx)
 	if err != nil {
+		if errors.Is(err, ErrCheckAccessDenied) && !isTransient(ctx, err) {
+			return leaveOpen(pr, "GitHub denied access to CI checks; configure a repository-scoped GitHub App with Checks and Actions read permissions, then verify the pull request"), nil
+		}
 		return waiting(watch), err
 	}
 	names := make([]string, len(checks))

@@ -438,3 +438,63 @@ func TestCommitReadsParentsAndFilePatches(t *testing.T) {
 		t.Fatalf("missing commit error = %v, want NotFound", err)
 	}
 }
+
+func TestCheckReadErrorDiscardsPartialJSON(t *testing.T) {
+	for _, message := range []string{
+		"GraphQL: Resource not accessible by personal access token (node.statusCheckRollup.nodes.0.commit.statusCheckRollup.contexts.nodes.0)",
+		"gh: API rate limit exceeded (HTTP 403)",
+		"gh: Server Error (HTTP 502)",
+	} {
+		t.Run(message, func(t *testing.T) {
+			script := filepath.Join(t.TempDir(), "gh")
+			body := "#!/bin/sh\nprintf '%s\\n' '[{\"name\":\"one\",\"bucket\":\"pass\"}]'\nprintf '%s\\n' '" + message + "' >&2\nexit 1\n"
+			if err := os.WriteFile(script, []byte(body), 0700); err != nil {
+				t.Fatal(err)
+			}
+			client := &Client{executable: script, timeout: time.Minute}
+			checks, err := client.Checks(t.Context(), "owner/repo", 7)
+			if err == nil || len(checks) != 0 {
+				t.Fatalf("incomplete check output was accepted: checks=%+v err=%v", checks, err)
+			}
+		})
+	}
+}
+
+func TestCheckOutputMustAgreeWithProcessResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, stderr string
+		exit               string
+		wantErr            bool
+	}{
+		{"generic API error with passing partial output", `[{"name":"one","bucket":"pass"}]`, "GraphQL: Something went wrong while executing your query", "1", true},
+		{"404 with passing partial output", `[{"name":"one","bucket":"pass"}]`, "gh: Not Found (HTTP 404)", "1", true},
+		{"generic API error with empty output array", `[]`, "GraphQL: Something went wrong while executing your query", "1", true},
+		{"failure exit with only passing output", `[{"name":"one","bucket":"pass"}]`, "", "1", true},
+		{"pending exit with only passing output", `[{"name":"one","bucket":"pass"}]`, "", "8", true},
+		{"API error with failed partial output", `[{"name":"one","bucket":"fail"}]`, "GraphQL: Something went wrong while executing your query", "1", true},
+		{"valid passing result", `[{"name":"one","bucket":"pass"}]`, "", "0", false},
+		{"valid pending result", `[{"name":"one","bucket":"pending"}]`, "", "8", false},
+		{"valid failed result", `[{"name":"one","bucket":"fail"}]`, "", "1", false},
+		{"valid canceled result", `[{"name":"one","bucket":"cancel"}]`, "", "1", false},
+		{"valid modern JSON failed result", `[{"name":"one","bucket":"fail"}]`, "", "0", false},
+		{"invalid bucket", `[{"name":"one","bucket":"unknown"}]`, "", "0", true},
+		{"null not a check list", `null`, "", "0", true},
+		{"valid empty list", `[]`, "", "0", false},
+		{"valid mixed failed and pending result", `[{"name":"one","bucket":"fail"},{"name":"two","bucket":"pending"}]`, "", "1", false},
+		{"explicit no checks", "", "no checks reported on the branch", "1", false},
+		{"contradictory no checks error", `[{"name":"one","bucket":"pass"}]`, "no checks reported on the branch", "1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := filepath.Join(t.TempDir(), "gh")
+			body := "#!/bin/sh\nprintf '%s' '" + tc.body + "'\nprintf '%s' '" + tc.stderr + "' >&2\nexit " + tc.exit + "\n"
+			if err := os.WriteFile(script, []byte(body), 0700); err != nil {
+				t.Fatal(err)
+			}
+			client := &Client{executable: script, timeout: time.Minute}
+			checks, err := client.Checks(t.Context(), "owner/repo", 7)
+			if (err != nil) != tc.wantErr || (tc.wantErr && len(checks) != 0) {
+				t.Fatalf("checks=%+v err=%v wantErr=%v", checks, err, tc.wantErr)
+			}
+		})
+	}
+}
