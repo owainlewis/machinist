@@ -233,7 +233,7 @@ github_issues:
 	if status != http.StatusOK {
 		t.Fatalf("update reload failed: %d %q", status, errMsg)
 	}
-	if !slices.Contains(res.Changed, "github_issues: updated (label, allowed_users, repositories, poll_seconds, max_jobs_per_hour)") {
+	if !slices.Contains(res.Changed, "github_issues: updated (label, allowed_users, repositories, pr_commands, poll_seconds, max_jobs_per_hour)") {
 		t.Fatalf("changed = %v", res.Changed)
 	}
 	poller = rf.server.state().githubIssues
