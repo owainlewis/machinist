@@ -16,6 +16,12 @@ import (
 
 const prFeed = "#pr-commands"
 
+// ResetPRCommands starts a fresh window when a reload enables PR commands.
+// An inactive tracker may never have polled during the disabled interval.
+func (p *Poller) ResetPRCommands(ctx context.Context) error {
+	return p.Store.SetCursor(ctx, p.Tracker.Name(), prFeed, p.clock())
+}
+
 func (p *Poller) pullRequestReplies(ctx context.Context) error {
 	g, ok := p.Tracker.(*GitHubIssues)
 	if !ok {

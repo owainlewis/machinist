@@ -132,6 +132,11 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	linearChanged := linearPollerChanged(prev.config, prev.linear != nil, effectiveConfig, nextLinear != nil)
 	githubIssuesChanged := githubIssuesPollerChanged(prev.config, prev.appKeyHash, prev.githubIssues != nil, effectiveConfig, nextAppKeyHash, nextGitHubIssues != nil)
 
+	if nextGitHubIssues != nil && effectiveConfig.GitHubIssues.PRCommands && (prev.githubIssues == nil || !prev.config.GitHubIssues.PRCommands) {
+		if err := nextGitHubIssues.ResetPRCommands(ctx); err != nil {
+			return ReloadResult{}, fmt.Errorf("start GitHub PR command window: %w", err)
+		}
+	}
 	var tokens engine.TokenMinter
 	var identity engine.IdentityFinder
 	if nextApp != nil {
