@@ -14,12 +14,25 @@ import (
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
+const prFeed = "#pr-commands"
+
 func (p *Poller) pullRequestReplies(ctx context.Context) error {
 	g, ok := p.Tracker.(*GitHubIssues)
-	if !ok || !g.PRCommands {
+	if !ok {
 		return nil
 	}
-	return p.pollReplies(ctx, "#pr-commands", func(ctx context.Context, since, until time.Time) ([]Reply, error) {
+	if !g.PRCommands {
+		// Forget the watermark once on disable. Re-enabling starts at the next poll.
+		since, found, err := p.Store.Cursor(ctx, g.Name(), prFeed)
+		if err != nil || !found || since.IsZero() {
+			return err
+		}
+		return p.Store.SetCursor(ctx, g.Name(), prFeed, time.Time{})
+	}
+	// GitHub timestamps have second granularity. Leave the current second for
+	// the next poll so concurrent comments on different PRs cannot leapfrog.
+	end := p.clock().UTC().Truncate(time.Second).Add(-time.Nanosecond)
+	return p.pollReplies(ctx, prFeed, end, func(ctx context.Context, since, until time.Time) ([]Reply, error) {
 		var replies []Reply
 		for _, repo := range g.Repositories {
 			if err := validateGitHubRepo(repo); err != nil {
@@ -55,12 +68,13 @@ func (p *Poller) pullRequestReplies(ctx context.Context) error {
 
 type prComment struct {
 	githubComment
-	Path string `json:"path"`
-	Line int    `json:"line"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Path      string    `json:"path"`
+	Line      int       `json:"line"`
 }
 
 func (c prComment) command() string {
-	if c.ID <= 0 || c.User == nil || c.User.Type != "User" || strings.Contains(c.Body, githubCommentMarker) {
+	if c.UpdatedAt.After(c.CreatedAt) || c.ID <= 0 || c.User == nil || c.User.Type != "User" || strings.Contains(c.Body, githubCommentMarker) {
 		return ""
 	}
 	fields := strings.Fields(c.Body)

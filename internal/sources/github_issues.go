@@ -44,8 +44,6 @@ var errGitHubNotFound = errors.New("github: not found")
 // follow-up comments, and posts status updates back through the GitHub REST API.
 // It implements Tracker.
 type GitHubIssues struct {
-	// Accept /machinist commands on pull requests opened by GitHub Issues jobs.
-	PRCommands bool
 	// Token is a fixed GitHub token (such as GH_TOKEN), used when TokenFor is nil.
 	Token string
 	// TokenFor, when set, returns a repository-scoped token (such as a GitHub
@@ -55,6 +53,8 @@ type GitHubIssues struct {
 	Repositories []string
 	// Label is the trigger label name. Defaults to "machinist".
 	Label string
+	// Accept /machinist commands on pull requests opened by GitHub Issues jobs.
+	PRCommands bool
 	// InProgressLabel, when non-empty, is added on Start and removed on Return,
 	// Fail, and Finish.
 	InProgressLabel string

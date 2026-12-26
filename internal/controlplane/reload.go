@@ -447,11 +447,11 @@ func githubIssuesPollerChanged(prevCfg config.Config, prevAppHash [32]byte, prev
 		return true
 	}
 	prev, next := prevCfg.GitHubIssues, nextCfg.GitHubIssues
-	return prev.PRCommands != next.PRCommands ||
-		prev.EffectiveLabel() != next.EffectiveLabel() ||
+	return prev.EffectiveLabel() != next.EffectiveLabel() ||
 		prev.InProgressLabel != next.InProgressLabel ||
 		!slices.Equal(prev.AllowedUsers, next.AllowedUsers) ||
 		effectiveGitHubIssuesPreset(prevCfg) != effectiveGitHubIssuesPreset(nextCfg) ||
+		prev.PRCommands != next.PRCommands ||
 		prev.Base != next.Base ||
 		!slices.Equal(effectiveGitHubIssuesRepositories(prevCfg), effectiveGitHubIssuesRepositories(nextCfg)) ||
 		prev.PollInterval() != next.PollInterval() ||
@@ -471,9 +471,6 @@ func diffGitHubIssues(prevCfg, nextCfg config.Config) string {
 	}
 	prev, next := prevCfg.GitHubIssues, nextCfg.GitHubIssues
 	var fields []string
-	if prev.PRCommands != next.PRCommands {
-		fields = append(fields, "pr_commands")
-	}
 	if prev.EffectiveLabel() != next.EffectiveLabel() {
 		fields = append(fields, "label")
 	}
@@ -488,6 +485,9 @@ func diffGitHubIssues(prevCfg, nextCfg config.Config) string {
 	}
 	if prev.EffectivePipeline() != next.EffectivePipeline() {
 		fields = append(fields, "pipeline")
+	}
+	if prev.PRCommands != next.PRCommands {
+		fields = append(fields, "pr_commands")
 	}
 	if prev.Base != next.Base {
 		fields = append(fields, "base")

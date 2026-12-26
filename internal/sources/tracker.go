@@ -459,24 +459,29 @@ const repliesCursor = "#replies"
 // of one job's new replies go into one run. A reply to a job that is still
 // running waits, with every reply after it, until the run ends.
 func (p *Poller) replies(ctx context.Context) error {
-	return p.pollReplies(ctx, repliesCursor, p.Tracker.Replies)
+	return p.pollReplies(ctx, repliesCursor, time.Time{}, p.Tracker.Replies)
 }
 
 // Separate cursors keep newly enabled comment feeds from replaying older commands.
-func (p *Poller) pollReplies(ctx context.Context, feed string, read func(context.Context, time.Time, time.Time) ([]Reply, error)) error {
+func (p *Poller) pollReplies(ctx context.Context, feed string, until time.Time, read func(context.Context, time.Time, time.Time) ([]Reply, error)) error {
 	name := p.Tracker.Name()
 	since, found, err := p.Store.Cursor(ctx, name, feed)
 	if err != nil {
 		return err
 	}
-	if !found {
+	if !found || since.IsZero() {
 		return p.Store.SetCursor(ctx, name, feed, p.clock())
 	}
 	// Too many replies at once: ask for a shorter span, so the cursor still
 	// moves forward.
-	var until time.Time
+	end := until
+	if end.IsZero() {
+		end = p.clock()
+	} else if !end.After(since) {
+		return nil
+	}
 	replies, err := read(ctx, since, until)
-	for span := p.clock().Sub(since); errors.Is(err, ErrTooManyReplies) && span > time.Second; {
+	for span := end.Sub(since); errors.Is(err, ErrTooManyReplies) && span > time.Second; {
 		span /= 2
 		until = since.Add(span)
 		replies, err = read(ctx, since, until)
