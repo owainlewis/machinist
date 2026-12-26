@@ -136,7 +136,9 @@ write its own control file, JSON key, and token to end the loop. `on_exhaust` de
 when the retries run out without a break: `fail` (the default) fails the job at the loop step,
 `continue` runs the steps after the loop. Any step kind is allowed inside a loop, including
 gates and triggers; a gate inside a loop pauses the job like any other, and approving it resumes
-at the right point of the right iteration. See
+at the right point of the right iteration. The checkpoint captured at the pause holds the loop's
+`break_when` file, so the break condition survives the gate and completed iterations are not run
+again. See
 [Loop steps](factory.md#loop-steps) for the full rules.
 
 ## Installing and reloading recipes

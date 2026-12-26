@@ -354,6 +354,10 @@ How a loop runs:
    after the gate: its next sibling, the first child of the next iteration, or — when the gate
    closes the last iteration — the first step after the loop.
 
+A failing child and a pausing gate both save the loop's `break_when` file in their checkpoint, so
+a resumed run sees the break condition as it stood at the pause and never re-runs the iterations
+it already completed.
+
 ### Triggers and `on_merge`
 
 A pipeline can start downstream pipelines as independent, linked child jobs — either mid-pipeline with a
