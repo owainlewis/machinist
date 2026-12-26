@@ -103,11 +103,21 @@ type loopResume struct {
 // executed child instance gets a stage entry named by its step path
 // loopName#i:childName, which is also the name in the event log and the
 // checkpoint. resume, when set, skips the children before the resume point
-// as resumed and restores the checkpoint before the resumed child.
+// as resumed and restores the checkpoint once, before the first iteration.
 func runLoopStep(ctx context.Context, request RunRequest, step Step, index int, workspace Workspace, dataDirectory string, log *eventLog, deadline time.Time, resume *loopResume) loopOutcome {
 	out := loopOutcome{}
 	loop := step.Loop
-	restored := resume == nil
+	// A resumed run restores its checkpoint once, before the first iteration,
+	// so every break check of the resumed loop sees the restored control files.
+	if resume != nil {
+		if restoreErr := restoreCheckpoint(ctx, workspace, resume.checkpoint, request.SeedControlFiles, log); restoreErr != nil {
+			out.stopped = true
+			out.state = StateFailed
+			out.failedStep = step.Name
+			out.errorText = fmt.Sprintf("restore checkpoint: %v", restoreErr)
+			return out
+		}
+	}
 	for iteration := 1; iteration <= loop.MaxIterations; iteration++ {
 		for childIdx, child := range loop.Steps {
 			// The step path is the instance's display name everywhere.
@@ -117,19 +127,9 @@ func runLoopStep(ctx context.Context, request RunRequest, step Step, index int, 
 				out.entries = append(out.entries, skippedStep(childStep, protocol.StageOutcomeResumed))
 				continue
 			}
-			if resume != nil && !restored && iteration == resume.iteration && childIdx == resume.childIdx {
-				if restoreErr := restoreCheckpoint(ctx, workspace, resume.checkpoint, request.SeedControlFiles, log); restoreErr != nil {
-					out.stopped = true
-					out.state = StateFailed
-					out.failedStep = step.Name
-					out.errorText = fmt.Sprintf("restore checkpoint: %v", restoreErr)
-					return out
-				}
-				restored = true
-			}
 			switch {
 			case childStep.Gate != nil:
-				out.gate = pauseAtGate(ctx, request, childStep, workspace, log)
+				out.gate = pauseAtGate(ctx, request, childStep, workspace, log, loop.BreakWhen.File)
 				out.entries = append(out.entries, out.gate.entry)
 				if out.gate.entry.State == string(StateWaiting) {
 					out.stopped = true
@@ -154,7 +154,7 @@ func runLoopStep(ctx context.Context, request RunRequest, step Step, index int, 
 				}
 				out.triggers = append(out.triggers, *trigger)
 			default:
-				if stopped := out.runActionChild(ctx, request, childStep, index, workspace, dataDirectory, log, deadline); stopped {
+				if stopped := out.runActionChild(ctx, request, childStep, index, workspace, dataDirectory, log, deadline, loop.BreakWhen.File); stopped {
 					return out
 				}
 			}
@@ -183,7 +183,7 @@ func runLoopStep(ctx context.Context, request RunRequest, step Step, index int, 
 // runActionChild runs one loop child that is a command. It reports whether
 // the child ended the run: a failure fails the job at the child's step path,
 // with the same report and checkpoint capture a top-level failure gets.
-func (out *loopOutcome) runActionChild(ctx context.Context, request RunRequest, childStep Step, index int, workspace Workspace, dataDirectory string, log *eventLog, deadline time.Time) bool {
+func (out *loopOutcome) runActionChild(ctx context.Context, request RunRequest, childStep Step, index int, workspace Workspace, dataDirectory string, log *eventLog, deadline time.Time, breakFile string) bool {
 	workspace.Environment = freshToken(ctx, request, workspace.Environment)
 	beforeResult, _ := readControlFile(workspace.Control, "result.md")
 	stderr := &lastLine{}
@@ -209,7 +209,7 @@ func (out *loopOutcome) runActionChild(ctx context.Context, request RunRequest, 
 			out.report = &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: summary, FailedStep: childStep.Name}
 		}
 		if canCheckpointStep(request.Steps, index) {
-			if cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, childStep.Name); cpErr != nil {
+			if cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, childStep.Name, breakFile); cpErr != nil {
 				entry.Error = strings.TrimPrefix(entry.Error+"; checkpoint capture failed: "+cpErr.Error(), "; ")
 			} else {
 				out.checkpoint = cp

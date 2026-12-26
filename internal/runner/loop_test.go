@@ -208,6 +208,126 @@ func TestLoopSkippedStepsStaySkipped(t *testing.T) {
 	}
 }
 
+// loopStepWithBreak is loopStep with a custom break_when file.
+func loopStepWithBreak(name string, maxIterations int, onExhaust string, breakFile string, children ...Step) Step {
+	step := loopStep(name, maxIterations, onExhaust, children...)
+	step.Loop.BreakWhen.File = breakFile
+	return step
+}
+
+func TestLoopResumeAfterGateKeepsItsBreakCondition(t *testing.T) {
+	bare := initBareRemote(t)
+	request := stepsRequest(
+		Step{Name: "checkout", Run: checkoutScript(bare)},
+		loopStep("rev", 3, LoopExhaustFail,
+			Step{Name: "seed", Run: `printf '{"verdict":"accepted"}' > "$MACHINIST_DIR/review.json"`},
+			Step{Name: "approve", Gate: &Gate{Message: "Ship?"}},
+		),
+		Step{Name: "publish", Run: `printf 'shipped\n' > "$MACHINIST_DIR/result.md"`},
+	)
+
+	first, _ := run(t, request)
+	if first.State != StateWaiting || first.GateStep != "rev#1:approve" {
+		t.Fatalf("first run = %+v", first)
+	}
+
+	// The control plane resumes a loop gate at the first child of the next
+	// iteration. The restored break file must end the loop right there.
+	resumed := request
+	resumed.ResumeFromStep = "rev#2:seed"
+	resumed.Checkpoint = first.Checkpoint
+	second, _ := run(t, resumed)
+	if second.State != StateSucceeded {
+		t.Fatalf("resumed run = %+v", second)
+	}
+	want := "checkout,rev#1:seed,rev#1:approve,publish"
+	if got := strings.Join(stageNames(second), ","); got != want {
+		t.Fatalf("resumed stages = %s, want %s", got, want)
+	}
+	for _, stage := range second.Stages {
+		if stage.State == protocol.StageSkipped && stage.Outcome != protocol.StageOutcomeResumed {
+			t.Fatalf("resumed stage %s outcome = %q, want resumed", stage.Name, stage.Outcome)
+		}
+	}
+}
+
+func TestLoopResumeAfterLastChildGateEndsTheLoop(t *testing.T) {
+	bare := initBareRemote(t)
+	request := stepsRequest(
+		Step{Name: "checkout", Run: checkoutScript(bare)},
+		loopStep("rev", 2, LoopExhaustFail,
+			Step{Name: "work", Run: `printf '{"verdict":"accepted"}' > "$MACHINIST_DIR/review.json"`},
+			Step{Name: "revise", Run: `echo revised >> "$MACHINIST_DIR/log"`},
+			Step{Name: "approve", Gate: &Gate{Message: "Ship?"}},
+		),
+		Step{Name: "publish", Run: `printf 'shipped\n' > "$MACHINIST_DIR/result.md"`},
+	)
+
+	first, _ := run(t, request)
+	if first.State != StateWaiting || first.GateStep != "rev#1:approve" {
+		t.Fatalf("first run = %+v", first)
+	}
+
+	resumed := request
+	resumed.ResumeFromStep = "rev#2:work"
+	resumed.Checkpoint = first.Checkpoint
+	second, secondWorkspace := run(t, resumed)
+	if second.State != StateSucceeded {
+		t.Fatalf("resumed run = %+v", second)
+	}
+	for _, stage := range second.Stages {
+		if strings.HasPrefix(stage.Name, "rev#2:") {
+			t.Fatalf("resumed run executed second iteration stage %s", stage.Name)
+		}
+	}
+	want := "checkout,rev#1:work,rev#1:revise,rev#1:approve,publish"
+	if got := strings.Join(stageNames(second), ","); got != want {
+		t.Fatalf("resumed stages = %s, want %s", got, want)
+	}
+	if body, err := os.ReadFile(filepath.Join(secondWorkspace.Control, "log")); err == nil && strings.Contains(string(body), "revised") {
+		t.Fatalf("the loop ran a second iteration: log = %q", body)
+	}
+}
+
+func TestLoopGatePauseCheckpointContainsTheCustomBreakFile(t *testing.T) {
+	bare := initBareRemote(t)
+	result, _ := run(t, stepsRequest(
+		Step{Name: "checkout", Run: checkoutScript(bare)},
+		loopStepWithBreak("rev", 3, LoopExhaustFail, "verdict.json",
+			Step{Name: "seed", Run: `printf '{"verdict":"accepted"}' > "$MACHINIST_DIR/verdict.json"`},
+			Step{Name: "approve", Gate: &Gate{Message: "Ship?"}},
+		),
+	))
+	if result.State != StateWaiting || result.GateStep != "rev#1:approve" {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Checkpoint == nil {
+		t.Fatal("result has no checkpoint")
+	}
+	if body := result.Checkpoint.ControlFiles["verdict.json"]; body != `{"verdict":"accepted"}` {
+		t.Fatalf("checkpoint verdict.json = %q, control files = %v", body, result.Checkpoint.ControlFiles)
+	}
+}
+
+func TestLoopChildFailureCheckpointContainsTheCustomBreakFile(t *testing.T) {
+	result, _ := run(t, stepsRequest(
+		Step{Name: "checkout", Run: "true"},
+		loopStepWithBreak("rev", 3, LoopExhaustFail, "verdict.json",
+			Step{Name: "seed", Run: `printf '{"verdict":"accepted"}' > "$MACHINIST_DIR/verdict.json"`},
+			Step{Name: "bad", Run: "exit 3"},
+		),
+	))
+	if result.State != StateFailed || result.FailedStep != "rev#1:bad" {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Checkpoint == nil {
+		t.Fatal("failed loop child has no checkpoint")
+	}
+	if body := result.Checkpoint.ControlFiles["verdict.json"]; body != `{"verdict":"accepted"}` {
+		t.Fatalf("checkpoint verdict.json = %q, control files = %v", body, result.Checkpoint.ControlFiles)
+	}
+}
+
 func TestParseStepPath(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
