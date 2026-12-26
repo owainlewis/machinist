@@ -19,6 +19,7 @@ import (
 type fakePull struct {
 	pr        ship.PullRequest
 	checks    []ship.Check
+	checkErr  error
 	merged    []string
 	mergeSHA  string
 	mergeErr  error
@@ -36,7 +37,7 @@ func (f *fakePull) Checks(context.Context) ([]ship.Check, error) {
 	if f.onChecks != nil {
 		f.onChecks()
 	}
-	return f.checks, nil
+	return f.checks, f.checkErr
 }
 func (f *fakePull) Merge(_ context.Context, head string) (string, error) {
 	f.merged = append(f.merged, head)
@@ -107,6 +108,28 @@ func TestAHandedOverPullRequestMergesOnceItsChecksPass(t *testing.T) {
 	}
 	if message := lastMessage(t, e, ticket.ID); message != "Merged: https://github.com/owner/repo/pull/42" {
 		t.Fatalf("message = %q", message)
+	}
+}
+
+// Missing check-read access leaves a visible decision for a person, without
+// spending the PR Steward's repair budget or resuming merge after credentials change.
+func TestCheckAccessDeniedEndsShippingWithoutMerging(t *testing.T) {
+	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+	pull.checkErr = ship.ErrCheckAccessDenied
+	checkPRs(t, e)
+	got := ticketOf(t, e, ticket.ID)
+	if got.State != tickets.StatePRReady || got.Shipping != "" || got.StewardRetries != 0 || len(pull.merged) != 0 {
+		t.Fatalf("ticket = %+v, merged %v", got, pull.merged)
+	}
+	message := lastMessage(t, e, ticket.ID)
+	if !strings.Contains(message, "GitHub denied access to CI checks") || !strings.Contains(message, "Checks and Actions read permissions") {
+		t.Fatalf("message = %q", message)
+	}
+	pull.checkErr = nil
+	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
+	checkPRs(t, e)
+	if len(pull.merged) != 0 {
+		t.Fatalf("unexpected automatic merge after access was restored: %v", pull.merged)
 	}
 }
 

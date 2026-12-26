@@ -103,7 +103,7 @@ export const boardColumns = [
   { key: "queued", label: "Queued" },
   { key: "running", label: "Running" },
   { key: "needs_you", label: "Review" },
-  { key: "done", label: "Done" },
+  { key: "done", label: "Closed" },
 ];
 
 export function boardOf(tickets = [], running = new Set(), { doneLimit = boardDoneLimit } = {}) {

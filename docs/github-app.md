@@ -32,6 +32,12 @@ The control plane's own GitHub calls, such as finding a job's pull request and p
 comments, use tokens from the same app with the same permissions. It reuses each one until
 ten minutes before it expires.
 
+If GitHub denies access to a pull request's CI checks, Machinist leaves the pull
+request open for review rather than treating the checks as absent or waiting
+indefinitely. A fine-grained personal access token may allow repository writes
+without access to check-run results. Use a GitHub App with the permissions
+above, then verify the held pull request before merging it.
+
 ## Set it up
 
 This takes about ten minutes. Sign in to GitHub as the account that owns the

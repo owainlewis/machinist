@@ -603,7 +603,7 @@ func (e *Engine) RunToken(ctx context.Context, runID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if run.Status != tickets.RunRunning {
+	if run.Status != tickets.RunRunning || run.CancelRequested {
 		return "", tickets.ErrRunNotActive
 	}
 	ticket, err := e.Store.Ticket(ctx, run.TicketID)

@@ -467,6 +467,20 @@ type Check struct {
 	Link   string `json:"link"`
 }
 
+// IsCheckAccessDenied reports a permanent permission failure in reading CI
+// checks. GraphQL may report the denial without an HTTP status. Rate limits,
+// timeouts and other retryable errors must not be treated as permission holds.
+func IsCheckAccessDenied(err error) bool {
+	var failure *Error
+	if IsTransient(err) || !errors.As(err, &failure) || failure.Operation != "read checks" {
+		return false
+	}
+	detail := strings.ToLower(failure.Detail)
+	return HTTPStatus(err) == http.StatusForbidden ||
+		strings.Contains(detail, "resource not accessible by personal access token") ||
+		strings.Contains(detail, "resource not accessible by integration")
+}
+
 // Checks lists the checks on a pull request's head commit. A pull request
 // with none has an empty list.
 func (c *Client) Checks(ctx context.Context, repository string, number int) ([]Check, error) {
@@ -474,19 +488,49 @@ func (c *Client) Checks(ctx context.Context, repository string, number int) ([]C
 		return nil, err
 	}
 	output, err := c.run(ctx, repository, "read checks", nil, "pr", "checks", strconv.Itoa(number), "--repo", repository, "--json", "name,bucket,link")
+	// A failing API request can include incomplete JSON. Never interpret that
+	// as a complete list of CI checks, even if the visible checks passed.
+	if IsCheckAccessDenied(err) || IsTransient(err) {
+		return nil, err
+	}
 	var checks []Check
-	if json.Unmarshal(output, &checks) == nil {
-		// gh exits 8 while checks are pending, with the list on stdout.
-		return checks, nil
+	if json.Unmarshal(output, &checks) == nil && checks != nil {
+		pending, failed, valid := false, false, true
+		for _, check := range checks {
+			switch check.Bucket {
+			case "pass", "skipping":
+			case "pending":
+				pending = true
+			case "fail", "cancel":
+				failed = true
+			default:
+				valid = false
+			}
+		}
+		if valid && (err == nil || expectedCheckExit(err, pending, failed)) {
+			return checks, nil
+		}
 	}
 	var failure *Error
-	if errors.As(err, &failure) && strings.Contains(failure.Detail, "no checks reported") {
+	if len(bytes.TrimSpace(output)) == 0 && errors.As(err, &failure) &&
+		strings.HasPrefix(failure.Detail, "no checks reported on the ") && strings.HasSuffix(failure.Detail, " branch") {
 		return nil, nil
 	}
 	if err == nil {
-		err = &Error{Kind: ErrorMalformed, Operation: "read checks", Detail: "gh printed no checks"}
+		err = &Error{Kind: ErrorMalformed, Operation: "read checks", Detail: "gh printed an invalid check list"}
 	}
 	return nil, err
+}
+
+// Modern gh JSON mode exits zero for a complete check list. Retain support for
+// the documented pending/failure exits only when the list agrees and stderr
+// was empty (run then uses the process error itself as the detail). An API error
+// must never turn partial JSON into evidence that every check passed.
+func expectedCheckExit(err error, pending, failed bool) bool {
+	var failure *Error
+	var exit *exec.ExitError
+	return errors.As(err, &failure) && errors.As(err, &exit) && failure.Detail == exit.Error() &&
+		(exit.ExitCode() == 8 && pending || exit.ExitCode() == 1 && failed)
 }
 
 // MergePR merges a pull request and deletes its branch, only if its head is
