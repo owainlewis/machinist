@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -165,37 +166,11 @@ func (g *GitHubIssues) Assignments(ctx context.Context, since time.Time) ([]Assi
 				if !hasGitHubLabel(item.Labels, label) {
 					continue
 				}
-				actor, givenAt, err := g.labelActor(ctx, repo, item.Number, label)
+				assignment, err := g.assignment(ctx, repo, item)
 				if err != nil {
 					return nil, err
 				}
-				issueRef := formatGitHubIssue(repo, item.Number)
-				issueURL := item.HTMLURL
-				if issueURL == "" {
-					issueURL = fmt.Sprintf("https://github.com/%s/issues/%d", repo, item.Number)
-				}
-				var labels []string
-				if len(item.Labels) > 0 {
-					labels = make([]string, 0, len(item.Labels))
-					for _, l := range item.Labels {
-						if l.Name != "" {
-							labels = append(labels, l.Name)
-						}
-					}
-				}
-				assignments = append(assignments, Assignment{
-					Key:        "github:" + issueRef,
-					Issue:      issueRef,
-					Identifier: issueRef,
-					Title:      item.Title,
-					Body:       item.Body,
-					URL:        issueURL,
-					Repo:       repo,
-					Labels:     labels,
-					Actor:      actor,
-					GivenAt:    givenAt,
-					UpdatedAt:  item.UpdatedAt,
-				})
+				assignments = append(assignments, assignment)
 			}
 			nextURL = parseNextLink(link, g.endpoint())
 		}
@@ -204,6 +179,41 @@ func (g *GitHubIssues) Assignments(ctx context.Context, since time.Time) ([]Assi
 		return assignments[a].UpdatedAt.Before(assignments[b].UpdatedAt)
 	})
 	return assignments, nil
+}
+
+func (g *GitHubIssues) assignment(ctx context.Context, repo string, item githubIssue) (Assignment, error) {
+	label := g.label()
+	actor, givenAt, err := g.labelActor(ctx, repo, item.Number, label)
+	if err != nil {
+		return Assignment{}, err
+	}
+	issueRef := formatGitHubIssue(repo, item.Number)
+	issueURL := item.HTMLURL
+	if issueURL == "" {
+		issueURL = fmt.Sprintf("https://github.com/%s/issues/%d", repo, item.Number)
+	}
+	var labels []string
+	if len(item.Labels) > 0 {
+		labels = make([]string, 0, len(item.Labels))
+		for _, l := range item.Labels {
+			if l.Name != "" {
+				labels = append(labels, l.Name)
+			}
+		}
+	}
+	return Assignment{
+		Key:        "github:" + issueRef,
+		Issue:      issueRef,
+		Identifier: issueRef,
+		Title:      item.Title,
+		Body:       item.Body,
+		URL:        issueURL,
+		Repo:       repo,
+		Labels:     labels,
+		Actor:      actor,
+		GivenAt:    givenAt,
+		UpdatedAt:  item.UpdatedAt,
+	}, nil
 }
 
 // Blocked checks only direct dependencies. GitHub may return closed issues too.
@@ -709,4 +719,53 @@ func parseNextLink(header, baseEndpoint string) string {
 		return candidate
 	}
 	return ""
+}
+
+// Keep dependency retries separate so a long-lived blocker cannot pin
+// the shared cursor ahead of the same eight pages on every poll.
+const blockedSource = "github-blocked"
+
+func (p *Poller) retryBlocked(ctx context.Context, g *GitHubIssues) error {
+	keys, err := p.Store.CursorKeys(ctx, blockedSource)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		repo, number, err := parseGitHubIssue(key)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(g.Repositories, repo) {
+			continue
+		}
+		var item githubIssue
+		target := fmt.Sprintf("%s/repos/%s/issues/%d", g.endpoint(), repo, number)
+		_, err = g.doJSON(ctx, repo, http.MethodGet, target, nil, &item)
+		if errors.Is(err, ErrRateLimited) {
+			return err
+		}
+		if err != nil || item.Number != number {
+			continue
+		}
+		if item.State == "open" && !item.isPR() && hasGitHubLabel(item.Labels, g.label()) {
+			assignment, err := g.assignment(ctx, repo, item)
+			if err != nil {
+				return err
+			}
+			outcome, err := p.handle(ctx, assignment)
+			if err != nil {
+				return err
+			}
+			if outcome == handledLater {
+				return nil
+			}
+			if outcome == handledBlocked {
+				continue
+			}
+		}
+		if err := p.Store.DeleteCursor(ctx, blockedSource, key); err != nil {
+			return err
+		}
+	}
+	return nil
 }

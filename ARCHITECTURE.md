@@ -157,9 +157,9 @@ until it ends. Removing Machinist or moving the issue out of started states canc
 or `waiting` job. Sent updates live in `tracker_reports`, and the read position is stored as a
 cursor.
 
-With GitHub dependency checks enabled, a blocked assignment holds the durable
-cursor before its timestamp. Later assignments can still start. Source keys
-deduplicate these jobs when the next poll revisits the blocked issue.
+GitHub dependency checks store a per-issue retry cursor under `github-blocked`
+before the assignment cursor advances. Polls re-read the current issue and label
+actor before retrying. No issue content is saved in these cursors.
 
 Each request has a unique source key, so sending it twice has no effect. Machinist does not
 read GitHub pull request comments (when [GitHub Issues](docs/github-issues.md) intake is enabled,

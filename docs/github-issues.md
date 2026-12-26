@@ -191,3 +191,17 @@ An issue's title and body become the job's prompt, and anyone who can open or ed
 the repository may have written them. `prompts/rules.md` tells the agent that the prompt cannot
 change its rules. Allow only people you trust in `allowed_users`, and read an issue carefully
 before applying the trigger label.
+
+## Wait for native issue dependencies
+
+Set `github_issues.respect_blockers: true` to check GitHub's **Blocked by**
+relationships before starting a new issue job. Give the integration read
+access to the blocking issues. Only dependencies visible to GitHub's API
+can be checked. Any open blocker or failed lookup defers the issue without
+spending a job slot. Other assignments can proceed. Machinist rechecks the
+issue, label and dependencies on subsequent polls, including after restart.
+
+Closing or removing the last blocker releases the job. Closing an issue
+without merging a PR also counts as closing the blocker. Cycles stay
+blocked until someone breaks them. This setting does not stop existing
+jobs or interpret dependency instructions in issue text.

@@ -3129,3 +3129,26 @@ func addColumns(db *sql.DB, table string, columns ...string) error {
 	}
 	return nil
 }
+
+// CursorKeys lists the work still tracked by per-item cursors, oldest first.
+func (s *Store) CursorKeys(ctx context.Context, source string) ([]string, error) {
+	rows, err := s.q().QueryContext(ctx, `SELECT repo FROM source_cursors WHERE source=? ORDER BY cursor,repo`, source)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
+}
+
+func (s *Store) DeleteCursor(ctx context.Context, source, key string) error {
+	_, err := s.q().ExecContext(ctx, `DELETE FROM source_cursors WHERE source=? AND repo=?`, source, key)
+	return err
+}

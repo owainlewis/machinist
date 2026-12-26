@@ -1384,3 +1384,36 @@ func TestGitHubBlockersDoNotHoldIndependentJobs(t *testing.T) {
 		t.Fatal("expected exactly one new job after unblock")
 	}
 }
+
+func TestBlockedIssueDoesNotPinPagination(t *testing.T) {
+	p := newGHPolling(t)
+	p.tracker.RespectBlockers = true
+	p.fake.issuePageSize = 1
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/dependencies/blocked_by") {
+			if strings.Contains(r.URL.Path, "/issues/1/") {
+				fmt.Fprint(w, `[{"state":"open"}]`)
+			} else {
+				fmt.Fprint(w, "[]")
+			}
+			return
+		}
+		p.fake.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	p.tracker.Endpoint = server.URL
+	p.poll(t)
+	for i := 1; i <= maxGitHubPages+1; i++ {
+		p.now = p.now.Add(time.Minute)
+		actor := "mallory"
+		if i == 1 || i == maxGitHubPages+1 {
+			actor = "alice"
+		}
+		p.fake.addIssue("owner/repo", i, "issue", "body", "machinist", actor, p.now)
+	}
+	p.poll(t)
+	p.poll(t)
+	if len(p.tickets(t)) != 1 {
+		t.Fatal("later page starved behind blocker")
+	}
+}

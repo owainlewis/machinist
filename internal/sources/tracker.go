@@ -422,7 +422,11 @@ func (p *Poller) Poll(ctx context.Context) error {
 	}
 	started := 0
 	advanced := since
-	blocked := false
+	if g, ok := p.Tracker.(*GitHubIssues); ok {
+		if err := p.retryBlocked(ctx, g); err != nil {
+			return err
+		}
+	}
 	for i, assignment := range assignments {
 		outcome, err := p.handle(ctx, assignment)
 		if err != nil {
@@ -431,16 +435,14 @@ func (p *Poller) Poll(ctx context.Context) error {
 		if outcome == handledLater {
 			break
 		}
-		// Closing a blocker need not update the dependent issue. Keep the
-		// durable cursor before it, but admit independent assignments below.
 		if outcome == handledBlocked {
-			blocked = true
+			// Record the retry before advancing, even if the issue never changes again.
+			if err := p.Store.SetCursor(ctx, blockedSource, assignment.Issue, assignment.UpdatedAt); err != nil {
+				return err
+			}
 		}
 		if outcome == handledStarted {
 			started++
-		}
-		if blocked {
-			continue
 		}
 		advanced = maxTime(advanced, assignment.UpdatedAt)
 		if i+1 < len(assignments) && !assignments[i+1].UpdatedAt.After(advanced) {
@@ -619,9 +621,7 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, baseReason)
 		return handledSkipped, p.invalidBase(ctx, assignment, baseReason)
 	}
-	if deps, ok := p.Tracker.(interface {
-		Blocked(context.Context, string) (bool, error)
-	}); ok {
+	if deps, ok := p.Tracker.(*GitHubIssues); ok {
 		blocked, err := deps.Blocked(ctx, assignment.Issue)
 		if errors.Is(err, ErrRateLimited) {
 			return handledLater, err
