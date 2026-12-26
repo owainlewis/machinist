@@ -1922,6 +1922,14 @@ func (s *Store) DeleteTicket(ctx context.Context, ticketID string) error {
 		if active > 0 {
 			return ErrStillWorking
 		}
+		// Scheduled occurrences use the newest ticket's creation time as their
+		// position. Preserve that position when deleting history, in the same
+		// transaction, so deleting history cannot rewind the schedule.
+		if ticket.Automation() {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO source_cursors(source,repo,cursor) VALUES(?,?,?) ON CONFLICT(source,repo) DO UPDATE SET cursor=excluded.cursor WHERE source_cursors.cursor < excluded.cursor`, "schedule", strings.TrimPrefix(ticket.Source, sourceSchedulePrefix), stamp(ticket.CreatedAt)); err != nil {
+				return err
+			}
+		}
 		for _, stmt := range []string{
 			`DELETE FROM run_activity_events WHERE run IN (SELECT id FROM runs WHERE ticket_id=?)`,
 			`DELETE FROM run_progress WHERE run IN (SELECT id FROM runs WHERE ticket_id=?)`,
