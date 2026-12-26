@@ -1918,3 +1918,35 @@ func TestIngestRunEventsBatchDuplicateAndConflict(t *testing.T) {
 		t.Fatalf("expected invalid JSON error for corrupt stored event, got: %v", err)
 	}
 }
+
+func TestDeleteScheduleHistoryPreservesCursorMonotonically(t *testing.T) {
+	store := openStore(t)
+	ctx := t.Context()
+	now := time.Date(2026, 3, 1, 9, 0, 1, 0, time.UTC)
+	store.SetClock(func() time.Time { return now })
+	create := func(key string) Ticket {
+		t.Helper()
+		req := request(key)
+		req.Source = "schedule:nightly"
+		ticket, created, err := store.CreateTicket(ctx, req)
+		if err != nil || !created {
+			t.Fatalf("new scheduled ticket: %v %v", created, err)
+		}
+		claim := claimRun(t, store, ticket)
+		completeRun(t, store, claim.Run.ID, StateDone)
+		return ticket
+	}
+	first := create("schedule:nightly:first")
+	now = now.Add(24 * time.Hour)
+	second := create("schedule:nightly:second")
+	if err := store.DeleteTicket(ctx, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteTicket(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	cursor, found, err := store.Cursor(ctx, "schedule", "nightly")
+	if err != nil || !found || !cursor.Equal(second.CreatedAt) {
+		t.Fatalf("cursor = %v, found %v, err %v, want %v", cursor, found, err, second.CreatedAt)
+	}
+}

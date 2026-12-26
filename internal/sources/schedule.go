@@ -163,18 +163,27 @@ func (s *Schedule) Run(ctx context.Context) {
 
 func source(automation factory.Automation) string { return "schedule:" + automation.Name }
 
-// base is the time after which the next occurrence falls: the newest ticket's
-// start, or when Machinist first saw the file. Because a ticket moves it
-// forward, missed occurrences collapse into one.
+// base is the time after which the next occurrence falls: the newest retained
+// ticket or saved scheduling position. Missed occurrences collapse into one.
 func (s *Schedule) base(ctx context.Context, automation factory.Automation) (time.Time, bool, error) {
 	latest, err := s.Store.LatestTicketBySource(ctx, source(automation))
-	if err == nil {
-		return latest.CreatedAt, true, nil
-	}
-	if !errors.Is(err, tickets.ErrNotFound) {
+	if err != nil && !errors.Is(err, tickets.ErrNotFound) {
 		return time.Time{}, false, err
 	}
-	return s.Store.Cursor(ctx, scheduleCursor, automation.Name)
+	return s.baseWithLatest(ctx, automation.Name, latest, err == nil)
+}
+
+// The durable cursor can be newer than the latest retained ticket when an
+// operator deletes history. That must not rewind the scheduling position.
+func (s *Schedule) baseWithLatest(ctx context.Context, name string, latest tickets.Ticket, hasLatest bool) (time.Time, bool, error) {
+	cursor, found, err := s.Store.Cursor(ctx, scheduleCursor, name)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if hasLatest && (!found || latest.CreatedAt.After(cursor)) {
+		return latest.CreatedAt, true, nil
+	}
+	return cursor, found, nil
 }
 
 // Poll starts a ticket for each scheduled automation that is due. Manual-only
@@ -368,16 +377,9 @@ func (s *Schedule) Status(ctx context.Context) ([]AutomationStatus, error) {
 		if automation.Cron != nil {
 			status.Schedule = automation.Cron.Expression()
 			status.Timezone = automation.Cron.Timezone()
-			var base time.Time
-			var found bool
-			if hasLatest {
-				base, found = latest.CreatedAt, true
-			} else {
-				var err error
-				base, found, err = s.Store.Cursor(ctx, scheduleCursor, automation.Name)
-				if err != nil {
-					return nil, err
-				}
+			base, found, err := s.baseWithLatest(ctx, automation.Name, latest, hasLatest)
+			if err != nil {
+				return nil, err
 			}
 			if !found {
 				base = s.now()

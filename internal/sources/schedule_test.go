@@ -278,3 +278,43 @@ func TestDisconnectedProjectStopsScheduledAndManualRuns(t *testing.T) {
 		t.Fatalf("disconnected RunNow created tickets: %+v", got)
 	}
 }
+
+func TestDeletingLatestScheduleHistoryDoesNotReplayOccurrence(t *testing.T) {
+	c := newSchedule(t, "0 9 * * *")
+	c.poll(t)
+	c.now = time.Date(2026, 3, 1, 9, 0, 1, 0, time.UTC)
+	c.poll(t)
+	endAll(t, c)
+	first := c.tickets(t)[0]
+	c.now = c.now.Add(24 * time.Hour)
+	c.poll(t)
+	endAll(t, c)
+	latest, err := c.store.LatestTicketBySource(t.Context(), "schedule:nightly")
+	if err != nil || latest.ID == first.ID {
+		t.Fatalf("second occurrence: %+v %v", latest, err)
+	}
+	if err := c.store.DeleteTicket(t.Context(), latest.ID); err != nil {
+		t.Fatal(err)
+	}
+	status, err := c.schedule.Status(t.Context())
+	wantNext := time.Date(2026, 3, 3, 9, 0, 0, 0, time.UTC)
+	if err != nil || len(status) != 1 || status[0].NextDue == nil || !status[0].NextDue.Equal(wantNext) {
+		t.Errorf("next due after deleting newest history = %+v, err %v, want %v", status, err, wantNext)
+	}
+	c.poll(t)
+	if got := c.tickets(t); len(got) != 1 || got[0].ID != first.ID {
+		t.Fatalf("deleting history replayed already admitted occurrence: %+v", got)
+	}
+	if err := c.store.DeleteTicket(t.Context(), first.ID); err != nil {
+		t.Fatal(err)
+	}
+	c.poll(t)
+	if got := c.tickets(t); len(got) != 0 {
+		t.Fatalf("deleting all history replayed occurrence: %+v", got)
+	}
+	c.now = wantNext.Add(time.Second)
+	c.poll(t)
+	if got := c.tickets(t); len(got) != 1 {
+		t.Fatalf("new occurrence did not start: %+v", got)
+	}
+}
