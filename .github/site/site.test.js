@@ -118,7 +118,7 @@ test('setup snippets match the quick start in the README', async () => {
 test('the page says what Machinist is and who it is for, in plain words', async () => {
   const source = await read('./index.html');
   const socialCard = await read('./social-card.svg');
-  assert.match(source, /<h1 id="hero-title">A software factory that runs on your own servers<\/h1>/);
+  assert.match(source, /<h1 id="hero-title">A software factory for your coding agents<\/h1>/);
   assert.match(source, /<h2 id="who-title">Teams and solo developers<\/h2>/);
   for (const text of [source, socialCard]) {
     assert.match(text, /software factory/);
@@ -315,4 +315,18 @@ test('How it works uses the shipped pipeline and runner settings', async () => {
     assert.ok(snippet, `missing example for ${path}`);
     assert.equal(snippet[1].replace(/\n{2,}/g, '\n'), yaml, `example drifted from ${path}`);
   }
+});
+
+test('the home hero communicates supported job intake and repeatable execution without preview-only claims', async () => {
+  const source = await read('./index.html');
+  const hero = source.slice(source.indexOf('<section class="hero"'), source.indexOf('</section>', source.indexOf('<section class="hero"')));
+  assert.match(hero, /open-source infrastructure/);
+  for (const stage of ['CLI', 'MCP', 'GitHub', 'Linear', 'Shared job queue', 'Runners', 'Implement', 'Test', 'Review', 'Publish', 'Merge gate', 'Merged on GitHub', 'Waiting or held']) {
+    assert.ok(hero.includes(stage), 'hero shows ' + stage);
+  }
+  assert.match(hero, /role="img" aria-labelledby="system-title system-desc"/);
+  assert.match(hero, /class="system-mobile"/);
+  assert.doesNotMatch(hero, /Workstreams|autonomous discovery|<canvas/);
+  assert.match(hero, /href="\/get-started\/"/);
+  assert.match(hero, /href="https:\/\/github\.com\/owainlewis\/machinist"/);
 });
