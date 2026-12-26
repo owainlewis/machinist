@@ -121,6 +121,7 @@ const stepIcons = {
   succeeded: [Check, "text-success"],
   approved: [Check, "text-success"],
   held: [CircleAlert, "text-warning"],
+  waiting_for_ci: [CirclePause, "text-info"],
   waiting: [CirclePause, "text-warning"],
   running: [LoaderCircle, "text-info state-working"],
   failed: [CircleAlert, "text-danger"],
@@ -132,12 +133,13 @@ const stepIcons = {
   unknown: [Minus, "text-faint"],
 };
 
-const stateWords = { succeeded: "Passed", approved: "Approved", held: "Held", waiting: "Waiting", running: "Running", failed: "Failed", denied: "Denied", timed_out: "Timed out", cancelled: "Cancelled", skipped: "Skipped", pending: "Pending", unknown: "" };
+const stateWords = { succeeded: "Passed", approved: "Approved", held: "Held", waiting_for_ci: "Awaiting CI", waiting: "Waiting", running: "Running", failed: "Failed", denied: "Denied", timed_out: "Timed out", cancelled: "Cancelled", skipped: "Skipped", pending: "Pending", unknown: "" };
 
 function stepStatusText(step, now, fallbackToWord = false) {
   if (step.state === "approved") return "Approved";
   if (step.state === "denied") return "Denied";
   if (step.state === "held") return "Held";
+  if (step.state === "waiting_for_ci") return "Awaiting CI";
   if (step.state === "waiting") return "Waiting";
   if (step.state === "pending") return "Pending";
   if (step.state === "skipped") return step.outcome === "resumed" ? "Resumed" : "Skipped";
@@ -158,9 +160,9 @@ function Pipeline({ nodes, onChoose, now = Date.now(), compact = false, ariaLabe
       const meta = stepStatusText(step, now, true);
       return <li key={step.name} data-state={step.state}>
         {index > 0 && <span className="pipeline-edge" aria-hidden="true" />}
-        <button type="button" className="pipeline-node" disabled={empty} onClick={onChoose ? () => onChoose(step.name) : undefined} aria-label={`${step.name}: ${stateWords[step.state] || step.state}`}>
+        <button type="button" className="pipeline-node" disabled={empty} onClick={onChoose ? () => onChoose(step.name) : undefined} aria-label={`${step.label || step.name}: ${stateWords[step.state] || step.state}`}>
           <Icon className={`size-4 shrink-0 ${tone}`} aria-hidden="true" />
-          <span className="pipeline-name">{step.name}</span>
+          <span className="pipeline-name">{step.label || step.name}</span>
           <span className="pipeline-meta">{meta}</span>
           {!compact && <AgentBadges agents={step.agents} step={step.name} compact className="pipeline-agents" />}
         </button>
@@ -311,7 +313,7 @@ function Step({ step, chosen, now, eventsLoaded = true }) {
   return <li ref={item} className="step" data-state={step.state}>
     <button type="button" className="step-row" aria-expanded={open} disabled={empty} onClick={() => setOpen(value => !value)}>
       <Icon className={`size-4 shrink-0 ${tone}`} aria-hidden="true" />
-      <span className="step-name">{step.name}</span>
+      <span className="step-name">{step.label || step.name}</span>
       {step.error
         ? <span className="step-error">{step.error}</span>
         : gateNote
@@ -327,25 +329,26 @@ function Step({ step, chosen, now, eventsLoaded = true }) {
   </li>;
 }
 
-// When the merge gate holds a pull request for human review (needs_you), the
-// merge step exited 0 by leaving the PR open rather than merging it. Marking
-// that step as held avoids showing a misleading green checkmark on merge while
-// keeping auto-merging PRs waiting on CI (waiting_for_ci) unheld.
-function markHeldMerge(list, held) {
-  if (!held) return list;
-  return list.map(step => step.name === "merge" && step.state === "succeeded" ? { ...step, state: "held" } : step);
+// The runner's successful merge step is a handoff, not a confirmed GitHub
+// merge. Reflect the latest shipping state without changing raw step names,
+// logs, or the recorded execution result.
+function markMergeHandoff(list, held, awaitingCI) {
+  if (!held && !awaitingCI) return list;
+  return list.map(step => step.name === "merge" && step.state === "succeeded"
+    ? awaitingCI ? { ...step, label: "Merge handoff", state: "waiting_for_ci" } : { ...step, state: "held" }
+    : step);
 }
 
-function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], held = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "", onSignedOut }) {
+function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], held = false, awaitingCI = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "", onSignedOut }) {
   const { eventsByRun, error, loaded } = useRunsEvents(runs, onSignedOut);
   const stitched = stitchExecution(runs, eventsByRun, { ticket, entries, isLatest, nextExecutionStartedAt });
-  const list = markHeldMerge(stitched.list, held);
+  const list = markMergeHandoff(stitched.list, held, awaitingCI);
   const firstRun = runs[0];
   const lastRun = runs[runs.length - 1];
   const now = useNow(stitched.status === "running");
   const current = stitched.status === "running" ? list.find(step => step.state === "running") : null;
   const action = current ? latestAction(current.output) : "";
-  const nodes = presetSteps ? markHeldMerge(pipeline(presetSteps, list, stitched.status), held) : [];
+  const nodes = presetSteps ? markMergeHandoff(pipeline(presetSteps, stitched.list, stitched.status), held, awaitingCI) : [];
   const allStages = runs.flatMap(run => run.stages || []);
   const duration = executionDuration(runs, now);
   const patchRun = [...runs].reverse().find(run => run.patch);
@@ -802,6 +805,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <p className="prose"><Linked text={failure} /></p>
     </section>}
     <MergeGatePanel ticket={ticket} />
+    {state === "waiting_for_ci" && <p className="page-note" role="status">Merge handoff complete. Awaiting CI and GitHub merge confirmation.</p>}
     {result && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><p className="prose"><Linked text={result} /></p></section>}
     {prompt && <details className="panel prompt"><summary className="label">Prompt</summary><p className="prose">{prompt}</p></details>}
     {executions.length ? executions.map(({ runs: execRuns, number, nextExecutionStartedAt }, index) => (
@@ -813,6 +817,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
           waitingFor={index === 0 ? waitingFor : []}
           waitingForLabels={index === 0 ? waitingForLabels : []}
           held={index === 0 && state === "needs_you"}
+          awaitingCI={index === 0 && state === "waiting_for_ci"}
           ticket={ticket}
           entries={entries}
           isLatest={index === 0}
