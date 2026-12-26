@@ -407,8 +407,10 @@ type gateOutcome struct {
 // pauseAtGate runs one gate step: it checks cancellation, logs the start,
 // reads the gate's details file, and captures a checkpoint so the run can
 // resume at the gate. step.Name is the gate's display name, a step path when
-// the gate is a loop child. A cancelled or broken gate fails the entry.
-func pauseAtGate(ctx context.Context, request RunRequest, step Step, workspace Workspace, log *eventLog) gateOutcome {
+// the gate is a loop child. extraControlFiles are names saved in the checkpoint
+// besides the details file, such as a loop's break_when file. A cancelled or
+// broken gate fails the entry.
+func pauseAtGate(ctx context.Context, request RunRequest, step Step, workspace Workspace, log *eventLog, extraControlFiles ...string) gateOutcome {
 	out := gateOutcome{entry: protocol.StageResult{Name: step.Name, Kind: "gate"}}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		out.entry.State = string(StateCancelled)
@@ -432,6 +434,8 @@ func pauseAtGate(ctx context.Context, request RunRequest, step Step, workspace W
 		}
 		extraFiles = append(extraFiles, step.Gate.Details)
 	}
+	// Outside the details block: a gate with no details file still saves them.
+	extraFiles = append(extraFiles, extraControlFiles...)
 	cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name, extraFiles...)
 	if cpErr != nil {
 		out.entry.State = string(StateFailed)
