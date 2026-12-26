@@ -44,6 +44,7 @@ github_issues:
   # pipeline: default             # optional; defaults to server.default_pipeline
   # base: release/next            # optional; defaults to each repository's default branch
   # in_progress_label: in-progress
+  # pr_commands: true
   # poll_seconds: 60
   # max_jobs_per_hour: 10
 ```
@@ -56,6 +57,7 @@ github_issues:
 | `pipeline` | Default pipeline for GitHub Issues jobs (legacy alias: `preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`). Can be overridden per issue with a `pipeline:<name>` label |
 | `base` | Optional branch GitHub Issues jobs start from and open pull requests against, such as `release/next`. Defaults to each repository's default branch. Can be overridden per issue with a `base:<branch>` label. Startup and `machinist reload` reject an invalid branch name |
 | `in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns without a pull request, fails, or finishes. Must differ from `label` |
+| `pr_commands` | Accept /machinist commands on pull requests opened by GitHub Issues jobs. Defaults to `false` |
 | `poll_seconds` | Seconds between polls. Minimum `10`, defaults to `60` |
 | `max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start in any rolling hour. Defaults to `10` |
 
@@ -159,7 +161,7 @@ comments for human follow-up replies — even when `GH_TOKEN` belongs to an allo
   the same branch and pull request with the comment appended to its log. A comment left while
   the job is running or waiting at a gate is deferred until the job ends, so a comment never
   wipes out a pending gate. Comments by anyone outside `allowed_users`, comments on closed or
-  unlabeled issues, comments on pull requests, and Machinist's own comments are ignored.
+  unlabeled issues, ordinary pull request comments, and Machinist's own comments are ignored.
 - **Cancel.** If someone removes the trigger label from the issue, closes the issue, or deletes
   it, Machinist cancels the active job (whether running or waiting at a gate) on the next poll.
 
@@ -189,3 +191,16 @@ An issue's title and body become the job's prompt, and anyone who can open or ed
 the repository may have written them. `prompts/rules.md` tells the agent that the prompt cannot
 change its rules. Allow only people you trust in `allowed_users`, and read an issue carefully
 before applying the trigger label.
+
+## Request a change on an open pull request
+
+Enable `github_issues.pr_commands: true` and grant read access to pull requests.
+An allowed user can start a conversation comment or an inline review comment
+with `/machinist Add a test for the empty case`. Include instructions after
+the command. Inline commands include the file and line when available.
+
+Only new comments on the current open PR of a still-labeled, open GitHub
+issue job count. The first poll establishes the starting time. Ordinary
+discussion, bot comments, edits to older comments and review summaries do
+not request work. Commands share the issue reply hourly limit and wait for
+an active run to finish. They do not block an automatic merge.

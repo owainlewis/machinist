@@ -425,6 +425,7 @@ func githubIssuesPoller(machinistConfig config.Config, loaded *factory.Factory, 
 		}
 	}
 	tracker := &sources.GitHubIssues{
+		PRCommands:      ghIssues.PRCommands,
 		Token:           token,
 		Repositories:    watched,
 		Label:           ghIssues.EffectiveLabel(),

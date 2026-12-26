@@ -157,9 +157,9 @@ until it ends. Removing Machinist or moving the issue out of started states canc
 or `waiting` job. Sent updates live in `tracker_reports`, and the read position is stored as a
 cursor.
 
-Each request has a unique source key, so sending it twice has no effect. Machinist does not
-read GitHub pull request comments (when [GitHub Issues](docs/github-issues.md) intake is enabled,
-it does read follow-up comments from `allowed_users` on labeled issues). Every minute `engine.CheckPRs` checks GitHub for the pull request on each
+Each request has a unique source key, so sending it twice has no effect. [GitHub Issues](docs/github-issues.md) intake reads replies on labeled issues.
+Opt-in PR commands use a separate cursor and the same allowed users, deduplication,
+hourly budget and same-branch rerun path. Every minute `engine.CheckPRs` checks GitHub for the pull request on each
 `pr_ready` job's branch. A merge or close moves the job to `done` with `pr_state` and
 `pr_state_at` set, fires any `on_merge` triggers on merge (passing `MACHINIST_MERGE_SHA`), and
 the tracker reports it on the next poll.

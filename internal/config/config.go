@@ -309,6 +309,8 @@ func validGitHubRepo(repo string) bool {
 // by polling the GitHub REST API on an interval. It is off until allowed_users
 // is configured.
 type GitHubIssues struct {
+	// Accept /machinist commands on pull requests opened by GitHub Issues jobs.
+	PRCommands bool `yaml:"pr_commands"`
 	// Label is the GitHub label whose application queues a job. Defaults to "machinist".
 	Label string `yaml:"label"`
 	// InProgressLabel is an optional label added when a job starts and removed
@@ -671,7 +673,7 @@ func applyAuthDefaults(auth Auth, getenv func(string) string) (Auth, error) {
 }
 
 func applyGitHubIssuesDefaults(ghIssues GitHubIssues, github GitHub, getenv func(string) string) (GitHubIssues, error) {
-	configured := ghIssues.Label != "" ||
+	configured := ghIssues.PRCommands || ghIssues.Label != "" ||
 		ghIssues.InProgressLabel != "" ||
 		ghIssues.AllowedUsers != nil ||
 		ghIssues.Repositories != nil ||
