@@ -663,7 +663,21 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	}
 	var pr *PR
 	var err error
-	if completion.State != tickets.RunWaiting {
+	// The runner refuses a repository-backed run before workspace creation
+	// when no scoped GitHub token is available. That exact pre-execution
+	// failure has no work or PR claim to reconcile. Requiring the same
+	// unavailable GitHub auth to record it strands the run as working.
+	// All other completions, including successful runs and failures with
+	// execution evidence, retain the existing PR lookup/retry contract.
+	credentialPreflightFailed := completion.State == tickets.RunFailed &&
+		completion.Error == runner.ErrNoGitHubToken.Error() && completion.Report == nil &&
+		len(completion.Stages) == 0 && len(completion.Patch) == 0 && completion.Ship == nil &&
+		completion.Tokens == nil && completion.Cost == nil && completion.Checkpoint == nil &&
+		completion.FailedStep == "" && completion.GateStep == "" && completion.GateDetails == "" &&
+		len(completion.Triggers) == 0
+	if credentialPreflightFailed {
+		reason = sentence(reason) + " No steps ran; GitHub PR state was not checked."
+	} else if completion.State != tickets.RunWaiting {
 		pr, err = e.findPR(ctx, runID)
 		if err != nil {
 			return err

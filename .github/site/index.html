@@ -27,15 +27,122 @@
       <section class="hero" aria-labelledby="hero-title">
         <div class="hero-grid">
           <div class="hero-copy">
-            <h1 id="hero-title">A software factory that runs on your own servers</h1>
-            <p class="lede">Machinist runs coding agents on your infrastructure. Assign a GitHub or Linear issue and a pipeline takes it from code to pull request. Your merge policy decides when a person needs to step in.</p>
+            <h1 id="hero-title">A software factory for your coding agents</h1>
+            <p class="lede">Machinist is open-source infrastructure for running coding agents on your own machines. Submit jobs from the tools you use, execute repeatable pipelines, and let tests, review and merge policy decide what ships.</p>
             <div class="hero-controls">
               <a class="button button-signal" href="/get-started/">Get started</a>
               <a class="button button-ghost" href="https://github.com/owainlewis/machinist">View on GitHub</a>
             </div>
+            <p class="hero-note">MIT licensed · Self-hosted · Model agnostic</p>
           </div>
-          <canvas class="machine" aria-hidden="true"></canvas>
         </div>
+        <figure class="hero-system" aria-label="How Machinist executes jobs">
+          <svg class="system-desktop" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 402" role="img" aria-labelledby="system-title system-desc">
+            <title id="system-title">The Machinist execution architecture</title>
+            <desc id="system-desc">CLI, MCP, GitHub and Linear submit jobs into a shared queue in the control plane. Local or remote runners execute a versioned pipeline: implement, test, review, publish, then apply the merge gate. GitHub confirms the merge after the policy and required checks pass, or the pull request waits for review or evidence.</desc>
+            <defs>
+              <marker id="system-arrow" viewBox="0 0 8 8" refX="6.3" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 6 4 1 7" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"/></marker>
+              <pattern id="system-grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" class="system-grid-line" fill="none"/></pattern>
+              <linearGradient id="system-runner-fill" x1="0" x2="1"><stop offset="0" stop-color="#181a1f"/><stop offset="1" stop-color="#201b2f"/></linearGradient>
+              <radialGradient id="system-glow"><stop offset="0" stop-color="#6e49c9" stop-opacity=".16"/><stop offset="1" stop-color="#6e49c9" stop-opacity="0"/></radialGradient>
+            </defs>
+            <rect width="1160" height="402" fill="url(#system-glow)"/>
+            <rect x="1" y="1" width="1158" height="400" fill="url(#system-grid)" opacity=".58"/>
+            <!-- Component boundaries denote real execution or ownership surfaces. -->
+            <g class="system-label">
+              <text x="32" y="54">Submit jobs</text>
+              <text x="236" y="54">Control plane</text>
+              <text x="470" y="54">Your infrastructure</text>
+              <text x="701" y="54">Versioned pipeline</text>
+              <text x="946" y="54">Merge decision</text>
+            </g>
+            <!-- Four input surfaces fan in to the same queue. -->
+            <g class="system-source">
+              <rect x="32" y="82" width="124" height="42" rx="3"/>
+              <rect x="32" y="142" width="124" height="42" rx="3"/>
+              <rect x="32" y="202" width="124" height="42" rx="3"/>
+              <rect x="32" y="262" width="124" height="42" rx="3"/>
+            </g>
+            <g class="system-name">
+              <text x="48" y="108">CLI</text>
+              <text x="48" y="168">MCP</text>
+              <text x="48" y="228">GitHub</text>
+              <text x="48" y="288">Linear</text>
+            </g>
+            <g class="system-connector">
+              <path d="M156 103H190V283 M156 163H190 M156 223H190 M156 283H190"/>
+              <path d="M190 193H234" marker-end="url(#system-arrow)"/>
+              <path d="M416 193H468" marker-end="url(#system-arrow)"/>
+              <path d="M650 193H700" marker-end="url(#system-arrow)"/>
+            </g>
+            <g>
+              <rect class="system-queue" x="236" y="127" width="180" height="132" rx="5"/>
+              <g class="system-queue-jobs">
+                <rect x="254" y="148" width="74" height="11" rx="2"/>
+                <rect x="265" y="164" width="74" height="11" rx="2"/>
+                <rect x="276" y="180" width="74" height="11" rx="2"/>
+              </g>
+              <text class="system-name" x="254" y="216">Shared job queue</text>
+              <text class="system-small" x="254" y="239">Dispatches work</text>
+            </g>
+            <g>
+              <rect class="system-runner" x="470" y="82" width="180" height="222" rx="5" fill="url(#system-runner-fill)"/>
+              <text x="488" y="111" class="system-small">Runners</text>
+              <rect class="system-node" x="488" y="126" width="144" height="60" rx="3"/>
+              <text class="system-name" x="502" y="151">Local</text>
+              <text class="system-small" x="502" y="171">Your machine</text>
+              <rect class="system-node" x="488" y="200" width="144" height="60" rx="3"/>
+              <text class="system-name" x="502" y="225">Remote</text>
+              <text class="system-small" x="502" y="245">Your server</text>
+              <text class="system-small" x="488" y="286">Codex · Claude · more</text>
+            </g>
+            <g>
+              <rect class="system-panel" x="701" y="82" width="188" height="283" rx="5"/>
+              <path class="system-stage-line" d="M720 109V335"/>
+              <g class="system-stage-dot">
+                <circle cx="720" cy="109" r="4"/>
+                <circle cx="720" cy="160" r="4"/>
+                <circle cx="720" cy="211" r="4"/>
+                <circle cx="720" cy="262" r="4"/>
+              </g>
+              <text class="system-name" x="735" y="114">Implement</text>
+              <text class="system-small" x="735" y="133">Coding agent</text>
+              <text class="system-name" x="735" y="165">Test</text>
+              <text class="system-small" x="735" y="184">Required commands</text>
+              <text class="system-name" x="735" y="216">Review</text>
+              <text class="system-small" x="735" y="235">Independent agent</text>
+              <text class="system-name" x="735" y="267">Publish</text>
+              <text class="system-small" x="735" y="286">Pull request</text>
+              <rect class="system-gate" x="710" y="309" width="170" height="43" rx="3"/>
+              <circle class="system-gate-dot" cx="720" cy="330.5" r="4"/>
+              <text class="system-name" x="735" y="335">Merge gate</text>
+            </g>
+            <g class="system-connector">
+              <path d="M889 331H919V267H944" marker-end="url(#system-arrow)"/>
+              <path d="M919 331V345H944" marker-end="url(#system-arrow)"/>
+            </g>
+            <g>
+              <rect class="system-pass" x="946" y="230" width="182" height="74" rx="4"/>
+              <text class="system-name" x="963" y="258">Merged on GitHub</text>
+              <text class="system-small" x="963" y="279">Policy + CI pass</text>
+              <rect class="system-hold" x="946" y="308" width="182" height="74" rx="4"/>
+              <text class="system-name" x="963" y="336">Waiting or held</text>
+              <text class="system-small" x="963" y="357">Review or evidence</text>
+            </g>
+            <path class="system-baseline" d="M32 351H650"/>
+            <text x="32" y="376" class="system-footnote">Many sources. One queue. Your runners.</text>
+          </svg>
+          <div class="system-mobile">
+            <div class="mobile-stage"><span>Submit jobs</span><strong>CLI · MCP · GitHub · Linear</strong></div>
+            <div class="mobile-stage"><span>Control plane</span><strong>Shared job queue</strong></div>
+            <div class="mobile-stage"><span>Your infrastructure</span><strong>Local and remote runners</strong><small>Codex, Claude and other supported agents</small></div>
+            <div class="mobile-stage mobile-pipeline">
+              <span>Versioned pipeline</span>
+              <ol><li>Implement</li><li>Test</li><li>Review</li><li>Publish</li><li>Merge gate</li></ol>
+            </div>
+            <div class="mobile-results"><div><strong>Merged on GitHub</strong><small>Policy + CI pass</small></div><div><strong>Waiting or held</strong><small>Review or evidence</small></div></div>
+          </div>
+        </figure>
       </section>
 
       <section class="cinema-section" id="walkthrough" aria-labelledby="walkthrough-title">
@@ -68,7 +175,7 @@
         <div>
           <h2 id="gate-title">Decide what can merge</h2>
           <p>Write your rules in Markdown. The merge gate reads them from the default branch, so a pull request can’t change the rules used to judge it.</p>
-          <p>Start in observe mode. Machinist posts the risk, decision and reasoning on each pull request. Turn on auto-merge when you trust the results.</p>
+          <p>Start in observe mode. Machinist posts the risk, decision and reasoning on each pull request. Turn on auto-merge when you trust the results. A completed run is not a merged pull request: the control plane waits for GitHub checks and merge confirmation.</p>
           <a href="https://github.com/owainlewis/machinist/blob/main/docs/merge-policies.md">Explore merge policies →</a>
         </div>
         <figure class="run-example">
