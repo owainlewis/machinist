@@ -12,6 +12,7 @@ See [Machinist terminology](../TERMINOLOGY.md) for the names used across the app
 | [MCP](mcp.md) | Let a bot run and watch jobs over Model Context Protocol |
 | [GitHub Issues](github-issues.md) | Start a job by labeling a GitHub issue |
 | [Linear](linear.md) | Start a job by assigning a Linear issue to Machinist |
+| [Factory readiness](factory-standard.md) | Prove the delivery loop and measure outcomes before expanding autonomy |
 | [Factory files](factory.md) | Write pipelines, configure gates, triggers, merge gate and PR Steward, and add automations |
 | [Pipeline recipes](pipelines.md) | Copy-paste pipelines for cross-model review, approval gates, deploys, inputs and observe mode |
 | [Merge policies](merge-policies.md) | Configure risk-based auto-merge and starter policies |
