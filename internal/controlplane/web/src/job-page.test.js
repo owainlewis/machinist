@@ -1406,7 +1406,7 @@ test("a failed job shows open review findings above the failure and never on a r
     { file: "main.go", line: 41, text: "What should <script> do?" },
     { text: "Add a test for the fallback" },
   ] };
-  const page = state => renderToStaticMarkup(React.createElement(JobView, { detail: {
+  const page = (state, role = "admin") => renderToStaticMarkup(React.createElement(JobView, { role, detail: {
     ticket: { ...ticket, state }, review,
     entries: [{ id: 1, kind: "message", author: "machinist", body: "Acceptance failed", created_at: now }],
   } }));
@@ -1417,6 +1417,7 @@ test("a failed job shows open review findings above the failure and never on a r
   assert.match(failed, /Add a test for the fallback/);
   assert.ok(failed.indexOf("Choose a fallback") < failed.indexOf("Acceptance failed"));
   assert.doesNotMatch(page("working"), /Choose a fallback/);
+  assert.match(page("failed", "viewer"), /Review needs your decision/);
   review.verdict = "revision_needed";
   assert.match(page("failed"), /Review requested changes/);
 });

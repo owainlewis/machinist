@@ -90,8 +90,7 @@ func TestRerunFromStepHTTP(t *testing.T) {
 			t.Fatalf("unexpected checkpoint field %q", private)
 		}
 	}
-	// Job operators can inspect the review that informs their retry decision.
-	// Read-only viewers/tokens retain job access without new checkpoint data.
+	// Existing authenticated job readers can see eligible review feedback.
 	readToken, err := f.store.CreateScopedToken(t.Context(), "review-reader", tickets.RoleOperator, tickets.ScopeRead)
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +107,7 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		token string
 		want  int
 		show  bool
-	}{{readToken, http.StatusOK, false}, {runToken, http.StatusOK, true}, {runnerToken, http.StatusForbidden, false}, {"", http.StatusUnauthorized, false}} {
+	}{{readToken, http.StatusOK, true}, {runToken, http.StatusOK, true}, {runnerToken, http.StatusForbidden, false}, {"", http.StatusUnauthorized, false}} {
 		resp, body := f.call(t, http.MethodGet, "/api/v1/tickets/"+ticket.ID, tc.token, nil)
 		if resp.StatusCode != tc.want || strings.Contains(string(body), "Missing coverage") != tc.show {
 			t.Fatalf("review scope status=%d want=%d", resp.StatusCode, tc.want)
