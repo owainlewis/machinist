@@ -637,6 +637,25 @@ function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
   </section>;
 }
 
+function ReviewFeedback({ review }) {
+  const needsDecision = review.verdict === "human_decision_needed";
+  const findings = review.findings || [];
+  return <section className="panel review-feedback" aria-labelledby="review-title">
+    <h2 id="review-title" className="label">
+      <ShieldAlert className="size-4" aria-hidden="true" />
+      {needsDecision ? "Review needs your decision" : "Review requested changes"}
+    </h2>
+    {review.summary && <p className="prose">{review.summary}</p>}
+    {findings.length > 0 && <ol role="list" aria-label="Open findings">
+      {findings.map((finding, index) => <li key={index}>
+        {finding.file && <code>{finding.file}{finding.line > 0 && `:${finding.line}`}</code>}
+        <p className="prose">{finding.text}</p>
+      </li>)}
+    </ol>}
+    {!review.summary && !findings.length && <p className="prose">The reviewer left no further details.</p>}
+  </section>;
+}
+
 // MergeGatePanel shows the merge gate's decision, risk badge, and explanation
 // when the ticket carries a persisted merge-gate verdict.
 function MergeGatePanel({ ticket }) {
@@ -821,6 +840,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     </dl>
     {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
     {state === "waiting" && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
+    {state === "failed" && detail.review && <ReviewFeedback review={detail.review} />}
     {failure && <section className="panel job-failure" aria-labelledby="job-failure">
       <h2 id="job-failure" className="label"><CircleAlert className="size-3.5" aria-hidden="true" />Why it failed</h2>
       <p className="prose"><Linked text={failure} /></p>
