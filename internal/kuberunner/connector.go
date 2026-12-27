@@ -267,11 +267,19 @@ func (c Connector) deleteJob(name string) error {
 }
 
 func (c Connector) ready(ctx context.Context) error {
-	for _, item := range [][2]string{{"runtimeclass", "gvisor"}, {"networkpolicy", "agent-isolation"}, {"networkpolicy", "proxy-isolation"}} {
+	checks := [][2]string{{"networkpolicy", "agent-isolation"}, {"networkpolicy", "proxy-isolation"}}
+	if rc := c.Config.EffectiveRuntimeClassName(); rc != "" {
+		checks = append([][2]string{{"runtimeclass", rc}}, checks...)
+	}
+	for _, item := range checks {
 		if _, err := c.get(ctx, item[0], item[1]); err != nil {
 			if resourceMissing(err) {
 				if item[0] == "runtimeclass" {
-					return fmt.Errorf("the gvisor RuntimeClass is missing; configure gVisor on the cluster: %w", err)
+					display := item[1]
+					if display == "gvisor" {
+						display = "gVisor"
+					}
+					return fmt.Errorf("the %s RuntimeClass is missing; configure %s on the cluster: %w", item[1], display, err)
 				}
 				return fmt.Errorf("runner policy %s is missing; run machinist kubernetes install: %w", item[1], err)
 			}
@@ -405,7 +413,7 @@ func (c Connector) podStopped(ctx context.Context, pod string) error {
 // container checks the network before anything secret enters the Pod.
 func (c Connector) manifest(name string, deadline int64) map[string]any {
 	security := map[string]any{"runAsNonRoot": true, "runAsUser": 1000, "runAsGroup": 1000, "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": map[string]any{"drop": []string{"ALL"}}, "seccompProfile": map[string]string{"type": "RuntimeDefault"}}
-	resources := map[string]any{"requests": map[string]string{"cpu": "1", "memory": "4Gi", "ephemeral-storage": "8Gi"}, "limits": map[string]string{"cpu": "2", "memory": "4Gi", "ephemeral-storage": "8Gi"}}
+	resources := map[string]any{"requests": c.Config.EffectiveRequests(), "limits": c.Config.EffectiveLimits()}
 	env := []any{map[string]string{"name": "HTTPS_PROXY", "value": c.Config.ProxyURL}, map[string]string{"name": "HTTP_PROXY", "value": c.Config.ProxyURL}, map[string]string{"name": "HOME", "value": "/home/agent"}, map[string]string{"name": "CODEX_HOME", "value": "/home/agent/.codex"}, map[string]string{"name": "GIT_CONFIG_GLOBAL", "value": "/dev/null"}, map[string]string{"name": "GIT_CONFIG_NOSYSTEM", "value": "1"},
 		// Only allowed hosts are reachable. Keep Claude Code from trying telemetry
 		// and auto-update hosts.
@@ -419,7 +427,15 @@ func (c Connector) manifest(name string, deadline int64) map[string]any {
 	agent["envFrom"] = []any{map[string]any{"secretRef": map[string]string{"name": c.Config.Secret}}}
 	volumes := []any{}
 	for _, volume := range []string{"exchange", "source", "home", "tmp"} {
-		volumes = append(volumes, map[string]any{"name": volume, "emptyDir": map[string]string{"sizeLimit": "2Gi"}})
+		sizeLimit := "2Gi"
+		if volume == "source" {
+			sizeLimit = c.Config.EffectiveWorkspaceSizeLimit()
+		}
+		volumes = append(volumes, map[string]any{"name": volume, "emptyDir": map[string]string{"sizeLimit": sizeLimit}})
 	}
-	return map[string]any{"apiVersion": "batch/v1", "kind": "Job", "metadata": map[string]any{"name": name, "labels": map[string]string{"app.kubernetes.io/managed-by": "machinist"}}, "spec": map[string]any{"backoffLimit": 0, "podReplacementPolicy": "Failed", "activeDeadlineSeconds": deadline, "ttlSecondsAfterFinished": 86400, "template": map[string]any{"metadata": map[string]any{"labels": map[string]string{"app": "machinist-agent"}}, "spec": map[string]any{"runtimeClassName": "gvisor", "automountServiceAccountToken": false, "restartPolicy": "Never", "securityContext": map[string]any{"fsGroup": 1000}, "initContainers": []any{prepare}, "containers": []any{agent}, "volumes": volumes}}}}
+	podSpec := map[string]any{"automountServiceAccountToken": false, "restartPolicy": "Never", "securityContext": map[string]any{"fsGroup": 1000}, "initContainers": []any{prepare}, "containers": []any{agent}, "volumes": volumes}
+	if rc := c.Config.EffectiveRuntimeClassName(); rc != "" {
+		podSpec["runtimeClassName"] = rc
+	}
+	return map[string]any{"apiVersion": "batch/v1", "kind": "Job", "metadata": map[string]any{"name": name, "labels": map[string]string{"app.kubernetes.io/managed-by": "machinist"}}, "spec": map[string]any{"backoffLimit": 0, "podReplacementPolicy": "Failed", "activeDeadlineSeconds": deadline, "ttlSecondsAfterFinished": 86400, "template": map[string]any{"metadata": map[string]any{"labels": map[string]string{"app": "machinist-agent"}}, "spec": podSpec}}}
 }

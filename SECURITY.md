@@ -58,7 +58,7 @@ See [Linear](docs/linear.md).
 environments, and the agent has open network access. Use a dedicated OS account. If a runner
 shares an OS user with the control plane, an agent can read and change its database.
 
-**Kubernetes runners.** Each run is a gVisor Job with no service account token. An init
+**Kubernetes runners.** Each run is a sandboxed Job (using the gVisor RuntimeClass by default, or the cluster's default runtime when `runtime_class_name` is explicitly set to `""`) with no service account token. An init
 container with no credentials proves the network is locked down before the Secret or the
 run's GitHub token enters the Pod. The token goes only to the agent container, once it starts,
 and is removed from the shared volume as soon as the run reads it. The egress proxy blocks all but listed hosts. It does not stop data leaving through

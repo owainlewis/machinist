@@ -54,7 +54,7 @@ flowchart LR
     Kube[Kubernetes runner] -->|poll, heartbeat, events, complete| Queue
     Local --> Steps[Pipeline steps in an empty workspace]
     Docker --> Container[Hardened container / runsc per run]
-    Kube --> Job[gVisor Job per run]
+    Kube --> Job[gVisor or configured-runtime Job per run]
     Steps --> GitHub[GitHub: branch, PR, comments]
     Container --> GitHub
     Job --> GitHub
@@ -206,7 +206,7 @@ current step, start time, and latest action line so the Jobs board can show live
 | --- | --- | --- |
 | Local | Processes with a private home and allowlisted env | OS user and GitHub login |
 | Docker | Ephemeral hardened container (`--cap-drop=ALL`, `no-new-privileges`, CPU/memory/PIDs caps, optional `runtime: runsc` gVisor) | Container sandbox, optional network/proxy, and GitHub login |
-| Kubernetes | One gVisor Job per run, through an egress proxy | Job sandbox, proxy allowlist, and GitHub login |
+| Kubernetes | One Job per run (gVisor by default; configurable runtimeClassName, resources, and workspace emptyDir), through an egress proxy | Job sandbox, proxy allowlist, and GitHub login |
 
 ## Credentials and the GitHub login
 
@@ -245,7 +245,7 @@ internal/factory       loads pipelines (and legacy presets), agents, prompts, sc
 internal/controlplane  HTTP routes, GitHub OAuth, 3-role RBAC, leader leases, MCP endpoint, live reload and embedded UI
 internal/agentrunner   runner daemon and local, Docker and Kubernetes executors
 internal/dockerrunner  hardened Docker / gVisor container execution and live event streaming
-internal/kuberunner    gVisor Jobs, egress proxy, live event streaming and in-Job sandbox
+internal/kuberunner    Kubernetes Jobs (gVisor by default), egress proxy, live event streaming and in-Job sandbox
 internal/runner        workspaces, steps, process supervision and the event log
 internal/harness       agent files and Claude Code, Codex, OpenCode, Pi and agy commands and stream formatters
 internal/protocol      wire types shared between control plane and runners

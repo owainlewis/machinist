@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http/httptest"
 	"net/netip"
 	"os"
@@ -794,4 +795,149 @@ func TestServeProxyReturnsOnCancel(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("ServeProxy did not exit after context cancellation")
 	}
+}
+
+func TestRuntimeClassNameConfiguresPreflightAndPodSpecs(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	egressPodSpec := func(objects []map[string]any) map[string]any {
+		for _, obj := range objects {
+			if obj["kind"] == "Deployment" {
+				return obj["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+			}
+		}
+		t.Fatal("machinist-egress Deployment not found")
+		return nil
+	}
+
+	for _, tc := range []struct {
+		name string
+		rc   *string
+		want string
+	}{
+		{"nil defaults to gvisor", nil, "gvisor"},
+		{"explicit gvisor", strPtr("gvisor"), "gvisor"},
+		{"empty string selects runc", strPtr(""), ""},
+		{"custom runtime class", strPtr("kata"), "kata"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := configuration()
+			cfg.RuntimeClassName = tc.rc
+			c := Connector{Config: cfg}
+			deleted := false
+			fakeCluster(&c, &deleted, true, func(context.Context) error { return nil })
+			base := c.run
+			var sawRuntimeClass string
+			var checkedPolicies, checkedSecret, checkedEgress bool
+			c.run = func(ctx context.Context, input io.Reader, limit int, args ...string) ([]byte, error) {
+				line := strings.Join(args, " ")
+				switch {
+				case strings.HasPrefix(line, "get runtimeclass "):
+					sawRuntimeClass = args[2]
+					if tc.want == "" {
+						return nil, fmt.Errorf("unexpected runtimeclass check: %s", line)
+					}
+					if args[2] != tc.want {
+						return nil, fmt.Errorf("checked runtimeclass %q, want %q", args[2], tc.want)
+					}
+				case strings.HasPrefix(line, "get networkpolicy "):
+					checkedPolicies = true
+				case strings.HasPrefix(line, "get secret "):
+					checkedSecret = true
+				case strings.HasPrefix(line, "get deployment "):
+					checkedEgress = true
+				}
+				return base(ctx, input, limit, args...)
+			}
+
+			result := c.Execute(t.Context(), fixtureRequest(), t.TempDir())
+			if result.State != runner.StateSucceeded {
+				t.Fatalf("Execute() = %+v", result)
+			}
+			if sawRuntimeClass != tc.want {
+				t.Fatalf("Execute() checked runtimeclass %q, want %q", sawRuntimeClass, tc.want)
+			}
+			if !checkedPolicies || !checkedSecret || !checkedEgress {
+				t.Fatalf("Execute() skipped non-runtimeclass checks: policies=%v secret=%v egress=%v", checkedPolicies, checkedSecret, checkedEgress)
+			}
+
+			jobPod := c.manifest("job-1", 300)["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+			gotJobRC, hasJobRC := jobPod["runtimeClassName"]
+			if (tc.want == "") == hasJobRC || (tc.want != "" && gotJobRC != tc.want) {
+				t.Fatalf("job runtimeClassName = (%v, %v), want %q", gotJobRC, hasJobRC, tc.want)
+			}
+
+			sawRuntimeClass = ""
+			c.run = func(ctx context.Context, input io.Reader, limit int, args ...string) ([]byte, error) {
+				if len(args) >= 3 && args[0] == "get" && args[1] == "runtimeclass" {
+					sawRuntimeClass = args[2]
+					if tc.want == "" {
+						return nil, fmt.Errorf("unexpected install runtimeclass check: %s", strings.Join(args, " "))
+					}
+					return []byte(`{}`), nil
+				}
+				if args[0] == "apply" {
+					return []byte("applied"), nil
+				}
+				return nil, fmt.Errorf("unexpected install command: %s", strings.Join(args, " "))
+			}
+			if err := c.Install(t.Context()); err != nil {
+				t.Fatalf("Install() error = %v", err)
+			}
+			if sawRuntimeClass != tc.want {
+				t.Fatalf("Install() checked runtimeclass %q, want %q", sawRuntimeClass, tc.want)
+			}
+			proxyPod := egressPodSpec(c.InstallObjects())
+			gotProxyRC, hasProxyRC := proxyPod["runtimeClassName"]
+			if (tc.want == "") == hasProxyRC || (tc.want != "" && gotProxyRC != tc.want) {
+				t.Fatalf("proxy runtimeClassName = (%v, %v), want %q", gotProxyRC, hasProxyRC, tc.want)
+			}
+		})
+	}
+}
+
+func TestJobPropagatesConfiguredResourcesAndWorkspaceSizeLimit(t *testing.T) {
+	check := func(t *testing.T, cfg config.Kubernetes, wantReq, wantLim map[string]string, wantSourceSize string) {
+		t.Helper()
+		pod := (Connector{Config: cfg}).manifest("job-1", 300)["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+		for _, container := range []map[string]any{
+			pod["initContainers"].([]any)[0].(map[string]any),
+			pod["containers"].([]any)[0].(map[string]any),
+		} {
+			res := container["resources"].(map[string]any)
+			if !maps.Equal(res["requests"].(map[string]string), wantReq) {
+				t.Fatalf("%s requests = %v, want %v", container["name"], res["requests"], wantReq)
+			}
+			if !maps.Equal(res["limits"].(map[string]string), wantLim) {
+				t.Fatalf("%s limits = %v, want %v", container["name"], res["limits"], wantLim)
+			}
+		}
+		for _, raw := range pod["volumes"].([]any) {
+			vol := raw.(map[string]any)
+			wantSize := "2Gi"
+			if vol["name"] == "source" {
+				wantSize = wantSourceSize
+			}
+			if got := vol["emptyDir"].(map[string]string)["sizeLimit"]; got != wantSize {
+				t.Fatalf("volume %s sizeLimit = %q, want %q", vol["name"], got, wantSize)
+			}
+		}
+	}
+
+	check(t, configuration(),
+		map[string]string{"cpu": "1", "memory": "4Gi", "ephemeral-storage": "8Gi"},
+		map[string]string{"cpu": "2", "memory": "4Gi", "ephemeral-storage": "8Gi"},
+		"2Gi",
+	)
+
+	custom := configuration()
+	custom.Resources = &config.KubernetesResources{
+		Requests: config.KubernetesResourceList{CPU: "500m", Memory: "1Gi"},
+		Limits:   config.KubernetesResourceList{CPU: "2", Memory: "4Gi", EphemeralStorage: "12Gi"},
+	}
+	custom.WorkspaceSizeLimit = "10Gi"
+	check(t, custom,
+		map[string]string{"cpu": "500m", "memory": "1Gi", "ephemeral-storage": "8Gi"},
+		map[string]string{"cpu": "2", "memory": "4Gi", "ephemeral-storage": "12Gi"},
+		"10Gi",
+	)
 }

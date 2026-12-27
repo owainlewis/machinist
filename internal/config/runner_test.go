@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -189,5 +190,133 @@ func TestLoadRunnerNormalizesAndValidatesLabels(t *testing.T) {
 		if _, _, err := loadRunnerBody(t, runnerBase+bad); err == nil || !strings.Contains(err.Error(), "invalid label") {
 			t.Fatalf("%q: err = %v, want invalid label", bad, err)
 		}
+	}
+}
+
+const validKubeConfig = runnerBase + `kubernetes:
+  context: prod-cluster
+  namespace: machinist
+  secret: agent-credentials
+  image: ghcr.io/owainlewis/machinist-runner@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  proxy_url: http://egress-proxy:3128
+`
+
+func TestLoadRunnerKubernetesRuntimeClassName(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		extra string
+		want  string
+	}{
+		{"omitted defaults to gvisor", "", "gvisor"},
+		{"empty string selects runc", "  runtime_class_name: \"\"\n", ""},
+		{"explicit gvisor preserved", "  runtime_class_name: gvisor\n", "gvisor"},
+		{"custom runtime class preserved", "  runtime_class_name: kata\n", "kata"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner, _, err := loadRunnerBody(t, validKubeConfig+tc.extra)
+			if err != nil {
+				t.Fatalf("LoadRunner() error = %v", err)
+			}
+			if got := runner.Kubernetes.EffectiveRuntimeClassName(); got != tc.want {
+				t.Fatalf("EffectiveRuntimeClassName() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	for _, bad := range []string{"\"   \"", "BAD_CLASS", "--evil", "has space"} {
+		if _, _, err := loadRunnerBody(t, validKubeConfig+"  runtime_class_name: "+bad+"\n"); err == nil || !strings.Contains(err.Error(), "kubernetes.runtime_class_name") {
+			t.Fatalf("runtime_class_name %q: err = %v, want kubernetes.runtime_class_name", bad, err)
+		}
+	}
+}
+
+func TestLoadRunnerKubernetesResourcesAndWorkspaceSizeLimit(t *testing.T) {
+	defaults, _, err := loadRunnerBody(t, validKubeConfig)
+	if err != nil {
+		t.Fatalf("LoadRunner() error = %v", err)
+	}
+	wantDefaultReq := map[string]string{"cpu": "1", "memory": "4Gi", "ephemeral-storage": "8Gi"}
+	wantDefaultLim := map[string]string{"cpu": "2", "memory": "4Gi", "ephemeral-storage": "8Gi"}
+	if !maps.Equal(defaults.Kubernetes.EffectiveRequests(), wantDefaultReq) {
+		t.Fatalf("default requests = %v, want %v", defaults.Kubernetes.EffectiveRequests(), wantDefaultReq)
+	}
+	if !maps.Equal(defaults.Kubernetes.EffectiveLimits(), wantDefaultLim) {
+		t.Fatalf("default limits = %v, want %v", defaults.Kubernetes.EffectiveLimits(), wantDefaultLim)
+	}
+	if got := defaults.Kubernetes.EffectiveWorkspaceSizeLimit(); got != "2Gi" {
+		t.Fatalf("default workspace_size_limit = %q, want 2Gi", got)
+	}
+
+	custom, _, err := loadRunnerBody(t, validKubeConfig+`  workspace_size_limit: 10Gi
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+      ephemeral_storage: 12Gi
+`)
+	if err != nil {
+		t.Fatalf("LoadRunner() custom error = %v", err)
+	}
+	wantCustomReq := map[string]string{"cpu": "500m", "memory": "1Gi", "ephemeral-storage": "8Gi"}
+	wantCustomLim := map[string]string{"cpu": "2", "memory": "4Gi", "ephemeral-storage": "12Gi"}
+	if !maps.Equal(custom.Kubernetes.EffectiveRequests(), wantCustomReq) {
+		t.Fatalf("custom requests = %v, want %v", custom.Kubernetes.EffectiveRequests(), wantCustomReq)
+	}
+	if !maps.Equal(custom.Kubernetes.EffectiveLimits(), wantCustomLim) {
+		t.Fatalf("custom limits = %v, want %v", custom.Kubernetes.EffectiveLimits(), wantCustomLim)
+	}
+	if got := custom.Kubernetes.EffectiveWorkspaceSizeLimit(); got != "10Gi" {
+		t.Fatalf("custom workspace_size_limit = %q, want 10Gi", got)
+	}
+
+	for _, bad := range []string{"0", "0m", "-500m", "4tb", "bad"} {
+		for _, tc := range []struct {
+			name  string
+			extra string
+			want  string
+		}{
+			{"workspace", "  workspace_size_limit: " + bad + "\n", "kubernetes.workspace_size_limit"},
+			{"req cpu", "  resources:\n    requests:\n      cpu: " + bad + "\n", "kubernetes.resources.requests.cpu"},
+			{"req memory", "  resources:\n    requests:\n      memory: " + bad + "\n", "kubernetes.resources.requests.memory"},
+			{"req ephemeral_storage", "  resources:\n    requests:\n      ephemeral_storage: " + bad + "\n", "kubernetes.resources.requests.ephemeral_storage"},
+			{"lim cpu", "  resources:\n    limits:\n      cpu: " + bad + "\n", "kubernetes.resources.limits.cpu"},
+			{"lim memory", "  resources:\n    limits:\n      memory: " + bad + "\n", "kubernetes.resources.limits.memory"},
+			{"lim ephemeral_storage", "  resources:\n    limits:\n      ephemeral_storage: " + bad + "\n", "kubernetes.resources.limits.ephemeral_storage"},
+		} {
+			if _, _, err := loadRunnerBody(t, validKubeConfig+tc.extra); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("%s %q: err = %v, want %q", tc.name, bad, err, tc.want)
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		extra string
+		want  string
+	}{
+		{"equal cpu units", "  resources:\n    requests:\n      cpu: 1000m\n    limits:\n      cpu: \"1\"\n", ""},
+		{"equal memory units", "  resources:\n    requests:\n      memory: 1024Mi\n    limits:\n      memory: 1Gi\n", ""},
+		{"cpu req exceeds default limit", "  resources:\n    requests:\n      cpu: \"3\"\n", "kubernetes.resources.requests.cpu"},
+		{"cpu req exceeds explicit limit", "  resources:\n    requests:\n      cpu: 1500m\n    limits:\n      cpu: \"1\"\n", "kubernetes.resources.requests.cpu"},
+		{"memory req exceeds default limit", "  resources:\n    requests:\n      memory: 8Gi\n", "kubernetes.resources.requests.memory"},
+		{"memory req exceeds explicit limit", "  resources:\n    requests:\n      memory: 2048Mi\n    limits:\n      memory: 1Gi\n", "kubernetes.resources.requests.memory"},
+		{"ephemeral req exceeds default limit", "  resources:\n    requests:\n      ephemeral_storage: 16Gi\n", "kubernetes.resources.requests.ephemeral_storage"},
+		{"ephemeral limit below default req", "  resources:\n    limits:\n      ephemeral_storage: 4Gi\n", "kubernetes.resources.requests.ephemeral_storage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := loadRunnerBody(t, validKubeConfig+tc.extra)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want substring %q", err, tc.want)
+			}
+		})
 	}
 }

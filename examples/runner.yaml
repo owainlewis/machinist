@@ -38,3 +38,14 @@ env: [ANTHROPIC_API_KEY]
 #   proxy_url: http://egress-proxy:3128
 #   secret: machinist-agent
 #   allowed_hosts: []
+#   runtime_class_name: gvisor  # set "" to use the cluster default runtime (e.g. runc)
+#   workspace_size_limit: 2Gi
+#   resources:
+#     requests:
+#       cpu: "1"
+#       memory: 4Gi
+#       ephemeral_storage: 8Gi
+#     limits:
+#       cpu: "2"
+#       memory: 4Gi
+#       ephemeral_storage: 8Gi
