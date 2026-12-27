@@ -1,4 +1,6 @@
 .git
+.env
+.env.*
 .machinist
 bin
 **/node_modules

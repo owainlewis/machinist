@@ -1,5 +1,4 @@
-# The control plane and one runner in Docker, for Windows and any other host
-# with Docker. See docs/docker.md.
+# The control plane and one runner in Docker, for Windows. See docs/docker.md.
 name: machinist
 
 x-machinist: &machinist

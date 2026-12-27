@@ -5,6 +5,8 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
+# The binary embeds examples/. A Windows checkout made before .gitattributes has CRLF.
+RUN find examples -type f -exec sed -i 's/\r$//' {} +
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-X main.version=${VERSION}" -o /machinist ./cmd/machinist
 
 FROM golang:1.26.6-bookworm AS target-toolchain

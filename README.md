@@ -238,7 +238,7 @@ runs. See [Architecture](ARCHITECTURE.md).
 | [Runners](docs/runners.md) | Adding local, Docker (with optional gVisor), and Kubernetes runners |
 | [Credentials](docs/credentials.md) | Which credential to use, and why |
 | [Configuration](docs/configuration.md) | Every setting (including auth, PostgreSQL, live reload, webhooks and PR Steward) |
-| [Docker](docs/docker.md) | Running on Windows, or any host with Docker Compose |
+| [Docker](docs/docker.md) | Running on Windows with Docker Compose |
 | [VM deployment](docs/vm-deployment.md) | Running and upgrading on a Linux VM |
 | [Cloud Run deployment](docs/cloud-run.md) | Running on Google Cloud Run with PostgreSQL |
 | [Development](docs/development.md) | Build, test and contribute |

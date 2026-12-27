@@ -20,6 +20,10 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual(re.findall(r"source: (.*)", runner), ["${MACHINIST_DIR:-../my-machinist}/runner.yaml"])
         self.assertIn("read_only: true", runner)
 
+    def test_env_file_stays_out_of_git_and_the_image_build(self):
+        for name in (".gitignore", "deploy/kubernetes/runner.Dockerfile.dockerignore"):
+            self.assertIn(".env", (ROOT / name).read_text(encoding="utf-8").splitlines(), name)
+
     def test_setup_matches_the_defaults_it_rewrites(self):
         self.assertIn("\n  listen: 127.0.0.1:", (ROOT / "examples/config.yaml").read_text(encoding="utf-8"))
         self.assertIn("\ncontrol_plane: http://127.0.0.1:", (ROOT / "examples/runner.yaml").read_text(encoding="utf-8"))

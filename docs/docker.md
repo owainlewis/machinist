@@ -1,8 +1,9 @@
 # Run Machinist with Docker
 
 `compose.yaml` runs the control plane and one runner as Linux containers. This is how to run
-Machinist on Windows, where steps, process cleanup and file locks need Linux. It works the
-same on any host with Docker Compose.
+Machinist on Windows, where steps, process cleanup and file locks need Linux. It also works
+with Docker Desktop on macOS. On Linux, first create the configuration directory and make it
+writable by user ID 1000, which the containers run as.
 
 You need [Docker Desktop](https://docs.docker.com/desktop/) running, Git, and a GitHub token
 for the bot. The image holds the rest: Machinist, `gh`, Claude Code and Codex.
@@ -70,13 +71,13 @@ Run every command from the Machinist checkout. They work in PowerShell and in a 
 `docker compose down -v` also deletes the volumes: the job history, tokens and Claude login.
 Run `setup` again afterwards. It keeps the configuration files that exist.
 
-A variable named in `env` in `runner.yaml` must also be listed under the runner's
-`environment` in `compose.yaml`.
+A container gets only the variables listed under its `environment` in `compose.yaml`. Add any
+other one you use there too, such as a name in `env` in `runner.yaml`.
 
 ## What each container can reach
 
-The control plane is published on `127.0.0.1` only. Tokens are sent in the clear, so set up
-TLS before you change that. See [Security](../SECURITY.md).
+The control plane is published on `127.0.0.1` only, and tokens are sent in the clear, so keep
+it that way. For a team, use a [VM](vm-deployment.md) or [Cloud Run](cloud-run.md).
 
 | Container | Has |
 | --- | --- |

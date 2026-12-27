@@ -24,7 +24,7 @@ See [Machinist terminology](../TERMINOLOGY.md) for the names used across the app
 | [Runners](runners.md) | Add local, Docker (with optional gVisor), and Kubernetes runners |
 | [Credentials](credentials.md) | Choose the credentials steps get |
 | [GitHub App](github-app.md) | Give each run a short-lived token for its own repository |
-| [Docker](docker.md) | Run the control plane and a runner on Windows, or any host with Docker Compose |
+| [Docker](docker.md) | Run the control plane and a runner on Windows with Docker Compose |
 | [VM deployment](vm-deployment.md) | Run the control plane and a runner on a VM |
 | [Cloud Run deployment](cloud-run.md) | Run the control plane on Google Cloud Run with PostgreSQL and Secret Manager |
 | [Continuous deployment](local-factory/continuous-deployment.md) | Release to GKE |

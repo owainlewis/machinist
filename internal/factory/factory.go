@@ -551,8 +551,6 @@ func loadFiles(directory string, agents map[string]harness.Agent, rawAgents map[
 				if err != nil {
 					return nil, fmt.Errorf("%s: %w", relative, err)
 				}
-				// A Windows editor or checkout can save CRLF, which sh rejects.
-				body = strings.ReplaceAll(body, "\r\n", "\n")
 			}
 			total += len(body)
 			if total > maxFactoryFiles {
@@ -1746,7 +1744,8 @@ func readFile(path string) (string, error) {
 		return "", fmt.Errorf("%s must be a regular file under 1 MiB", path)
 	}
 	body, err := os.ReadFile(path)
-	return string(body), err
+	// A Windows editor or checkout can save CRLF, which sh and front matter reject.
+	return strings.ReplaceAll(string(body), "\r\n", "\n"), err
 }
 
 // eachFile visits matching files in name order. A missing directory has none.
