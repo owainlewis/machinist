@@ -34,8 +34,8 @@ function followRedirect(role = "admin") {
   return window.location.hash;
 }
 
-async function loadStatus() {
-  const runners = await api("/api/v1/runners");
+async function loadStatus(signal) {
+  const runners = await api("/api/v1/runners", { signal });
   return { runners: runners.runners, queue: runners.queue };
 }
 
@@ -132,6 +132,10 @@ function App() {
   const loader = useRef(null);
   if (!loader.current) loader.current = createStatusLoader({
     request: loadStatus,
+    // Bound stalled fleet polls so an old snapshot cannot imply live capacity.
+    requestTimeoutMillis: 15_000,
+    setTimer: (callback, delay) => window.setTimeout(callback, delay),
+    clearTimer: timer => window.clearTimeout(timer),
     apply: result => {
       if (result.kind === "success") {
         setStatus(result.status);
@@ -254,7 +258,7 @@ function App() {
           {route.view === "new" && role !== "viewer" && <NewJobPage key={route.retryID || "new"} role={role} retryID={route.retryID} onSignedOut={signedOut} />}
           {route.view === "job" && <JobPage key={route.jobID} jobID={route.jobID} role={role} onSignedOut={signedOut} />}
           {route.view === "dashboard" && <DashboardPage role={role} onSignedOut={signedOut} />}
-          {route.view === "settings" && <SettingsPage page={route.page} setup={setup} me={session.me} role={role} onSignedOut={signedOut} onSetupChange={setSetup} />}
+          {route.view === "settings" && <SettingsPage page={route.page} setup={setup} runnerStatus={{ ...status, loaded, error }} me={session.me} role={role} onSignedOut={signedOut} onSetupChange={setSetup} />}
           {route.view === "runners" && <RunnersPage runners={status.runners} queue={status.queue} loaded={loaded} error={error} role={role} onChange={() => loader.current.refresh()} onSignedOut={signedOut} />}
         </Suspense>
       </RouteErrorBoundary>

@@ -17,7 +17,38 @@ test("only required checks that fail are missing", () => {
   const setup = checks(["GitHub", true], ["Runner", false], ["Linear", false, false]);
   assert.deepEqual(missingSteps(setup).map(check => check.name), ["Runner"]);
   assert.equal(setupLine(setup), "1 of 2 required steps are done.");
-  assert.equal(setupLine(checks(["GitHub", true], ["Linear", false, false])), "Machinist is ready to take jobs.");
+  assert.equal(setupLine(checks(["GitHub", true], ["Linear", false, false])), "Required setup checks passed.");
+});
+
+test("empty or unavailable setup checks do not imply readiness", async context => {
+  const { OverviewPage } = await loadSetupPage(context);
+  for (const setup of [{ ready: true, checks: [] }, { ready: true, checks: [{ name: "Linear", ok: true, required: false }] }]) {
+    assert.equal(setupLine(setup), "Setup checks are unavailable.");
+    const html = renderToStaticMarkup(React.createElement(OverviewPage, { setup, onSignedOut: () => {} }));
+    assert.doesNotMatch(html, /setup-ready|Create your first job|Start your first job|Everything is connected/);
+  }
+});
+
+test("Settings separates passed setup checks from current runner capacity", async context => {
+  const { OverviewPage } = await loadSetupPage(context);
+  const setup = { ready: true, checks: [{ name: "Runner", ok: true, required: true, detail: "Connected" }] };
+  const online = { name: "vm", slots: 1, last_contact: new Date().toISOString(), jobs: [] };
+  const offline = { name: "lost", slots: 1, last_contact: "2026-01-01T00:00:00Z", jobs: [{ run_id: "r1" }, { run_id: "r2" }] };
+  const cases = [
+    [{ loaded: true, runners: [] }, /No runners connected/],
+    [{ loaded: true, runners: [offline], queue: { waiting: 1 } }, /0 of 1 online, no live runner capacity.*1 run is waiting for a runner/],
+    [{ loaded: true, runners: [{ ...online, jobs: [{ run_id: "r1" }] }] }, /1 of 1 online, 1 of 1 slot busy, 0 slots available/],
+    [{ loaded: true, runners: [online, offline] }, /1 of 2 online, 0 of 1 slot busy, 1 slot available/],
+    [{ loaded: true, runners: [online], error: "Disconnected" }, /Runner capacity unavailable/],
+    [{ loaded: false, runners: [] }, /Checking runner capacity/],
+  ];
+  for (const [runnerStatus, want] of cases) {
+    const html = renderToStaticMarkup(React.createElement(OverviewPage, { setup, runnerStatus, onSignedOut: () => {} }));
+    assert.match(html, /All required setup steps are complete/);
+    assert.match(html, want);
+    assert.doesNotMatch(html, /ready to take jobs|Everything is connected and ready/);
+    assert.match(html, /href="#\/runners"/);
+  }
 });
 
 test("a pasted GitHub link becomes owner/name", () => {
@@ -85,14 +116,14 @@ test("OverviewPage and ProjectsPage render immediately from initial setup and sh
 
   // Warm loads with initial setup render checklist and projects immediately without skeletons.
   const warmOverview = renderToStaticMarkup(React.createElement(OverviewPage, { setup: initialSetup, onSignedOut: () => {} }));
-  assert.match(warmOverview, /Machinist is ready to take jobs\./);
+  assert.match(warmOverview, /Required setup checks passed\./);
   assert.match(warmOverview, /Connected as machinist-bot/);
   assert.match(warmOverview, /class="panel setup-ready"/);
-  assert.match(warmOverview, /href="#\/new"[^>]*>.*Start your first job/);
+  assert.match(warmOverview, /href="#\/new"[^>]*>.*Create your first job/);
   assert.doesNotMatch(warmOverview, /settings-skeleton/);
   assert.doesNotMatch(warmOverview, /Checking setup/);
 
-  // Unready setup hides the Start your first job CTA.
+  // Unready setup hides the Create your first job CTA.
   const unreadyOverview = renderToStaticMarkup(React.createElement(OverviewPage, {
     setup: {
       ready: false,
@@ -105,7 +136,7 @@ test("OverviewPage and ProjectsPage render immediately from initial setup and sh
     onSignedOut: () => {},
   }));
   assert.doesNotMatch(unreadyOverview, /setup-ready/);
-  assert.doesNotMatch(unreadyOverview, /Start your first job/);
+  assert.doesNotMatch(unreadyOverview, /Create your first job/);
 
   const warmProjects = renderToStaticMarkup(React.createElement(ProjectsPage, { setup: initialSetup, onSignedOut: () => {} }));
   assert.match(warmProjects, /1 repository connected\./);

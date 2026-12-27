@@ -5,14 +5,13 @@ import { AgentBadges } from "./agent-badge.jsx";
 import { harnessLabel, harnessList, labelList } from "./agents.js";
 import { HarnessMark } from "./harness-mark.jsx";
 import { relativeTime } from "./display.jsx";
-import { formatDuration } from "./jobs.js";
+import { elapsed, runnerBusy, runnerCapacityLine, runnerOnline, runnerSlots, slotWord } from "./runner-state.js";
+export { elapsed, fleet, queueLine, runnerOnline, slotWord } from "./runner-state.js";
 import { jobHref } from "./routes.js";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { copyText } from "@/lib/clipboard";
 
-// A runner sends a heartbeat every 30 seconds while it is running work.
-const onlineWindowMillis = 90_000;
 const kinds = { local: "Local", kubernetes: "Kubernetes", docker: "Docker" };
 
 export function runnerConfigSnippet(origin) {
@@ -47,22 +46,6 @@ export function runnerLabels(runner) {
   return runner.labels || [];
 }
 
-export function runnerOnline(runner, now = Date.now()) {
-  return now - Date.parse(runner.last_contact) < onlineWindowMillis;
-}
-
-export function elapsed(since, now = Date.now()) {
-  return formatDuration(Math.max(0, now - Date.parse(since)));
-}
-
-// Runs wait when no runner has a free slot for them.
-export function queueLine(queue, now = Date.now()) {
-  if (!queue?.waiting) return "";
-  const wait = queue.oldest_queued_at ? elapsed(queue.oldest_queued_at, now) : "";
-  if (queue.waiting === 1) return wait ? `1 run has waited ${wait} for a runner` : "1 run is waiting for a runner";
-  return `${queue.waiting} runs are waiting for a runner${wait ? `, the oldest for ${wait}` : ""}`;
-}
-
 // harnessWaits says which queued runs no online runner can take, because none
 // has the harnesses or host labels they require.
 export function harnessWaits(queue) {
@@ -93,25 +76,6 @@ export function removable(runner, now = Date.now()) {
 // Waiting runs cannot start while no runner is making contact.
 export function stalled(runners, queue, now = Date.now()) {
   return Boolean(queue?.waiting) && !runners.some(runner => runnerOnline(runner, now));
-}
-
-export function slotWord(count) {
-  return count === 1 ? "slot" : "slots";
-}
-
-// What the runners in contact can hold, and what they hold now.
-export function fleet(runners, now = Date.now()) {
-  const online = runners.filter(runner => runnerOnline(runner, now));
-  return {
-    online: online.length,
-    slots: online.reduce((total, runner) => total + (runner.slots || 1), 0),
-    busy: online.reduce((total, runner) => total + (runner.jobs || []).length, 0),
-  };
-}
-
-function fleetSummary(runners, now = Date.now()) {
-  const { online, slots, busy } = fleet(runners, now);
-  return `${online} of ${runners.length} online, ${busy} of ${slots} ${slotWord(slots)} busy`;
 }
 
 // SlotMeter draws one segment per slot, lit while a job holds it. A large
@@ -158,21 +122,25 @@ function RemoveRunner({ runner, onRemoved, onSignedOut }) {
   </div>;
 }
 
-function Runner({ runner, canRemove, onChange, onSignedOut }) {
-  const online = runnerOnline(runner);
+function Runner({ runner, statusKnown, now, canRemove, onChange, onSignedOut }) {
+  const online = statusKnown && runnerOnline(runner, now);
   const jobs = runner.jobs || [];
-  const slots = runner.slots || 1;
+  const slots = runnerSlots(runner);
+  const busy = runnerBusy(runner);
   const kindLabel = runnerKindLabel(runner.kind);
   const labels = runnerLabels(runner);
   return <li>
     <div className="runner-row">
       <span className="runner-name"><strong>{runner.name}</strong>{kindLabel && <span className="ticket-meta">{kindLabel}</span>}{runnerHarnesses(runner).length > 0 && <span className="runner-harnesses">{runnerHarnesses(runner).map(name => <span key={name} className="runner-harness"><HarnessMark harness={name} /><span>{harnessLabel(name)}</span></span>)}</span>}{labels.length > 0 && <span className="runner-labels" aria-label="Runner labels">{labels.map(label => <span key={label} className="runner-label">{label}</span>)}</span>}</span>
-      <span className="runner-slots"><SlotMeter busy={jobs.length} slots={slots} /><span className="ticket-meta">{jobs.length} of {slots} {slotWord(slots)} busy</span></span>
+      <span className="runner-slots">{online
+        ? <><SlotMeter busy={busy} slots={slots} /><span className="ticket-meta">{busy} of {slots} {slotWord(slots)} busy</span></>
+        : <span className="ticket-meta">Capacity unavailable</span>}</span>
       <time className="ticket-meta" dateTime={runner.last_contact}>Last contact {relativeTime(runner.last_contact)}</time>
-      <span className={online ? "pill pill-success" : "pill pill-warning"}><span className="live-dot" data-live={online || undefined} aria-hidden="true" />{online ? "Online" : "Not responding"}</span>
+      <span className={online ? "pill pill-success" : "pill pill-warning"}><span className="live-dot" data-live={online || undefined} aria-hidden="true" />{online ? "Online" : statusKnown ? "Not responding" : "Status unavailable"}</span>
     </div>
-    {canRemove && removable(runner) && <RemoveRunner runner={runner} onRemoved={onChange} onSignedOut={onSignedOut} />}
-    {jobs.length > 0 && <ul className="runner-jobs">{jobs.map(job => <li key={job.run_id}>
+    {canRemove && removable(runner, now) && <RemoveRunner runner={runner} onRemoved={onChange} onSignedOut={onSignedOut} />}
+    {jobs.length > 0 && !online && <p className="ticket-meta runner-jobs-caption">Last-known assignments (not live capacity)</p>}
+    {jobs.length > 0 && <ul className="runner-jobs" aria-label={online ? "Assigned jobs" : "Last-known assignments"}>{jobs.map(job => <li key={job.run_id}>
       <a href={jobHref(job.ticket_id)}>{job.title || job.ticket_id}</a>
       {job.step && <span className="ticket-meta runner-job-step">{job.step}</span>}
       <AgentBadges agents={job.agents} />
@@ -277,8 +245,9 @@ export function RunnersPage({ runners = [], queue, loaded, error, role = "admin"
   }, [onChange]);
   const canRemove = role === "admin";
   const loading = !loaded && !error;
-  const waiting = queueLine(queue);
-  const waits = harnessWaits(queue);
+  const now = Date.now();
+  const statusKnown = loaded && !error;
+  const waits = statusKnown ? harnessWaits(queue) : [];
   const missingH = missingHarnesses(queue);
   const missingL = missingLabels(queue);
   const totalMissing = missingH.length + missingL.length;
@@ -291,21 +260,19 @@ export function RunnersPage({ runners = [], queue, loaded, error, role = "admin"
     <header className="page-head runners-head">
       <div className="page-head-main">
         <h1>Runners</h1>
-        {runners.length > 0
-          ? <p className="page-sub">{fleetSummary(runners)}{waiting && `. ${waiting}`}</p>
-          : loading
-            ? <p className="page-sub" aria-hidden="true"><span className="skeleton skeleton-sub" /></p>
-            : <p className="page-sub settings-sub-spacer" aria-hidden="true">&nbsp;</p>}
+        {loading
+          ? <p className="page-sub" aria-hidden="true"><span className="skeleton skeleton-sub" /></p>
+          : <p className="page-sub" aria-label="Runner capacity">{runnerCapacityLine({ runners, queue, loaded, error }, now)}</p>}
       </div>
     </header>
     {error && <ErrorBanner message={error} onRetry={onChange ? retry : undefined} retrying={retrying} />}
     {loading && <RunnersSkeleton />}
-    {loaded && !runners.length && <RunnersEmpty isAdmin={canRemove} />}
-    {stalled(runners, queue) && <p className="page-warning" role="status">No runner is online, so waiting runs cannot start.</p>}
+    {statusKnown && !runners.length && <RunnersEmpty isAdmin={canRemove} />}
+    {statusKnown && stalled(runners, queue, now) && <p className="page-warning" role="status">No runner is online, so waiting runs cannot start.</p>}
     {waits.length > 0 && <div className="page-warning" role="status">
       <p>{waits.join(". ")}. No online runner has {totalMissing === 1 ? "it" : "them"}.</p>
       <p>{blockedHint}</p>
     </div>}
-    {runners.length > 0 && <ul className="list">{runners.map(runner => <Runner key={runner.name} runner={runner} canRemove={canRemove} onChange={onChange} onSignedOut={onSignedOut} />)}</ul>}
+    {runners.length > 0 && <ul className="list">{runners.map(runner => <Runner key={runner.name} runner={runner} statusKnown={statusKnown} now={now} canRemove={canRemove} onChange={onChange} onSignedOut={onSignedOut} />)}</ul>}
   </div>;
 }
