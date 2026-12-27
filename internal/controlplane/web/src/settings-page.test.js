@@ -714,7 +714,7 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
     await act(async () => { for (const done of resolvers.splice(0)) done(); });
   }
   await go("#/settings/overview");
-  await eventually(() => assert.match(document.querySelector(".page-sub")?.textContent || "", /Machinist is ready to take jobs\./));
+  await eventually(() => assert.match(document.querySelector(".page-sub")?.textContent || "", /Required setup checks passed\./));
   await go("#/settings/github");
   await eventually(() => assert.match(document.querySelector(".settings-facts")?.textContent || "", /machinist-bot/));
   assert.match(document.querySelector(".settings-facts").textContent, /Auto-merge.*Observe mode/);
