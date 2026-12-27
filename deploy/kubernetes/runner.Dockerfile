@@ -30,6 +30,8 @@ RUN test "$(/usr/local/go/bin/go env GOHOSTARCH)" = "${TARGETARCH}" \
     && ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt
 RUN command -v ps >/dev/null && ps axeww -o pid=,command= >/dev/null
 COPY --from=build /machinist /usr/local/bin/machinist
+# Named volumes mounted here by compose.yaml take this ownership.
+RUN install -d -o 1000 -g 1000 -m 0700 /home/agent /srv/machinist/.machinist /runner-state
 ENV PATH="/usr/local/go/bin:${PATH}" HOME=/home/agent CODEX_HOME=/home/agent/.codex GIT_TERMINAL_PROMPT=0
 USER 1000:1000
 RUN /bin/bash -lc 'test "$(command -v go)" = /usr/local/bin/go && command -v gofmt >/dev/null && go version'

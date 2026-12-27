@@ -1,4 +1,5 @@
 /bin/
+.env
 /.factory/
 /.machinist/*
 !/.machinist/merge-policy.md

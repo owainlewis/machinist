@@ -551,6 +551,8 @@ func loadFiles(directory string, agents map[string]harness.Agent, rawAgents map[
 				if err != nil {
 					return nil, fmt.Errorf("%s: %w", relative, err)
 				}
+				// A Windows editor or checkout can save CRLF, which sh rejects.
+				body = strings.ReplaceAll(body, "\r\n", "\n")
 			}
 			total += len(body)
 			if total > maxFactoryFiles {

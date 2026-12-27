@@ -129,6 +129,19 @@ func TestStepAgentsAndNeedsRespectOverrides(t *testing.T) {
 	}
 }
 
+func TestLoadNormalizesWindowsLineEndingsInScripts(t *testing.T) {
+	loaded, err := Load(writeFiles(t, map[string]string{
+		"presets/default.yaml": defaultPreset,
+		"scripts/check.sh":     "set -eu\r\necho ok\r\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := loaded.Files["scripts/check.sh"], "set -eu\necho ok\n"; got != want {
+		t.Fatalf("script = %q, want %q", got, want)
+	}
+}
+
 func TestStepScriptsReturnsReferencedScriptsInOrderWithoutCommentsOrDuplicates(t *testing.T) {
 	loaded := &Factory{
 		Files: map[string]string{

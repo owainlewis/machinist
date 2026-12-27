@@ -1,0 +1,89 @@
+# The control plane and one runner in Docker, for Windows and any other host
+# with Docker. See docs/docker.md.
+name: machinist
+
+x-machinist: &machinist
+  image: machinist:local
+  pull_policy: never
+  working_dir: /srv/machinist
+  # Reaps the processes that steps leave behind, which PID 1 must do.
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  # docker compose run --rm setup --repo owner/name --handle login [--login]
+  setup:
+    <<: *machinist
+    profiles: [setup]
+    entrypoint:
+      - sh
+      - -euc
+      - |
+        machinist init "$$@"
+        # The init defaults suit one machine. Here each process has its own
+        # container, so listen beyond loopback and find the control plane by name.
+        sed -i 's|^  listen: 127\.0\.0\.1:|  listen: 0.0.0.0:|' config.yaml
+        sed -i 's|^control_plane: http://127\.0\.0\.1:|control_plane: http://control-plane:|' runner.yaml
+        install -m 0600 .machinist/runner.token /runner-state/runner.token
+        echo
+        echo "In Docker, skip the steps above and follow docs/docker.md from step 3."
+      - setup
+    volumes:
+      - ${MACHINIST_DIR:-../my-machinist}:/srv/machinist
+      - control-plane-state:/srv/machinist/.machinist
+      - runner-state:/runner-state
+
+  control-plane:
+    <<: *machinist
+    # One service builds the image that all three use.
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: deploy/kubernetes/runner.Dockerfile
+    command: [start]
+    restart: unless-stopped
+    # Variables without a value come from .env or the shell.
+    environment:
+      GH_TOKEN:
+      LINEAR_CLIENT_ID:
+      LINEAR_CLIENT_SECRET:
+    # Only this computer can reach the control plane.
+    ports: ["127.0.0.1:7331:7331"]
+    volumes:
+      - ${MACHINIST_DIR:-../my-machinist}:/srv/machinist
+      - control-plane-state:/srv/machinist/.machinist
+    healthcheck:
+      test: [CMD, curl, -fsS, -o, /dev/null, "http://127.0.0.1:7331/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  # Steps run here, so it gets runner.yaml but never the control plane's
+  # configuration directory or database.
+  runner:
+    <<: *machinist
+    command: [runner, start]
+    restart: unless-stopped
+    depends_on:
+      control-plane:
+        condition: service_healthy
+    environment:
+      GH_TOKEN:
+      ANTHROPIC_API_KEY:
+      CLAUDE_CODE_OAUTH_TOKEN:
+      OPENAI_API_KEY:
+    volumes:
+      - type: bind
+        source: ${MACHINIST_DIR:-../my-machinist}/runner.yaml
+        target: /srv/machinist/runner.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - runner-state:/srv/machinist/.machinist
+      - agent-home:/home/agent
+
+volumes:
+  control-plane-state:
+  runner-state:
+  agent-home:
