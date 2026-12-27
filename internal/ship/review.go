@@ -48,6 +48,15 @@ func ReadReview(control string) (Review, error) {
 	if err != nil {
 		return review, err
 	}
+	return ParseReview(body)
+}
+
+// ParseReview applies the same size and verdict checks to a saved review.
+func ParseReview(body []byte) (Review, error) {
+	var review Review
+	if len(body) > maxReviewFileBytes {
+		return review, errors.New("review.json exceeds size limit")
+	}
 	if err := json.Unmarshal(body, &review); err != nil {
 		return review, fmt.Errorf("review.json is not valid JSON: %w", err)
 	}

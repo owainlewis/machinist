@@ -1397,3 +1397,27 @@ test("step execution shows recorded shell, runner and requested agent model sepa
   });
   assert.match(legacy.querySelector(".pipeline-node").textContent, /Executor not recorded.*Runner not recorded/);
 });
+
+test("a failed job shows open review findings above the failure and never on a rerun", async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const review = { verdict: "human_decision_needed", summary: "Choose a fallback", findings: [
+    { file: "main.go", line: 41, text: "What should <script> do?" },
+    { text: "Add a test for the fallback" },
+  ] };
+  const page = (state, role = "admin") => renderToStaticMarkup(React.createElement(JobView, { role, detail: {
+    ticket: { ...ticket, state }, review,
+    entries: [{ id: 1, kind: "message", author: "machinist", body: "Acceptance failed", created_at: now }],
+  } }));
+  const failed = page("failed");
+  assert.match(failed, /Review needs your decision/);
+  assert.match(failed, /main.go:41/);
+  assert.match(failed, /What should &lt;script&gt; do/);
+  assert.match(failed, /Add a test for the fallback/);
+  assert.ok(failed.indexOf("Choose a fallback") < failed.indexOf("Acceptance failed"));
+  assert.doesNotMatch(page("working"), /Choose a fallback/);
+  assert.match(page("failed", "viewer"), /Review needs your decision/);
+  review.verdict = "revision_needed";
+  assert.match(page("failed"), /Review requested changes/);
+});
