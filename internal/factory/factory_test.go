@@ -145,7 +145,7 @@ func TestLoadRejectsInvalidFactories(t *testing.T) {
 		{"missing agent", `agent "work" is not in agents/`, func(files map[string]string) {
 			files["presets/default.yaml"] = steps("  - name: b\n    agent: work\n")
 		}},
-		{"unknown harness", "harness must be one of agy, claude, codex, pi", func(files map[string]string) {
+		{"unknown harness", "harness must be one of agy, claude, codex, opencode, pi", func(files map[string]string) {
 			files["agents/work.md"] = "---\nharness: gemini\n---\nWork.\n"
 		}},
 		{"no description", "add a description", func(files map[string]string) {
@@ -199,10 +199,10 @@ func TestLoadRejectsInvalidFactories(t *testing.T) {
 			files["presets/b.yaml"] = "description: B.\nextends: c\n"
 			files["presets/c.yaml"] = "description: C.\nextends: a\n"
 		}},
-		{"invalid preset harness", "harness must be one of agy, claude, codex, pi", func(files map[string]string) {
+		{"invalid preset harness", "harness must be one of agy, claude, codex, opencode, pi", func(files map[string]string) {
 			files["presets/default.yaml"] = "description: Bad.\nharness: gemini\n" + steps("  - name: b\n    run: \"true\"\n")
 		}},
-		{"invalid step harness", "step b: harness must be one of agy, claude, codex, pi", func(files map[string]string) {
+		{"invalid step harness", "step b: harness must be one of agy, claude, codex, opencode, pi", func(files map[string]string) {
 			files["presets/default.yaml"] = "description: Bad.\n" + steps("  - name: b\n    run: \"true\"\n    harness: gemini\n")
 		}},
 		{"extends step override not in base", `step typo: not in base pipeline "default"`, func(files map[string]string) {

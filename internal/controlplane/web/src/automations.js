@@ -1,6 +1,6 @@
 // Pure formatting and request helpers for the Automations page.
 
-export const automationHarnesses = ["agy", "claude", "codex", "pi"];
+export const automationHarnesses = ["agy", "claude", "codex", "opencode", "pi"];
 
 export const automationExample = `---
 schedule: "0 9 * * 1-5"   # optional; omit for manual-only
@@ -8,7 +8,7 @@ timezone: UTC
 repo: owner/name
 pipeline: default
 base_branch: develop      # optional; defaults to repository default branch
-harness: codex            # optional; agy, claude, codex or pi
+harness: codex            # optional; agy, claude, codex, opencode or pi
 model: gpt-5-codex        # optional
 ---
 Review open pull requests and report any that are ready to merge.`;

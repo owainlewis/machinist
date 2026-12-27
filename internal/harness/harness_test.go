@@ -29,7 +29,7 @@ func TestParseAgentRejectsBadFiles(t *testing.T) {
 	for _, test := range []struct{ name, body, want string }{
 		{"no front matter", "Review.\n", "must start with ---"},
 		{"unclosed", "---\nharness: claude\nReview.\n", "not closed"},
-		{"no harness", "---\nmodel: x\n---\nReview.\n", "harness must be one of agy, claude, codex, pi"},
+		{"no harness", "---\nmodel: x\n---\nReview.\n", "harness must be one of agy, claude, codex, opencode, pi"},
 		{"unknown harness", "---\nharness: gemini\n---\nReview.\n", `not "gemini"`},
 		{"unknown key", "---\nharness: claude\nsteps: 3\n---\nReview.\n", "steps"},
 		{"empty prompt", "---\nharness: claude\n---\n\n", "prompt after the front matter is empty"},
@@ -52,6 +52,7 @@ func TestEachHarnessBuildsItsCommand(t *testing.T) {
 		{Claude{}, []string{"claude", "--print", "--verbose", "--output-format", "stream-json", "--dangerously-skip-permissions", "--append-system-prompt", "Rules.", "--model", "m"}, "Fix it."},
 		{Codex{}, []string{"codex", "exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "--model", "m", "-"}, "Rules.\n\n# The task\n\nFix it."},
 		{Pi{}, []string{"pi", "--print", "--mode", "json", "--no-session", "--append-system-prompt", "Rules.", "--model", "m", "--", "Fix it."}, ""},
+		{OpenCode{}, []string{"opencode", "run", "--format", "json", "--model", "m"}, "Rules.\n\n# The task\n\nFix it."},
 		{Agy{}, []string{"agy", "--print", "Rules.\n\n# The task\n\nFix it.", "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", "m"}, ""},
 	} {
 		args, stdin := test.harness.Command(request)

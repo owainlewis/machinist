@@ -809,7 +809,7 @@ pipelines:
 			clean: func() {
 				_ = os.Remove(filepath.Join(factoryDir, "agents", "defaulted.md"))
 			},
-			want: "harness must be one of agy, claude, codex, pi",
+			want: "harness must be one of agy, claude, codex, opencode, pi",
 		},
 		{
 			name: "agent_defaults model without harness",

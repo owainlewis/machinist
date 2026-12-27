@@ -191,7 +191,7 @@ inherited file descriptor cannot be identified. The normal lease timeout still a
 
 Each poll reports the runner kind (`local`, `docker`, `docker (runsc)`, or `kubernetes`), its
 slot count, and its harnesses. Runs are queued for the `steps` harness. A local runner checks
-`PATH` at startup for `agy`, `claude`, `codex`, and `pi`. A Docker runner probes its image (or
+`PATH` at startup for `agy`, `claude`, `codex`, `opencode`, and `pi`. A Docker runner probes its image (or
 uses `docker.harnesses`). The control plane assigns a run only to a runner that has every
 harness the pipeline's agents need (`Factory.Needs`, `engine.HasAll`). Agents with a custom
 `command` and runs whose pipeline is gone are not matched. A Kubernetes runner leaves harness
@@ -227,7 +227,7 @@ in the current directory unless `--config` names one, and relative paths resolve
 config file's directory. Secrets come from the environment or secret files, never from
 `config.yaml`. Every run carries `agents/`, `prompts/`, and `scripts/` to the runner. A step
 with `agent: <name>` runs `machinist agent <name>`, which builds the command for `claude`,
-`codex`, `pi`, or `agy` and formats its stream.
+`codex`, `opencode`, `pi`, or `agy` and formats its stream.
 
 ## Packages
 
@@ -247,7 +247,7 @@ internal/agentrunner   runner daemon and local, Docker and Kubernetes executors
 internal/dockerrunner  hardened Docker / gVisor container execution and live event streaming
 internal/kuberunner    gVisor Jobs, egress proxy, live event streaming and in-Job sandbox
 internal/runner        workspaces, steps, process supervision and the event log
-internal/harness       agent files and Claude Code, Codex, Pi and agy commands and stream formatters
+internal/harness       agent files and Claude Code, Codex, OpenCode, Pi and agy commands and stream formatters
 internal/protocol      wire types shared between control plane and runners
 internal/triggers      cron schedule parsing
 internal/updater       self-update for stable and nightly releases

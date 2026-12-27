@@ -65,7 +65,7 @@ type Harness interface {
 	Format(r io.Reader, w io.Writer, cwd string) (*Usage, error)
 }
 
-var harnesses = map[string]Harness{"agy": Agy{}, "claude": Claude{}, "codex": Codex{}, "pi": Pi{}}
+var harnesses = map[string]Harness{"agy": Agy{}, "claude": Claude{}, "codex": Codex{}, "opencode": OpenCode{}, "pi": Pi{}}
 
 // Find returns the harness with a name.
 func Find(name string) (Harness, bool) {

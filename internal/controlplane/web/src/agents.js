@@ -1,5 +1,5 @@
 // The harnesses Machinist runs, by the name an agent file gives.
-const harnesses = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", pi: "Pi" };
+const harnesses = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", opencode: "OpenCode", pi: "Pi" };
 
 export function harnessLabel(harness = "") {
   return harnesses[harness] || harness;

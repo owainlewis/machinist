@@ -456,7 +456,7 @@ func TestConsolidatedFactoryValidationErrors(t *testing.T) {
 		{
 			name:  "invalid harness in agent_defaults",
 			files: map[string]string{"factory.yaml": "schema_version: \"1\"\nagent_defaults:\n  harness: gemini\npipelines:\n  default:\n" + validPipeline},
-			wants: []string{"factory.yaml", "line 3", "agent_defaults.harness must be one of agy, claude, codex, pi", `not "gemini"`},
+			wants: []string{"factory.yaml", "line 3", "agent_defaults.harness must be one of agy, claude, codex, opencode, pi", `not "gemini"`},
 		},
 		{
 			name:  "non-string harness in agent_defaults",
@@ -484,7 +484,7 @@ func TestConsolidatedFactoryValidationErrors(t *testing.T) {
 				"factory.yaml":        validYAML,
 				"agents/implement.md": "---\nmodel: sonnet\n---\nImplement.\n",
 			},
-			wants: []string{"agent:", "implement:", "harness must be one of agy, claude, codex, pi"},
+			wants: []string{"agent:", "implement:", "harness must be one of agy, claude, codex, opencode, pi"},
 		},
 		{
 			name: "agent missing effective harness with empty agent_defaults",
@@ -492,7 +492,7 @@ func TestConsolidatedFactoryValidationErrors(t *testing.T) {
 				"factory.yaml":        "schema_version: \"1\"\nagent_defaults: {}\npipelines:\n  default:\n" + validPipeline,
 				"agents/implement.md": "---\n---\nImplement.\n",
 			},
-			wants: []string{"agent:", "implement:", "harness must be one of agy, claude, codex, pi"},
+			wants: []string{"agent:", "implement:", "harness must be one of agy, claude, codex, opencode, pi"},
 		},
 		{
 			name: "agent without front matter rejected when agent_defaults is omitted",
