@@ -133,7 +133,7 @@ func TestLoadNormalizesWindowsLineEndings(t *testing.T) {
 	loaded, err := Load(writeFiles(t, map[string]string{
 		"presets/default.yaml": defaultPreset,
 		"scripts/check.sh":     "set -eu\r\necho ok\r\n",
-		"automations/tidy.md":  "---\r\nrepo: owner/name\r\n---\r\nTidy up.\r\n",
+		"automations/tidy.md":  "---\r\nrepo: owner/name\r\npipeline: default\r\n---\r\nTidy up.\r\n",
 	}))
 	if err != nil {
 		t.Fatal(err)
