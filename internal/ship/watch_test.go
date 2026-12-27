@@ -182,7 +182,7 @@ func TestLookLeavesItOpenWhenACheckDoesNotComeBackAfterAnUpdate(t *testing.T) {
 		t.Fatalf("early look = %+v", got)
 	}
 	got := look(t, github, watch, start.Add(StartGrace))
-	if got.Outcome != LeftOpen || !strings.Contains(got.Message, `the checks "test" did not start on the updated branch`) || len(github.merged) != 0 {
+	if got.Outcome != LeftOpen || !strings.Contains(got.Message, `the checks "test" are missing from the watched head`) || len(github.merged) != 0 {
 		t.Fatalf("look = %+v", got)
 	}
 }
@@ -256,7 +256,7 @@ func TestLookStillFailsIfMissingCheckNeverStartsAfterUpstreamChecksFinish(t *tes
 	// At 4m + StartGrace, "check" still never appeared: leaves PR open.
 	t3 := t1.Add(StartGrace)
 	got = look(t, github, got.Watch, t3)
-	if got.Outcome != LeftOpen || !strings.Contains(got.Message, `the checks "check" did not start on the updated branch`) || len(github.merged) != 0 {
+	if got.Outcome != LeftOpen || !strings.Contains(got.Message, `the checks "check" are missing from the watched head`) || len(github.merged) != 0 {
 		t.Fatalf("look at grace expiry = %+v", got)
 	}
 }
