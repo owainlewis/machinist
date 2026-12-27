@@ -26,7 +26,10 @@ type Agent struct {
 	// Program replaces the harness's program, such as a full path. The
 	// arguments stay the harness's own. Its key in the file is command.
 	Program string
-	Prompt  string
+	// CodexSandbox opts Codex into its native workspace-write sandbox with
+	// approval disabled. Empty preserves the existing harness behavior.
+	CodexSandbox string
+	Prompt       string
 }
 
 // AgentDefaults provides optional fallback harness and model settings for
@@ -95,9 +98,10 @@ func ParseAgentWithDefaults(name, body string, defaults AgentDefaults) (Agent, e
 	}
 
 	var settings struct {
-		Harness string `yaml:"harness"`
-		Model   string `yaml:"model"`
-		Command string `yaml:"command"`
+		Harness      string    `yaml:"harness"`
+		Model        string    `yaml:"model"`
+		Command      string    `yaml:"command"`
+		CodexSandbox yaml.Node `yaml:"codex_sandbox"`
 	}
 	if hasFrontMatter {
 		decoder := yaml.NewDecoder(bytes.NewReader([]byte(front)))
@@ -115,6 +119,16 @@ func ParseAgentWithDefaults(name, body string, defaults AgentDefaults) (Agent, e
 	if _, ok := Find(effHarness); !ok {
 		return Agent{}, fmt.Errorf("harness must be one of %s, not %q", strings.Join(Names(), ", "), effHarness)
 	}
+	var sandbox string
+	if settings.CodexSandbox.Kind != 0 {
+		if settings.CodexSandbox.Kind != yaml.ScalarNode || settings.CodexSandbox.Tag != "!!str" || settings.CodexSandbox.Value != codexWorkspaceWrite {
+			return Agent{}, errors.New("codex_sandbox must be workspace-write when specified")
+		}
+		if effHarness != "codex" {
+			return Agent{}, errors.New("codex_sandbox requires the codex harness")
+		}
+		sandbox = settings.CodexSandbox.Value
+	}
 	trimmedPrompt := strings.TrimSpace(prompt)
 	if trimmedPrompt == "" {
 		if hasFrontMatter {
@@ -122,7 +136,7 @@ func ParseAgentWithDefaults(name, body string, defaults AgentDefaults) (Agent, e
 		}
 		return Agent{}, errors.New("the agent prompt is empty")
 	}
-	return Agent{Name: name, Harness: effHarness, Model: effModel, Program: settings.Command, Prompt: trimmedPrompt}, nil
+	return Agent{Name: name, Harness: effHarness, Model: effModel, Program: settings.Command, CodexSandbox: sandbox, Prompt: trimmedPrompt}, nil
 }
 
 // Render serializes a back into YAML front matter and prompt markdown that
@@ -131,18 +145,23 @@ func (a Agent) Render() (string, error) {
 	if _, ok := Find(a.Harness); !ok {
 		return "", fmt.Errorf("harness must be one of %s, not %q", strings.Join(Names(), ", "), a.Harness)
 	}
+	if a.CodexSandbox != "" && (a.Harness != "codex" || a.CodexSandbox != codexWorkspaceWrite) {
+		return "", errors.New("codex_sandbox requires the codex harness and workspace-write")
+	}
 	trimmedPrompt := strings.TrimSpace(a.Prompt)
 	if trimmedPrompt == "" {
 		return "", errors.New("the prompt after the front matter is empty")
 	}
 	front, err := yaml.Marshal(struct {
-		Harness string `yaml:"harness"`
-		Model   string `yaml:"model,omitempty"`
-		Command string `yaml:"command,omitempty"`
+		Harness      string `yaml:"harness"`
+		Model        string `yaml:"model,omitempty"`
+		Command      string `yaml:"command,omitempty"`
+		CodexSandbox string `yaml:"codex_sandbox,omitempty"`
 	}{
-		Harness: a.Harness,
-		Model:   a.Model,
-		Command: a.Program,
+		Harness:      a.Harness,
+		Model:        a.Model,
+		Command:      a.Program,
+		CodexSandbox: a.CodexSandbox,
 	})
 	if err != nil {
 		return "", err
@@ -176,6 +195,9 @@ func (a Agent) Override(harnessName, model string) (Agent, error) {
 			return Agent{}, fmt.Errorf("harness must be one of %s, not %q", strings.Join(Names(), ", "), harnessName)
 		}
 		if harnessName != a.Harness {
+			if a.CodexSandbox != "" {
+				return Agent{}, errors.New("cannot override the harness of an agent with explicit codex_sandbox")
+			}
 			a.Harness = harnessName
 			a.Model = ""
 			a.Program = ""
@@ -190,7 +212,7 @@ func (a Agent) Override(harnessName, model string) (Agent, error) {
 // Command builds the agent's argv and stdin for one turn.
 func (a Agent) Command(system, prompt string) ([]string, string) {
 	found, _ := Find(a.Harness)
-	args, stdin := found.Command(Request{System: system, Prompt: prompt, Model: a.Model})
+	args, stdin := found.Command(Request{System: system, Prompt: prompt, Model: a.Model, CodexWorkspaceWrite: a.CodexSandbox == codexWorkspaceWrite})
 	if a.Program != "" {
 		args[0] = a.Program
 	}

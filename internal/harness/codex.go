@@ -12,10 +12,15 @@ import (
 // message, then the task.
 type Codex struct{}
 
+const codexWorkspaceWrite = "workspace-write"
+
 func (Codex) Name() string { return "codex" }
 
 func (Codex) Command(request Request) ([]string, string) {
 	args := []string{"codex", "exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"}
+	if request.CodexWorkspaceWrite {
+		args = []string{"codex", "-a", "never", "exec", "--json", "--skip-git-repo-check", "--sandbox", codexWorkspaceWrite}
+	}
 	if request.Model != "" {
 		args = append(args, "--model", request.Model)
 	}
