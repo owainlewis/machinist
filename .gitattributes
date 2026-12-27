@@ -1,0 +1,3 @@
+# Machinist embeds shell scripts and runs them on Linux and macOS, so a Windows
+# checkout must not convert line endings to CRLF.
+* text=auto eol=lf
