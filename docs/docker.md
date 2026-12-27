@@ -8,7 +8,19 @@ writable by user ID 1000, which the containers run as.
 You need [Docker Desktop](https://docs.docker.com/desktop/) running, Git, and a GitHub token
 for the bot. The image holds the rest: Machinist, `gh`, Claude Code and Codex.
 
-## Set it up
+## Install with the script
+
+On Windows, run this in PowerShell from the Machinist checkout. It asks for your repository,
+GitHub login and token, then does every step below. Run it again to finish an install that
+stopped; it keeps what is already set up.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+```
+
+The script turns automatic merging off. Pass `-AutoMerge` to leave it on.
+
+## Set it up by hand
 
 Run every command from the Machinist checkout. They work in PowerShell and in a Unix shell.
 
