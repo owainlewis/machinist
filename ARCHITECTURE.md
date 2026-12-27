@@ -70,7 +70,9 @@ and the publish step puts them in the pull request.
 Between runs, Machinist keeps what a step pushed to Git, the job log, and (when a run fails
 after `checkout` or pauses at a `gate:` step) a **workspace checkpoint** in `run_checkpoints`
 (`BaseSHA`, commits beyond `BaseSHA`, uncommitted worktree diff, and `$MACHINIST_DIR` control
-files).
+files). For a failed job, the job detail endpoint can include the latest failed
+run's saved review verdict, summary and open findings. It omits accepted,
+missing and invalid reviews and never returns the checkpoint itself.
 
 **Human approval gates (`gate:` steps):** When a runner reaches a `gate:` step, it reads any
 configured `details` file (up to `64 KiB`), captures a checkpoint (failing closed if over `4 MiB`

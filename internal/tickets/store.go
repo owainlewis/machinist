@@ -983,6 +983,23 @@ func loadRunCheckpoint(ctx context.Context, q querier, runID string) (*protocol.
 	return &cp, nil
 }
 
+// CheckpointControlFile reads one control file without loading the patch or worktree.
+func (s *Store) CheckpointControlFile(ctx context.Context, runID, name string) (string, error) {
+	var raw string
+	err := s.q().QueryRowContext(ctx, `SELECT control_files FROM run_checkpoints WHERE run=?`, runID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	var files map[string]string
+	if err := json.Unmarshal([]byte(raw), &files); err != nil {
+		return "", err
+	}
+	return files[name], nil
+}
+
 // RunCheckpoint returns the workspace checkpoint saved by a failed run, or
 // ErrNotFound when the run saved none.
 func (s *Store) RunCheckpoint(ctx context.Context, runID string) (*protocol.Checkpoint, error) {

@@ -46,10 +46,13 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		Error:      "step review: exit 1",
 		FailedStep: "review",
 		Checkpoint: &protocol.Checkpoint{
-			FailedStep:   "review",
-			HeadSHA:      "1111111",
-			Patch:        []byte("patch-data"),
-			ControlFiles: map[string]string{"assumptions.md": "kept\n"},
+			FailedStep: "review",
+			HeadSHA:    "1111111",
+			Patch:      []byte("patch-data"),
+			ControlFiles: map[string]string{
+				"assumptions.md": "private checkpoint notes",
+				"review.json":    `{"verdict":"revision_needed","summary":"Missing coverage","extra":"private data","findings":[{"file":"run.go","line":12,"text":"Cover retries"},{"text":"already fixed","addressed":true}]}`,
+			},
 		},
 		Stages: []protocol.StageResult{
 			{Name: "checkout", Kind: "step", State: "succeeded"},
@@ -77,6 +80,16 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		t.Fatalf("runs = %+v", detail.Runs)
 	}
 
+	for _, want := range []string{`"verdict":"revision_needed"`, "Missing coverage", "Cover retries", "run.go"} {
+		if !strings.Contains(string(body), want) {
+			t.Fatalf("missing review %q in %s", want, body)
+		}
+	}
+	for _, private := range []string{"private checkpoint notes", "patch-data", "private data", "already fixed"} {
+		if strings.Contains(string(body), private) {
+			t.Fatalf("unexpected checkpoint field %q", private)
+		}
+	}
 	rerunPath := "/api/v1/tickets/" + ticket.ID + "/rerun"
 
 	// Invalid from_step values return 400 Bad Request.
@@ -101,6 +114,10 @@ func TestRerunFromStepHTTP(t *testing.T) {
 	}
 	if err := f.server.engine.Tick(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	_, fresh := f.call(t, http.MethodGet, "/api/v1/tickets/"+ticket.ID, f.token, nil)
+	if strings.Contains(string(fresh), "Missing coverage") {
+		t.Fatal("stale review after rerun")
 	}
 	run2, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
 	if err != nil || run2 == nil {
