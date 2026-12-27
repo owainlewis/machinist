@@ -217,9 +217,17 @@ func TestResumedFailureSuppressesInheritedReview(t *testing.T) {
 	path := "/api/v1/tickets/" + ticket.ID
 	old := `{"verdict":"revision_needed","summary":"Old review"}`
 	changed := `{"verdict":"revision_needed","summary":"Fresh review"}`
-	for i, tc := range []struct{ raw, want string }{{old, "Old review"}, {old, ""}, {changed, "Fresh review"}, {changed, ""}} {
+	var priorRunID string
+	for i, tc := range []struct {
+		raw, want string
+		resume    bool
+	}{{old, "Old review", false}, {old, "", true}, {changed, "", true}, {changed, "Fresh review", false}, {changed, "", true}} {
 		if i > 0 {
-			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, map[string]string{"from_step": "review"}); resp.StatusCode != http.StatusOK {
+			var request any
+			if tc.resume {
+				request = map[string]string{"from_step": "review"}
+			}
+			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, request); resp.StatusCode != http.StatusOK {
 				t.Fatalf("rerun %d status=%d %s", i, resp.StatusCode, body)
 			}
 		}
@@ -230,13 +238,21 @@ func TestResumedFailureSuppressesInheritedReview(t *testing.T) {
 		if err != nil || run == nil {
 			t.Fatalf("run %d %+v %v", i, run, err)
 		}
-		if i > 0 && run.Checkpoint == nil {
-			t.Fatal("resume did not restore source checkpoint")
+		if tc.resume != (run.Checkpoint != nil) {
+			t.Fatal("unexpected restored source checkpoint")
 		}
 		completion := protocol.Completion{State: tickets.RunFailed, Error: "review exit 1", FailedStep: "review", Checkpoint: &protocol.Checkpoint{FailedStep: "review", HeadSHA: "1111111", ControlFiles: map[string]string{"review.json": tc.raw}}}
 		if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+run.RunID+"/complete", f.token, completion); resp.StatusCode != http.StatusNoContent {
 			t.Fatalf("complete %d status=%d %s", i, resp.StatusCode, body)
 		}
+		// The existing retention policy drops old checkpoints at completion,
+		// so even changed bytes after resume cannot prove a fresh review.
+		if tc.resume {
+			if _, err := f.store.CheckpointControlFile(t.Context(), priorRunID, "review.json"); err != tickets.ErrNotFound {
+				t.Fatalf("source retained unexpectedly: %v", err)
+			}
+		}
+		priorRunID = run.RunID
 		resp, body := f.call(t, http.MethodGet, path, f.token, nil)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("detail status=%d", resp.StatusCode)

@@ -73,7 +73,9 @@ after `checkout` or pauses at a `gate:` step) a **workspace checkpoint** in `run
 files). For a failed job, the job detail endpoint can include the latest failed
 run's saved review verdict, summary and open findings to job operators with run
 access (members, admins and run/full operator tokens), not read-only viewers. It omits accepted,
-missing, invalid and unchanged inherited reviews and never returns the checkpoint itself.
+missing, invalid and inherited reviews whose freshness cannot be established. Older checkpoints are
+pruned after completion, so a resumed run may not show review details; a full fresh run can.
+The endpoint never returns the checkpoint itself.
 
 **Human approval gates (`gate:` steps):** When a runner reaches a `gate:` step, it reads any
 configured `details` file (up to `64 KiB`), captures a checkpoint (failing closed if over `4 MiB`
