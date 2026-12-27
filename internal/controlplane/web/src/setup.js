@@ -5,11 +5,21 @@ export function missingSteps(setup) {
   return (setup?.checks || []).filter(check => check.required && !check.ok);
 }
 
-// setupLine says how far setup has got, in one short sentence.
+// Setup checks report configuration, not available execution slots.
+function requiredChecks(setup) {
+  return (setup?.checks || []).filter(check => check.required);
+}
+
+export function setupComplete(setup) {
+  const required = requiredChecks(setup);
+  return required.length > 0 && required.every(check => check.ok === true) && setup?.ready !== false;
+}
+
 export function setupLine(setup) {
-  const required = (setup?.checks || []).filter(check => check.required);
-  const done = required.filter(check => check.ok).length;
-  if (done === required.length) return "Machinist is ready to take jobs.";
+  const required = requiredChecks(setup);
+  if (!required.length) return "Setup checks are unavailable.";
+  const done = required.filter(check => check.ok === true).length;
+  if (setupComplete(setup)) return "Required setup checks passed.";
   return `${done} of ${required.length} required steps are done.`;
 }
 
