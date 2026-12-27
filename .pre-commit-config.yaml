@@ -1,0 +1,15 @@
+# Fast commit-time guardrails. Full suite (staticcheck, race tests, web) runs via `just check`.
+repos:
+  - repo: local
+    hooks:
+      - id: gofmt
+        name: gofmt check
+        entry: bash -c 'out=$(gofmt -l "$@"); [ -z "$out" ] || { printf "%s\n" "$out"; exit 1; }' --
+        language: system
+        types: [go]
+      - id: go-vet
+        name: go vet
+        entry: go vet ./...
+        language: system
+        pass_filenames: false
+        types: [go]

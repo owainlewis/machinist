@@ -3,7 +3,9 @@ package harness
 import (
 	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -427,5 +429,28 @@ func TestParseAgentWithDefaultsAndRender(t *testing.T) {
 				t.Fatalf("error = %v, want substring %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestAutomationHarnessesMatchRegistry(t *testing.T) {
+	path := filepath.Join("..", "controlplane", "web", "src", "automations.js")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	re := regexp.MustCompile(`export const automationHarnesses = \[([^\]]+)\];`)
+	match := re.FindSubmatch(data)
+	if match == nil {
+		t.Fatalf("automationHarnesses array not found in %s", path)
+	}
+	quoted := regexp.MustCompile(`"([^"]+)"`)
+	var web []string
+	for _, m := range quoted.FindAllSubmatch(match[1], -1) {
+		web = append(web, string(m[1]))
+	}
+	slices.Sort(web)
+	want := Names()
+	if !slices.Equal(web, want) {
+		t.Fatalf("web automationHarnesses = %v, Go harness.Names() = %v", web, want)
 	}
 }
