@@ -172,7 +172,7 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	loaded := s.factoryForTicket(ticket)
 	detail := map[string]any{"ticket": ticket, "entries": entries, "runs": runs, "figures": figures, "steps": presetStepsFrom(loaded, ticket.Agent, ticket.Harness, ticket.Model)}
-	if ticket.State == tickets.StateFailed && len(runs) > 0 {
+	if ticket.State == tickets.StateFailed && len(runs) > 0 && canReadReviewFeedback(r) {
 		if review := s.reviewFeedback(r.Context(), runs[len(runs)-1]); review != nil {
 			detail["review"] = review
 		}
@@ -207,6 +207,19 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 	}
 	writeJSON(w, http.StatusOK, detail)
+}
+
+// Saved free-text review feedback is new checkpoint data. Limit it to the
+// existing job operators who can act on it, not read-only job observers.
+func canReadReviewFeedback(r *http.Request) bool {
+	p, ok := principalFromRequest(r)
+	if !ok {
+		return false
+	}
+	if p.Kind == "token" {
+		return tickets.Allows(p.TokenRole, tickets.RoleOperator) && tickets.AllowsScope(p.TokenRole, p.TokenScope, tickets.ScopeRun)
+	}
+	return p.Kind == "user" && (p.Role == tickets.UserRoleMember || p.Role == tickets.UserRoleAdmin)
 }
 
 // An expired or invalid review should not hide the original failure.

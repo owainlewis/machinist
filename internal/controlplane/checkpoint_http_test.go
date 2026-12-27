@@ -90,8 +90,13 @@ func TestRerunFromStepHTTP(t *testing.T) {
 			t.Fatalf("unexpected checkpoint field %q", private)
 		}
 	}
-	// The existing job read audience also receives this new typed review data.
+	// Job operators can inspect the review that informs their retry decision.
+	// Read-only viewers/tokens retain job access without new checkpoint data.
 	readToken, err := f.store.CreateScopedToken(t.Context(), "review-reader", tickets.RoleOperator, tickets.ScopeRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runToken, err := f.store.CreateScopedToken(t.Context(), "review-operator", tickets.RoleOperator, tickets.ScopeRun)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,9 +107,10 @@ func TestRerunFromStepHTTP(t *testing.T) {
 	for _, tc := range []struct {
 		token string
 		want  int
-	}{{readToken, http.StatusOK}, {runnerToken, http.StatusForbidden}, {"", http.StatusUnauthorized}} {
+		show  bool
+	}{{readToken, http.StatusOK, false}, {runToken, http.StatusOK, true}, {runnerToken, http.StatusForbidden, false}, {"", http.StatusUnauthorized, false}} {
 		resp, body := f.call(t, http.MethodGet, "/api/v1/tickets/"+ticket.ID, tc.token, nil)
-		if resp.StatusCode != tc.want || strings.Contains(string(body), "Missing coverage") != (tc.want == http.StatusOK) {
+		if resp.StatusCode != tc.want || strings.Contains(string(body), "Missing coverage") != tc.show {
 			t.Fatalf("review scope status=%d want=%d", resp.StatusCode, tc.want)
 		}
 	}
@@ -155,7 +161,7 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		t.Fatalf("complete run2 status = %d: %s", resp.StatusCode, body)
 	}
 
-	_, latest := f.call(t, http.MethodGet, "/api/v1/tickets/"+ticket.ID, readToken, nil)
+	_, latest := f.call(t, http.MethodGet, "/api/v1/tickets/"+ticket.ID, runToken, nil)
 	if strings.Contains(string(latest), "Missing coverage") {
 		t.Fatal("old review after newer failed run without checkpoint")
 	}
