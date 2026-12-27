@@ -27,7 +27,7 @@ services:
         sed -i 's|^control_plane: http://127\.0\.0\.1:|control_plane: http://control-plane:|' runner.yaml
         install -m 0600 .machinist/runner.token /runner-state/runner.token
         echo
-        echo "In Docker, skip the steps above and follow docs/docker.md from step 3."
+        echo "In Docker, ignore the next steps above and continue from step 3 in docs/docker.md."
       - setup
     volumes:
       - ${MACHINIST_DIR:-../my-machinist}:/srv/machinist
