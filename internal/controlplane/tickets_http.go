@@ -232,6 +232,15 @@ func (s *Server) reviewFeedback(ctx context.Context, latest tickets.Run) *ship.R
 	if err != nil || raw == "" {
 		return nil
 	}
+	// A resumed run can recapture the prior run's control file without a
+	// reviewer running again. Do not present inherited or unverifiable
+	// content as a fresh finding from the latest failed attempt.
+	if latest.CheckpointRunID != "" {
+		previous, err := s.store.CheckpointControlFile(ctx, latest.CheckpointRunID, ship.ReviewFile)
+		if err != nil || previous == "" || previous == raw {
+			return nil
+		}
+	}
 	review, err := ship.ParseReview([]byte(raw))
 	if err != nil || review.Verdict == ship.Accepted {
 		return nil

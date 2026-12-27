@@ -207,3 +207,54 @@ func TestRerunWhileWaitingReturnsConflict(t *testing.T) {
 		t.Fatalf("rerun from_step while waiting: status=%d body=%s, want 409", resp.StatusCode, body)
 	}
 }
+
+func TestResumedFailureSuppressesInheritedReview(t *testing.T) {
+	f := newFixture(t)
+	loaded := &factory.Factory{Presets: map[string]factory.Preset{"default": {Name: "default", Steps: []runner.Step{{Name: "checkout", Run: "true"}, {Name: "review", Run: "true"}}}}, Files: map[string]string{}}
+	f.server.factory = loaded
+	f.server.engine.Factory = loaded
+	ticket := f.assign(t, "resume-inherited-review")
+	path := "/api/v1/tickets/" + ticket.ID
+	old := `{"verdict":"revision_needed","summary":"Old review"}`
+	changed := `{"verdict":"revision_needed","summary":"Fresh review"}`
+	for i, tc := range []struct{ raw, want string }{{old, "Old review"}, {old, ""}, {changed, "Fresh review"}, {changed, ""}} {
+		if i > 0 {
+			if resp, body := f.call(t, http.MethodPost, path+"/rerun", f.token, map[string]string{"from_step": "review"}); resp.StatusCode != http.StatusOK {
+				t.Fatalf("rerun %d status=%d %s", i, resp.StatusCode, body)
+			}
+		}
+		if err := f.server.engine.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		run, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+		if err != nil || run == nil {
+			t.Fatalf("run %d %+v %v", i, run, err)
+		}
+		if i > 0 && run.Checkpoint == nil {
+			t.Fatal("resume did not restore source checkpoint")
+		}
+		completion := protocol.Completion{State: tickets.RunFailed, Error: "review exit 1", FailedStep: "review", Checkpoint: &protocol.Checkpoint{FailedStep: "review", HeadSHA: "1111111", ControlFiles: map[string]string{"review.json": tc.raw}}}
+		if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+run.RunID+"/complete", f.token, completion); resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("complete %d status=%d %s", i, resp.StatusCode, body)
+		}
+		resp, body := f.call(t, http.MethodGet, path, f.token, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("detail status=%d", resp.StatusCode)
+		}
+		var detail struct {
+			Review *struct {
+				Summary string `json:"summary"`
+			} `json:"review"`
+		}
+		if err := json.Unmarshal(body, &detail); err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if detail.Review != nil {
+			got = detail.Review.Summary
+		}
+		if got != tc.want {
+			t.Fatalf("run %d review=%q want=%q", i, got, tc.want)
+		}
+	}
+}
