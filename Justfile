@@ -58,6 +58,11 @@ local: build
 test:
     go test -race ./...
 
+# Focused synthetic merge-gate journey; not a replacement for just check.
+verify-merge-journey:
+    go test -count=1 -timeout 3m ./internal/e2e -run '^Test(RunOpensAPullRequestInOneGo|MergeGateCommentsAndHoldsHighRiskPullRequest|AFailedCheckFailsTheJob)$'
+    cd internal/controlplane/web && node --test --test-name-pattern='Merge gate panel|Board cards and List rows|Failed quick filter' src/job-page.test.js src/jobs-page.test.js
+
 staticcheck_version := "v0.8.2"
 
 staticcheck:
