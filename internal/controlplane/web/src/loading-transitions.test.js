@@ -283,12 +283,22 @@ test("Jobs renders view-matched skeletons on cold load, never collapses on Board
   assert.equal(document.querySelectorAll(".board-card").length, 2, "cached Board snapshot renders immediately");
   assert.ok(document.querySelector('.page-refresh[aria-label="Refreshing Jobs"]'));
 
-  // Apply quick filter Failed while request is held: previous Board stays visible with refreshing indicator.
+  // Failed opens paginated history: the same previous jobs project into List
+  // while the new filtered request is held, with no blank flash.
   const failedChip = document.querySelector('.filter-chip[data-filter="failed"]');
   await act(async () => failedChip.click());
-  await eventually(() => assert.ok(pending.some(req => req.url.includes("state=failed"))));
-  assert.equal(document.querySelectorAll(".board-card").length, 2, "previous cards stay visible while filter fetches");
+  await eventually(() => assert.ok(pending.some(req => req.url.includes("state=failed&limit=3&offset=0"))));
+  assert.equal(document.querySelectorAll("table.jobs tbody tr").length, 2, "previous jobs stay visible as List rows while filter fetches");
   assert.ok(document.querySelector('.page-refresh[aria-label="Refreshing Jobs"]'));
+  const failedReq = pending.find(req => req.url.includes("state=failed&limit=3&offset=0"));
+  await act(async () => failedReq.resolve(reply(200, {
+    tickets: [listPage1[2]], total: 1, offset: 0, has_more: false,
+    counts: { queued: 1, running: 0, done: 2, failed: 1, needs_person: 0, cancelled: 0 },
+    sources: ["linear"],
+  })));
+  await eventually(() => assert.equal(document.querySelectorAll("table.jobs tbody tr").length, 1));
+  assert.ok(document.querySelector("table.jobs tbody tr").textContent.includes("Job t_3"));
+  assert.equal(document.querySelector(".page-refresh"), null);
 });
 
 test("Job detail and step log render layout-matched skeletons during cold loads", { timeout: 30000 }, async context => {

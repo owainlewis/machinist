@@ -747,3 +747,67 @@ test("Cached filter view does not roll back newly active repos or drop a new sel
   assert.equal(dom.window.localStorage.getItem("machinist-jobs-repos"), JSON.stringify(["acme/a", "acme/b"]));
   releaseRefresh?.();
 });
+
+test("Failed quick filter opens bounded history in one click, including failures beyond the Closed cap", { timeout: 30000 }, async context => {
+  const { dom, cleanup } = setupDOM("board");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    cleanup();
+  });
+  const recent = Array.from({ length: 25 }, (_, i) => makeTicket(i + 1, { state: "done", minutesAgo: i }));
+  const failed = Array.from({ length: 60 }, (_, i) => makeTicket(100 + i, { state: "failed", minutesAgo: 50 + i }));
+  const all = [...recent, ...failed];
+  const requests = [];
+  globalThis.fetch = async url => {
+    const parsed = new URL(url, "http://localhost");
+    requests.push(parsed);
+    const matching = parsed.searchParams.get("state") === "failed" ? failed : all;
+    const board = parsed.searchParams.get("view") === "board";
+    const limit = Number(parsed.searchParams.get(board ? "done_limit" : "limit") || 20);
+    const offset = Number(parsed.searchParams.get("offset") || 0);
+    const tickets = matching.slice(offset, offset + limit);
+    return { ok: true, status: 200, json: async () => ({
+      tickets, total: matching.length, limit, offset, has_more: offset + tickets.length < matching.length,
+      ...(board ? { done_total: matching.length, done_limit: limit } : {}),
+      counts: { done: recent.length, failed: failed.length, running: 0, queued: 0, needs_person: 0, cancelled: 0 },
+      sources: ["api"], repos: ["owner/repo"],
+    }) };
+  };
+  const { JobsPage } = await server.ssrLoadModule("/src/jobs-page.jsx");
+  await act(async () => root.render(React.createElement(JobsPage, { runners: [], role: "viewer" })));
+  await eventually(() => assert.equal(document.querySelectorAll(".board-card").length, 20));
+  assert.equal(document.querySelector(".board") !== null, true, "default Board remains capped");
+  assert.equal(document.body.textContent.includes("Job #100"), false, "older failures are hidden on the ordinary board");
+  const failedChip = () => document.querySelector('.filter-chip[data-filter="failed"]');
+  assert.equal(failedChip().querySelector(".filter-chip-count").textContent, "60");
+  await act(async () => failedChip().click());
+  await eventually(() => {
+    assert.equal(document.querySelectorAll("table.jobs tbody tr").length, 50);
+    assert.equal(document.querySelector(".pagination-page").textContent, "Page 1 of 2");
+  });
+  assert.equal(requests.at(-1).searchParams.get("state"), "failed");
+  assert.equal(requests.at(-1).searchParams.get("limit"), "50");
+  assert.equal(requests.at(-1).searchParams.get("offset"), "0");
+  assert.equal(requests.at(-1).searchParams.has("done_limit"), false);
+  assert.equal(dom.window.localStorage.getItem("machinist-jobs-view"), "board", "implicit failure history does not change the saved layout");
+  const oldest = failed.at(-1);
+  await act(async () => [...document.querySelectorAll(".pagination-controls button")].find(button => button.textContent.includes("Next")).click());
+  await eventually(() => assert.equal(document.querySelector(".pagination-page").textContent, "Page 2 of 2"));
+  assert.equal(requests.at(-1).searchParams.get("offset"), "50");
+  assert.ok([...document.querySelectorAll("table.jobs a")].some(link => link.textContent === oldest.title && link.getAttribute("href").includes(oldest.id)), "oldest failed record remains reachable by its original job link");
+  assert.equal(dom.window.location.hash, "#/jobs", "no new route or history mutation");
+  const boardButton = () => [...document.querySelectorAll('[aria-label="Show jobs as"] button')].find(button => button.textContent.trim() === "Board");
+  await act(async () => boardButton().click());
+  await eventually(() => assert.equal(document.querySelectorAll(".board-card").length, 20));
+  assert.equal(failedChip().getAttribute("aria-pressed"), "true", "explicit Board toggle preserves active Failed filter");
+  assert.equal(requests.at(-1).searchParams.get("state"), "failed");
+  assert.equal(requests.at(-1).searchParams.get("done_limit"), "20");
+  await act(async () => [...document.querySelectorAll(".filter-chip")].find(button => button.textContent === "All").click());
+  await eventually(() => assert.ok(document.body.textContent.includes("Job #1")));
+  assert.equal(document.querySelector(".board") !== null, true);
+  assert.equal(requests.at(-1).searchParams.has("state"), false);
+});

@@ -451,6 +451,10 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   function changeQuick(next) {
     setQuick(next);
     setPage(0);
+    // Failure history is not limited to the newest Closed cards. Open the
+    // paginated filtered list without replacing the user's saved layout.
+    // An explicit Board toggle still works with the Failed filter.
+    if (next === "failed") setView("list");
   }
 
   function goToPage(next) {
