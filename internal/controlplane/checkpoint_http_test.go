@@ -90,6 +90,25 @@ func TestRerunFromStepHTTP(t *testing.T) {
 			t.Fatalf("unexpected checkpoint field %q", private)
 		}
 	}
+	// The existing job read audience also receives this new typed review data.
+	readToken, err := f.store.CreateScopedToken(t.Context(), "review-reader", tickets.RoleOperator, tickets.ScopeRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runnerToken, err := f.store.CreateToken(t.Context(), "review-runner", tickets.RoleRunner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		token string
+		want  int
+	}{{readToken, http.StatusOK}, {runnerToken, http.StatusForbidden}, {"", http.StatusUnauthorized}} {
+		resp, body := f.call(t, http.MethodGet, "/api/v1/tickets/"+ticket.ID, tc.token, nil)
+		if resp.StatusCode != tc.want || strings.Contains(string(body), "Missing coverage") != (tc.want == http.StatusOK) {
+			t.Fatalf("review scope status=%d want=%d", resp.StatusCode, tc.want)
+		}
+	}
+
 	rerunPath := "/api/v1/tickets/" + ticket.ID + "/rerun"
 
 	// Invalid from_step values return 400 Bad Request.
@@ -134,6 +153,11 @@ func TestRerunFromStepHTTP(t *testing.T) {
 		FailedStep: "checkout",
 	}); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("complete run2 status = %d: %s", resp.StatusCode, body)
+	}
+
+	_, latest := f.call(t, http.MethodGet, "/api/v1/tickets/"+ticket.ID, readToken, nil)
+	if strings.Contains(string(latest), "Missing coverage") {
+		t.Fatal("old review after newer failed run without checkpoint")
 	}
 
 	// Asking for from_step when no checkpoint exists returns 400.
