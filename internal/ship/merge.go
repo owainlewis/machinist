@@ -68,6 +68,7 @@ func Merge(ctx context.Context, options MergeOptions) error {
 	}
 	request, gate, hasGate := shipRequest(options)
 	request.Head = pr.HeadRefOid
+	request.ReviewedHead = reviewedHead(options.Control)
 	body, err := json.Marshal(request)
 	if err != nil {
 		return err
@@ -133,6 +134,16 @@ func shipRequest(options MergeOptions) (protocol.Ship, Gate, bool) {
 		}
 		return request, gate, true
 	}
+}
+
+// reviewedHead is the commit the review script recorded before it reviewed, or
+// "" when it recorded none.
+func reviewedHead(control string) string {
+	body, err := readBoundedControlFile(filepath.Join(control, ReviewedHeadFile), ReviewedHeadFile, 128, ErrNoReview)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(body))
 }
 
 // Blocker says why a pull request must stay open, or "" when it may merge

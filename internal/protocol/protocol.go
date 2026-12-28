@@ -123,6 +123,9 @@ type Ship struct {
 	// review. Only that commit, or one the control plane's own branch update
 	// made from it, may merge.
 	Head string `json:"head,omitempty"`
+	// ReviewedHead is the commit the review script recorded before the review.
+	// The head is marked as reviewed only when the two are the same.
+	ReviewedHead string `json:"reviewed_head,omitempty"`
 	// MergeGateDecision, MergeGateRisk and MergeGateReason carry the judgment
 	// from merge-gate.json when the merge-gate step produced a valid verdict.
 	MergeGateDecision string `json:"merge_gate_decision,omitempty"`

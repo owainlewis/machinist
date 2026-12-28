@@ -49,6 +49,18 @@ var Permissions = map[string]string{
 	"actions":       "read",
 }
 
+// ControlPlanePermissions are Permissions plus writing commit statuses, which
+// only the control plane does (it marks the head a review accepted). A run's
+// token never gets it, so a run cannot vouch for its own work.
+var ControlPlanePermissions = func() map[string]string {
+	permissions := map[string]string{}
+	for name, level := range Permissions {
+		permissions[name] = level
+	}
+	permissions["statuses"] = "write"
+	return permissions
+}()
+
 // App mints tokens as one GitHub App.
 type App struct {
 	id      int64
@@ -160,7 +172,7 @@ func (a *App) jwt() (string, error) {
 // that repository alone with Permissions. A run gets a new one, so it has the
 // whole hour.
 func (a *App) Token(ctx context.Context, repository string) (string, error) {
-	minted, err := a.mint(ctx, repository)
+	minted, err := a.mint(ctx, repository, Permissions)
 	return minted.value, err
 }
 
@@ -173,7 +185,12 @@ func (a *App) CachedToken(ctx context.Context, repository string) (string, error
 	if ok && cached.expires.Sub(a.now()) > cacheMargin {
 		return cached.value, nil
 	}
-	minted, err := a.mint(ctx, repository)
+	minted, err := a.mint(ctx, repository, ControlPlanePermissions)
+	if err != nil {
+		// An installation that does not grant status writes still works,
+		// without marking reviewed heads.
+		minted, err = a.mint(ctx, repository, Permissions)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -183,7 +200,7 @@ func (a *App) CachedToken(ctx context.Context, repository string) (string, error
 	return minted.value, nil
 }
 
-func (a *App) mint(ctx context.Context, repository string) (token, error) {
+func (a *App) mint(ctx context.Context, repository string, permissions map[string]string) (token, error) {
 	if !githubauth.ValidRepositoryName(repository) {
 		return token{}, fmt.Errorf("invalid repository %q", repository)
 	}
@@ -192,7 +209,7 @@ func (a *App) mint(ctx context.Context, repository string) (token, error) {
 	if err != nil {
 		return token{}, err
 	}
-	request := map[string]any{"repositories": []string{name}, "permissions": Permissions}
+	request := map[string]any{"repositories": []string{name}, "permissions": permissions}
 	var reply struct {
 		Token     string    `json:"token"`
 		ExpiresAt time.Time `json:"expires_at"`

@@ -204,3 +204,19 @@ func TestBlockerNeedsAutoMergeAndAnAcceptedReview(t *testing.T) {
 		}
 	}
 }
+
+// The handover carries the commit the review script recorded, apart from the
+// pull request's head, so the control plane can tell them apart.
+func TestMergeHandsOverTheRecordedReviewedHead(t *testing.T) {
+	directory := control(t, accepted)
+	if err := os.WriteFile(filepath.Join(directory, ReviewedHeadFile), []byte("sha0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gh := &stepGH{state: "OPEN"}
+	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh.run}); err != nil {
+		t.Fatal(err)
+	}
+	if request := handedOver(t, directory); request == nil || request.Head != "sha1" || request.ReviewedHead != "sha0" {
+		t.Fatalf("ship.json = %+v", request)
+	}
+}
