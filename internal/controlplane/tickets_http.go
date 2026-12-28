@@ -1016,6 +1016,9 @@ func (s *Server) validateAutomationInput(r *http.Request, name string, req autom
 		return tickets.Automation{}, http.StatusBadRequest, err
 	}
 	model := strings.TrimSpace(req.Model)
+	if err := loadedPreset.ValidateOverride(harnessName, model); err != nil {
+		return tickets.Automation{}, http.StatusBadRequest, err
+	}
 	runsOn, err := config.NormalizeLabels(req.RunsOn)
 	if err != nil {
 		return tickets.Automation{}, http.StatusBadRequest, fmt.Errorf("runs_on: %w", err)

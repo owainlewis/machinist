@@ -280,6 +280,9 @@ func (s *Schedule) create(ctx context.Context, automation factory.Automation, by
 			if !ok {
 				return tickets.Ticket{}, false, invalid("pipeline %q does not exist", preset)
 			}
+			if err := loadedPreset.ValidateOverride(harnessName, model); err != nil {
+				return tickets.Ticket{}, false, invalid("%v", err)
+			}
 			resolvedVars, err := loadedPreset.ResolveVars(vars)
 			if err != nil {
 				return tickets.Ticket{}, false, invalid("%v", err)
