@@ -176,6 +176,19 @@ func (f *Factory) validatePresetOverrides() error {
 	return nil
 }
 
+func (f *Factory) cacheSandboxedAgents() {
+	if !f.hasSandboxedAgent() {
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.Presets)) {
+		preset := f.Presets[name]
+		if refs := f.presetSandboxedAgents(preset); len(refs) > 0 {
+			preset.sandboxedAgents = refs
+			f.Presets[name] = preset
+		}
+	}
+}
+
 // withoutComments drops shell comments from a script: a # that starts a word,
 // outside quotes, to the end of its line.
 func withoutComments(script string) string {

@@ -524,6 +524,7 @@ func Load(directory string) (*Factory, error) {
 		}
 		return nil, fmt.Errorf("pipeline: %w", err)
 	}
+	factory.cacheSandboxedAgents()
 	if err := eachFile(filepath.Join(directory, "automations"), "*.md", func(name, body string) error {
 		automation, err := parseAutomation(name, body)
 		if err != nil {
@@ -612,7 +613,7 @@ func (f *Factory) Preset(name string) (Preset, bool) {
 		preset.inheritedNonEmpty = f.computeInheritedNonEmpty(name)
 		preset.nonEmptyComputed = true
 	}
-	if f.hasSandboxedAgent() {
+	if len(preset.sandboxedAgents) == 0 && f.hasSandboxedAgent() {
 		preset.sandboxedAgents = f.presetSandboxedAgents(preset)
 	}
 	return preset, true

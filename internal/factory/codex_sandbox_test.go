@@ -265,6 +265,13 @@ Run plain pipeline on pi.
 	if got := loaded.Needs(p); !slices.Equal(got, []string{"claude", "codex"}) {
 		t.Fatalf("same-harness Needs = %v, want [claude codex]", got)
 	}
+	// Direct Presets map access also enforces ValidateOverride without needing Factory.Preset.
+	if err := p.ValidateOverride("claude", ""); err == nil || !strings.Contains(err.Error(), "codex_sandbox") {
+		t.Fatalf("direct Presets[\"same-harness\"].ValidateOverride(claude) = %v, want codex_sandbox error", err)
+	}
+	if err := p.ValidateOverride("codex", "gpt-5.2-codex"); err != nil {
+		t.Fatalf("direct Presets[\"same-harness\"].ValidateOverride(codex) = %v", err)
+	}
 }
 
 func TestValidateAutomationsRejectsCrossHarnessOverrideOnCodexSandbox(t *testing.T) {
