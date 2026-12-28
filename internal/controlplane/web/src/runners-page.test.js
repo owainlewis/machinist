@@ -59,6 +59,93 @@ test("Runners: removing an offline runner asks first, then drops it from the fle
   assert.deepEqual(removed, ["old-laptop"]);
 });
 
+test("a hung runner poll expires last-known capacity and polling recovers", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/runners" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  const realNow = Date.now;
+  let now = Date.parse("2026-12-27T12:00:00Z");
+  Date.now = () => now;
+  const timers = new Map();
+  let timerID = 0;
+  dom.window.setTimeout = (callback, delay) => {
+    timers.set(++timerID, { callback, due: now + delay });
+    return timerID;
+  };
+  dom.window.clearTimeout = id => timers.delete(id);
+  async function advance(ms) {
+    now += ms;
+    await act(async () => {
+      for (const [id, timer] of [...timers]) {
+        if (timer.due <= now && timers.delete(id)) timer.callback();
+      }
+    });
+  }
+
+  let pollCount = 0;
+  let finishHung;
+  let hungSignal;
+  const snapshot = name => ({ runners: [{ name, kind: "local", slots: 2, last_contact: new Date(now).toISOString(),
+    jobs: [{ run_id: "r_1", ticket_id: "t_1", title: "Last recorded job", started_at: new Date(now - 1_000).toISOString() }] }], queue: { waiting: 0 } });
+  const setup = { ready: true, checks: [{ name: "Runner", required: true, ok: true, detail: "Connected" }], projects: [] };
+  const reply = body => ({ ok: true, status: 200, json: async () => body });
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === "/api/v1/auth/status") return reply({ authenticated: true, methods: [], token_signin_enabled: true });
+    if (url === "/api/v1/me") return reply({ auth_method: "token", role: "admin", token_name: "synthetic" });
+    if (url === "/api/v1/setup") return reply(setup);
+    if (url === "/api/v1/runners") {
+      pollCount += 1;
+      if (pollCount === 2) {
+        hungSignal = options.signal;
+        return new Promise(resolve => { finishHung = () => resolve(reply(snapshot("late-old"))); });
+      }
+      return reply(snapshot(pollCount === 1 ? "initial" : "recovered"));
+    }
+    return { ok: false, status: 404, json: async () => ({ error: `unexpected ${url}` }) };
+  };
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  let root;
+  context.after(async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    await act(async () => root?.unmount());
+    await server.close();
+    Date.now = realNow;
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+
+  globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  root = (await server.ssrLoadModule("/src/main.jsx")).appRoot;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const capacity = () => document.querySelector('[aria-label="Runner capacity"]')?.textContent || "";
+  await eventually(() => assert.match(capacity(), /1 slot available/));
+  await advance(2_000);
+  assert.equal(pollCount, 2, "second poll is deliberately hung");
+  await advance(120_000);
+  await eventually(() => assert.match(capacity(), /Runner capacity unavailable/));
+  assert.equal(hungSignal?.aborted, true, "hung fetch is aborted");
+  assert.match(document.body.textContent, /Last-known assignments/);
+  assert.equal(document.querySelector('a[href="#/jobs/t_1"]')?.textContent, "Last recorded job");
+  assert.doesNotMatch(document.body.textContent, /1 slot available/);
+
+  // The real Settings route uses the same unavailable snapshot.
+  await act(async () => { window.location.hash = "#/settings/overview"; window.dispatchEvent(new dom.window.HashChangeEvent("hashchange")); });
+  await eventually(() => assert.match(capacity(), /Runner capacity unavailable/));
+  await advance(2_000);
+  await eventually(() => assert.match(capacity(), /1 slot available/));
+  assert.equal(pollCount, 3);
+  await act(async () => { finishHung(); });
+  await act(async () => { window.location.hash = "#/runners"; window.dispatchEvent(new dom.window.HashChangeEvent("hashchange")); });
+  await eventually(() => assert.match(document.body.textContent, /recovered/));
+  assert.doesNotMatch(document.body.textContent, /late-old/);
+});
+
 test("Runners empty state shows role-aware Tokens CTA and copyable runner.yaml and start command", { timeout: 30000 }, async context => {
   const dom = new JSDOM('<div id="root"></div>', { url: "https://machinist.example/#/runners" });
   const previous = new Map();

@@ -149,6 +149,11 @@ type Preset struct {
 	// non-empty default) but cannot be given an empty string value.
 	inheritedNonEmpty map[string]string
 	nonEmptyComputed  bool
+
+	// sandboxedAgents records agents with explicit codex_sandbox invoked by
+	// steps of this preset so ValidateOverride can reject cross-harness
+	// overrides without holding a reference to the Factory.
+	sandboxedAgents []sandboxedStepAgent
 }
 
 // RequiredInputs returns the sorted names of inputs that have no default.
@@ -296,6 +301,9 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 	if len(p.inheritedNonEmpty) > 0 {
 		overridden.inheritedNonEmpty = maps.Clone(p.inheritedNonEmpty)
 	}
+	if len(p.sandboxedAgents) > 0 {
+		overridden.sandboxedAgents = slices.Clone(p.sandboxedAgents)
+	}
 	overridden.Steps = make([]runner.Step, len(p.Steps))
 	for index, step := range p.Steps {
 		effective := p.EffectiveStep(step)
@@ -305,6 +313,29 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 		overridden.Steps[index] = effective
 	}
 	return overridden
+}
+
+// ValidateOverride checks that harnessName is valid and does not switch the
+// harness of any step invoking an agent with an explicit codex_sandbox.
+func (p Preset) ValidateOverride(harnessName, model string) error {
+	if err := ValidateHarnessOverride(harnessName); err != nil {
+		return err
+	}
+	if len(p.sandboxedAgents) == 0 {
+		return nil
+	}
+	overridden := p.WithOverride(harnessName, model)
+	for _, ref := range p.sandboxedAgents {
+		if ref.stepIndex < 0 || ref.stepIndex >= len(overridden.Steps) {
+			continue
+		}
+		step := overridden.EffectiveStep(overridden.Steps[ref.stepIndex])
+		agent := harness.Agent{Name: ref.agent, Harness: ref.harness, CodexSandbox: ref.codexSandbox}
+		if _, err := agent.Override(step.Harness, step.Model); err != nil {
+			return fmt.Errorf("step %s: agent %q: %w", step.Name, ref.agent, err)
+		}
+	}
+	return nil
 }
 
 type Automation struct {
@@ -487,6 +518,13 @@ func Load(directory string) (*Factory, error) {
 		return nil, err
 	}
 	factory.Files = files
+	if err := factory.validatePresetOverrides(); err != nil {
+		if layout == LayoutConsolidated {
+			return nil, fmt.Errorf("pipeline: %s: %w", FactoryFileName, err)
+		}
+		return nil, fmt.Errorf("pipeline: %w", err)
+	}
+	factory.cacheSandboxedAgents()
 	if err := eachFile(filepath.Join(directory, "automations"), "*.md", func(name, body string) error {
 		automation, err := parseAutomation(name, body)
 		if err != nil {
@@ -574,6 +612,9 @@ func (f *Factory) Preset(name string) (Preset, bool) {
 	if !preset.nonEmptyComputed && len(preset.Inputs) > 0 && hasTriggers(preset) {
 		preset.inheritedNonEmpty = f.computeInheritedNonEmpty(name)
 		preset.nonEmptyComputed = true
+	}
+	if len(preset.sandboxedAgents) == 0 && f.hasSandboxedAgent() {
+		preset.sandboxedAgents = f.presetSandboxedAgents(preset)
 	}
 	return preset, true
 }
@@ -1700,6 +1741,9 @@ func validateTriggers(presets map[string]Preset, names []string) error {
 
 // Validate checks what depends on the control plane's own configuration.
 func (f *Factory) Validate(defaultPipeline string, repositories []string) error {
+	if err := f.validatePresetOverrides(); err != nil {
+		return fmt.Errorf("pipeline: %w", err)
+	}
 	def, ok := f.Preset(defaultPipeline)
 	if !ok {
 		return fmt.Errorf("default_pipeline %q is not in the factory", defaultPipeline)
@@ -1729,6 +1773,9 @@ func (f *Factory) ValidateAutomations() error {
 			return fmt.Errorf("automation %s: pipeline %q is not in the factory", automation.Name, automation.Preset)
 		}
 		if _, err := preset.ResolveVars(automation.Vars); err != nil {
+			return fmt.Errorf("automation %s: %w", automation.Name, err)
+		}
+		if err := preset.ValidateOverride(automation.Harness, automation.Model); err != nil {
 			return fmt.Errorf("automation %s: %w", automation.Name, err)
 		}
 	}

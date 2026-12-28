@@ -168,6 +168,9 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 		if !ok {
 			return tickets.Ticket{}, false, invalid("pipeline %q does not exist", job.preset)
 		}
+		if err := preset.ValidateOverride(job.harness, job.model); err != nil {
+			return tickets.Ticket{}, false, invalid("%v", err)
+		}
 	}
 	repository, connected, err := i.repository(ctx, job.repo)
 	if err != nil {

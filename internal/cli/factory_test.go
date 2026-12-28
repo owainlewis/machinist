@@ -1113,3 +1113,71 @@ func TestFactoryMigrateCLICustomBackupDirAndConfigValidationErrors(t *testing.T)
 		t.Fatal("default backup dir should not be created when --backup-dir is set")
 	}
 }
+
+func TestFactoryValidateRejectsCodexSandboxCrossHarnessOverrides(t *testing.T) {
+	sandboxAgent := "---\nharness: codex\nmodel: gpt-5-codex\ncodex_sandbox: workspace-write\n---\nImplement safely.\n"
+
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{
+			name: "pipeline harness override",
+			files: map[string]string{
+				"agents/implement.md":    sandboxAgent,
+				"pipelines/default.yaml": "description: Default.\nharness: claude\nsteps:\n  - name: implement\n    agent: implement\n",
+			},
+		},
+		{
+			name: "script step harness override",
+			files: map[string]string{
+				"agents/implement.md":    sandboxAgent,
+				"scripts/work.sh":        "#!/bin/sh\nmachinist agent implement\n",
+				"pipelines/default.yaml": "description: Default.\nsteps:\n  - name: implement\n    run: work.sh\n    harness: agy\n",
+			},
+		},
+		{
+			name: "file automation harness override",
+			files: map[string]string{
+				"agents/implement.md":    sandboxAgent,
+				"pipelines/default.yaml": "description: Default.\nsteps:\n  - name: implement\n    agent: implement\n",
+				"automations/nightly.md": "---\nrepo: owner/repo\npipeline: default\nharness: claude\n---\nRun nightly.\n",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			directory := inTempDirectory(t)
+			factoryDir := filepath.Join(directory, "factory")
+			for rel, body := range tc.files {
+				writeConfigFile(t, factoryDir, rel, body)
+			}
+			writeConfigFile(t, directory, "config.yaml", "server:\n  factory: factory\n  default_pipeline: default\ngithub:\n  handle: bot\n  repositories: [owner/repo]\n")
+
+			// Directory mode fails closed.
+			var out, errBuf bytes.Buffer
+			if code := Execute(t.Context(), []string{"factory", "validate", factoryDir}, strings.NewReader(""), &out, &errBuf, "test"); code == 0 || !strings.Contains(errBuf.String(), "codex_sandbox") {
+				t.Fatalf("validate dir exit=%d stderr=%q, want non-zero with codex_sandbox", code, errBuf.String())
+			}
+
+			// Config mode fails closed.
+			out.Reset()
+			errBuf.Reset()
+			if code := Execute(t.Context(), []string{"factory", "validate"}, strings.NewReader(""), &out, &errBuf, "test"); code == 0 || !strings.Contains(errBuf.String(), "codex_sandbox") {
+				t.Fatalf("validate config exit=%d stderr=%q, want non-zero with codex_sandbox", code, errBuf.String())
+			}
+		})
+	}
+
+	// Valid same-harness and model-only overrides pass validate.
+	directory := inTempDirectory(t)
+	factoryDir := filepath.Join(directory, "factory")
+	writeConfigFile(t, factoryDir, "agents/implement.md", sandboxAgent)
+	writeConfigFile(t, factoryDir, "pipelines/default.yaml", "description: Default.\nharness: codex\nmodel: gpt-5.1-codex\nsteps:\n  - name: implement\n    agent: implement\n")
+	writeConfigFile(t, factoryDir, "automations/nightly.md", "---\nrepo: owner/repo\npipeline: default\nmodel: gpt-5.2-codex\n---\nRun nightly.\n")
+	writeConfigFile(t, directory, "config.yaml", "server:\n  factory: factory\n  default_pipeline: default\ngithub:\n  handle: bot\n  repositories: [owner/repo]\n")
+
+	var out, errBuf bytes.Buffer
+	if code := Execute(t.Context(), []string{"factory", "validate"}, strings.NewReader(""), &out, &errBuf, "test"); code != 0 {
+		t.Fatalf("valid sandbox factory validate exit=%d stderr=%q", code, errBuf.String())
+	}
+}

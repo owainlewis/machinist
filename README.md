@@ -1,11 +1,161 @@
 # <img src=".github/assets/machinist-mark.svg" alt="" width="34" align="top"> Machinist
 
-A job runner for coding agents. Your team assigns work in one place, and every job runs the
-same predefined steps on machines you control: a laptop, a VM, Docker (with optional gVisor)
-or Kubernetes. Everyone can see what is running and what is waiting on a person. It is
-early-access, open-source software.
+**Turn agent-written code into reliably shipped software.**
+
+Machinist is the execution engine for AI software delivery. Coding agents, issue trackers and
+scheduled jobs submit work to a shared queue. Your runners execute the pipeline you define
+and record what happened, through to a confirmed merge or a change that needs a person.
+It runs on your infrastructure and is early-access, open-source software.
+
+```text
+Claude Code / Codex / other callers / issue trackers
+                         |
+                     Job queue
+                         |
+         Runner: checkout -> implement -> publish
+                         |
+             Merge policy + GitHub checks
+                         |
+        Confirmed merge | Waiting | Held | Failed
+```
+
+Install on Linux or macOS and [run your first job](#quick-start):
+
+```sh
+curl -fsSL https://machinist.sh/install.sh | sh
+```
+
+Machinist is not another chat interface. You choose the coding agent, model and host; the
+factory defines how work gets verified and delivered. See the
+[factory readiness checklist](docs/factory-standard.md) to measure whether it is working.
 
 <a href=".github/assets/machinist-explainer.mp4"><img src=".github/assets/machinist-explainer.png" alt="Watch how Machinist works: a 28-second walkthrough showing a merged pull request, the Jobs board, live agent logs, a human approval gate, spend telemetry, and self-hosted runners." width="100%"></a>
+
+## Install
+
+The install command above installs the latest stable release for Linux or macOS
+(`amd64` / `arm64`), verified against the release SHA-256 checksums.
+
+On Windows, run Machinist in Docker instead. See [Run with Docker](docs/docker.md).
+
+To install the latest automated nightly build from `main` instead:
+
+```sh
+curl -fsSL https://machinist.sh/install.sh | MACHINIST_CHANNEL=nightly sh
+```
+
+Upgrade an existing install in place:
+
+```sh
+machinist update            # latest stable release
+machinist update --nightly  # latest nightly build (alias: machinist upgrade)
+```
+
+<a id="quick-start"></a>
+
+## Quick start
+
+**First job: open a small pull request, inspect the evidence, then decide how to merge.**
+
+This uses the installed binary (or [build from source](docs/development.md)), one local runner,
+and a disposable GitHub repository you control. Prepare the repository with an initial commit
+and required CI checks on its protected default branch. Start with a dedicated GitHub login
+with access limited to that repository, and run the control plane and runner on a trusted
+local machine. Local agents can read the credentials and files available to the runner's
+OS user; see [Security](SECURITY.md) before using real team repositories.
+
+1. Install Git, the GitHub CLI and Claude Code. Authenticate the GitHub CLI and Claude Code
+   first; the starter factory uses Claude Code. Create a separate configuration directory:
+
+   ```sh
+   gh auth status
+   mkdir my-machinist && cd my-machinist
+   git init
+   machinist init --repo owner/name --handle "$(gh api user --jq .login)" --login
+   ```
+
+   Replace `owner/name` with your disposable repository. In the generated `config.yaml`,
+   set `github.auto_merge: false` (observe mode) for the first job. Validate the factory:
+
+   ```sh
+   machinist factory validate
+   TOKEN=$(machinist token create "$USER")
+   echo "$TOKEN"
+   ```
+
+   The token is a credential: keep it in your local session, not in screenshots, logs or git.
+   Validation checks the configuration and references, not live service access.
+
+2. Start the control plane and runner in two terminals, both from the configuration directory:
+
+   ```sh
+   GH_TOKEN=$(gh auth token) machinist start
+   ```
+
+   ```sh
+   GH_TOKEN=$(gh auth token) machinist runner start
+   ```
+
+   The control plane prints `http://127.0.0.1:7331`. The runner logs the harnesses it found.
+
+3. Open that address, sign in with the operator token, and select **New job**. Choose the
+   repository and enter a small, checkable request such as:
+
+   > Add a short Getting started section to README.md with the existing test command.
+   > Do not change application code or CI. Done when the command is documented correctly
+   > and the repository checks pass.
+
+   Select **Start job**. Alternatively submit the same job from the terminal where you created
+   `$TOKEN`:
+
+   ```sh
+   curl -sS -X POST http://127.0.0.1:7331/machinist/run \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"key":"first-job","vars":{"repo":"owner/name"},"prompt":"Document the existing test command in README.md. Do not change application code or CI."}'
+   ```
+
+4. Open the job from **Jobs**. Inspect its step output, pull request, merge-gate decision and
+   reason. Review the actual diff and required checks on GitHub. In observe mode Machinist
+   leaves the PR open. If it is acceptable, merge through GitHub and verify the merged state.
+   Otherwise correct or close it without merging.
+
+   After that first result, use the [factory readiness checklist](docs/factory-standard.md)
+   before turning on automatic merging. With auto-merge enabled and an eligible low-risk
+   verdict, Machinist hands off the PR to the control plane; it waits for passing checks and
+   confirms the merge, or records why the job needs attention. GitHub branch protection
+   still decides what is allowed to merge.
+
+**What was installed?** Commit the configuration and factory files to a repository you
+control, not the private state or credentials. Run commands from the configuration directory
+(or pass `--config`).
+
+```text
+config.yaml          the control plane
+runner.yaml          a local runner
+factory/factory.yaml the default pipeline
+factory/agents/      harness, model and prompt for each agent
+factory/prompts/     rules and merge policy
+factory/scripts/     shell steps
+.machinist/          private database and runner token (gitignored)
+```
+
+- `--login` reuses the selected CLI's existing login. For API keys, omit it or set
+  `env:` in `runner.yaml` and export only the needed variable names and values in the runner's
+  environment. See [Credentials](docs/credentials.md).
+- To use Codex, Pi or Antigravity, set `harness` in the starter agent files and ensure the CLI
+  is on `PATH`. See [Factory files](docs/factory.md).
+- The pull request comes from whoever owns `GH_TOKEN`. Do not grant the optional `workflow`
+  scope unless jobs explicitly need to change CI workflows. For a team, prefer a scoped
+  [GitHub App](docs/github-app.md): each run receives a time-limited token for its own
+  repository instead of a shared GitHub login.
+
+To start jobs by labeling GitHub issues, see the
+[GitHub Issues guide](docs/github-issues.md#set-it-up). To start jobs by assigning Linear issues
+to Machinist, follow the [Linear setup guide](docs/linear.md#set-it-up). It makes a Linear app
+with client credentials, so Machinist gets and renews its own Linear token.
+
+## What you get
 
 - **One place for the team.** One control plane holds every job. Anyone signed in can see
   what each job is doing, step by step, and open its pull request.
@@ -27,117 +177,6 @@ early-access, open-source software.
 <img src=".github/assets/screenshot-spending.png" alt="The Spending dashboard: total spend this month, spend over 14 days, cost per merged pull request, tokens, daily spend, and spend by harness and model." width="100%">
 
 **Supported harnesses:** <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-claude-dark.svg"><img src=".github/assets/harness-claude-light.svg" alt="Claude logo" height="20" align="top"></picture> Claude Code by Anthropic, <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-openai-dark.svg"><img src=".github/assets/harness-openai-light.svg" alt="OpenAI logo" height="20" align="top"></picture> Codex by OpenAI, <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-google-dark.svg"><img src=".github/assets/harness-google-light.svg" alt="Google logo" height="20" align="top"></picture> Antigravity by Google, and Pi. Logos belong to their owners. Machinist is not made by or tied to these companies.
-
-Send the work to the [run API](docs/run-api.md), or let an automation or issue tracker start it. The job works on its own branch, and the default pipeline opens one pull request.
-Each step runs headless without mid-step Q&A; add a [`gate:` step](docs/factory.md#approval-gates) to a pipeline when you want a job to pause for human approval before continuing.
-
-See [Vision](VISION.md) for what Machinist is for and the design principles behind it.
-
-## Install
-
-Install the latest stable release for Linux or macOS (`amd64` / `arm64`), verified against the release SHA-256 checksums:
-
-```sh
-curl -fsSL https://machinist.sh/install.sh | sh
-```
-
-On Windows, run Machinist in Docker instead. See [Run with Docker](docs/docker.md).
-
-To install the latest automated nightly build from `main` instead:
-
-```sh
-curl -fsSL https://machinist.sh/install.sh | MACHINIST_CHANNEL=nightly sh
-```
-
-Upgrade an existing install in place:
-
-```sh
-machinist update            # latest stable release
-machinist update --nightly  # latest nightly build (alias: machinist upgrade)
-```
-
-<a id="quick-start"></a>
-
-## Quick start
-
-This runs the control plane and one local runner on your machine using the `machinist` binary
-from [Install](#install) (to build from source instead, see [Development](docs/development.md)).
-You need Git, the GitHub CLI signed in with `gh auth login`, and a supported coding agent CLI on
-your `PATH` (`claude`, `codex`, `pi`, or `agy`). Give the GitHub CLI the `workflow` scope too, so
-jobs can push changes to `.github/workflows/`:
-
-```sh
-gh auth refresh -s workflow
-mkdir my-machinist && cd my-machinist
-git init
-machinist init --repo owner/name --handle "$(gh api user --jq .login)" --login
-```
-
-Replace `owner/name` with a repository you control. Machinist runs from the directory that holds
-its configuration, so keep that directory in git and run every command below from there (or pass
-`--config`). `machinist init` writes these files, all meant to be committed:
-
-```text
-config.yaml          the control plane
-runner.yaml          a local runner
-factory/factory.yaml the default pipeline, a short list of steps
-factory/agents/      the agents those steps run: harness, model and prompt
-factory/prompts/     rules every agent follows
-factory/scripts/     the shell those steps run
-```
-
-It also creates `.machinist/`, which holds the database and a token for the local runner, and adds
-it to `.gitignore`.
-
-- **Local login vs. API keys:** Passing `--login` sets `env: []` and `login: true` in
-  `runner.yaml` so steps reuse an existing CLI login on your own machine. To use API keys instead
-  (such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`), omit `--login` (or list the variable names in
-  `env:` in `runner.yaml`, e.g. `env: [ANTHROPIC_API_KEY]`) and export them in the runner's
-  environment. Running `machinist init` with no flags writes starter templates where you can set
-  `github.handle`, `github.repositories`, and `env` by hand. See [Credentials](docs/credentials.md).
-- **Other harnesses:** The default starter agents use `claude`. To run `codex`, `pi`, or `agy`
-  instead (or mix harnesses across steps), set `harness` in `factory/agents/*.md` and make sure
-  that CLI is on `PATH`. See [Factory files](docs/factory.md).
-
-1.  Create an operator token and print it so you can sign in to the web app (and reuse `$TOKEN`
-    from the shell):
-
-    ```sh
-    TOKEN=$(machinist token create "$USER")
-    echo "$TOKEN"
-    ```
-
-2.  Start the control plane in one terminal and the local runner in another:
-
-    ```sh
-    GH_TOKEN=$(gh auth token) machinist start
-    ```
-
-    ```sh
-    GH_TOKEN=$(gh auth token) machinist runner start
-    ```
-
-    `machinist start` prints the control plane URL (`http://127.0.0.1:7331`), and
-    `machinist runner start` logs the harnesses it discovered on `PATH`.
-
-3.  Open `http://127.0.0.1:7331`, paste the printed token to sign in, and select **New job**. Pick
-    the repository, type what you want done, and select **Start job**. The agent does the work,
-    opens a pull request, and merges it once its checks pass. The same from `curl`:
-
-    ```sh
-    curl -sS -X POST http://127.0.0.1:7331/machinist/run \
-      -H "Authorization: Bearer $TOKEN" \
-      -d '{"key":"fix-1","vars":{"repo":"owner/name"},"prompt":"Fix the toast position"}'
-    ```
-
-The pull request comes from whoever owns `GH_TOKEN`. For a team, use a
-[GitHub App](docs/github-app.md) instead: each run gets a token for its own repository that
-lasts an hour, and no runner holds a GitHub token.
-
-To start jobs by labeling GitHub issues, see the
-[GitHub Issues guide](docs/github-issues.md#set-it-up). To start jobs by assigning Linear issues
-to Machinist, follow the [Linear setup guide](docs/linear.md#set-it-up). It makes a Linear app
-with client credentials, so Machinist gets and renews its own Linear token.
 
 ## Using it
 
@@ -227,6 +266,7 @@ runs. See [Architecture](ARCHITECTURE.md).
 | Guide | What it covers |
 | --- | --- |
 | [Documentation](docs/README.md) | The full list |
+| [Factory readiness](docs/factory-standard.md) | Verify your pipeline, merge boundaries and delivery metrics |
 | [Vision](VISION.md) | What Machinist is for and the design principles behind it |
 | [Run API](docs/run-api.md) | Starting jobs from any system |
 | [MCP](docs/mcp.md) | Letting bots list, run, watch and cancel jobs over MCP |

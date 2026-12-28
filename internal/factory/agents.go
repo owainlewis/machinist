@@ -1,7 +1,10 @@
 package factory
 
 import (
+	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -9,6 +12,13 @@ import (
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 )
+
+type sandboxedStepAgent struct {
+	stepIndex    int
+	agent        string
+	harness      string
+	codexSandbox string
+}
 
 // Needs lists the harnesses a preset's agents run, sorted, so the control
 // plane sends its jobs only to a runner that has them. An agent that names its
@@ -71,7 +81,10 @@ func (f *Factory) StepAgents(step runner.Step) []protocol.Agent {
 	return agents
 }
 
-func (f *Factory) stepResolvedAgents(step runner.Step) []harness.Agent {
+func (f *Factory) stepReferencedAgents(step runner.Step) []harness.Agent {
+	if f == nil || step.Gate != nil || step.Trigger != nil {
+		return nil
+	}
 	text := withoutComments(step.Run)
 	for _, word := range strings.Fields(text) {
 		if script, ok := f.Files["scripts/"+strings.TrimPrefix(word, "./")]; ok {
@@ -81,13 +94,99 @@ func (f *Factory) stepResolvedAgents(step runner.Step) []harness.Agent {
 	agents := []harness.Agent{}
 	for _, match := range agentCall.FindAllStringSubmatch(text, -1) {
 		if agent, ok := f.Agents[match[1]]; ok {
-			if overridden, err := agent.Override(step.Harness, step.Model); err == nil {
-				agent = overridden
-			}
 			agents = append(agents, agent)
 		}
 	}
 	return agents
+}
+
+func (f *Factory) stepResolvedAgents(step runner.Step) []harness.Agent {
+	referenced := f.stepReferencedAgents(step)
+	agents := make([]harness.Agent, 0, len(referenced))
+	for _, agent := range referenced {
+		overridden, err := agent.Override(step.Harness, step.Model)
+		if err != nil {
+			continue
+		}
+		agents = append(agents, overridden)
+	}
+	return agents
+}
+
+func (f *Factory) hasSandboxedAgent() bool {
+	if f == nil {
+		return false
+	}
+	for _, agent := range f.Agents {
+		if agent.CodexSandbox != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *Factory) presetSandboxedAgents(preset Preset) []sandboxedStepAgent {
+	if !f.hasSandboxedAgent() {
+		return nil
+	}
+	var refs []sandboxedStepAgent
+	for i, step := range preset.Steps {
+		seen := map[string]bool{}
+		for _, agent := range f.stepReferencedAgents(step) {
+			if agent.CodexSandbox == "" || seen[agent.Name] {
+				continue
+			}
+			seen[agent.Name] = true
+			refs = append(refs, sandboxedStepAgent{
+				stepIndex:    i,
+				agent:        agent.Name,
+				harness:      agent.Harness,
+				codexSandbox: agent.CodexSandbox,
+			})
+		}
+	}
+	return refs
+}
+
+func (f *Factory) validatePreset(preset Preset) error {
+	for _, step := range preset.Steps {
+		effective := preset.EffectiveStep(step)
+		for _, agent := range f.stepReferencedAgents(effective) {
+			if _, err := agent.Override(effective.Harness, effective.Model); err != nil {
+				return fmt.Errorf("%s: step %s: agent %q: %w", preset.Name, effective.Name, agent.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (f *Factory) validatePresetOverrides() error {
+	if !f.hasSandboxedAgent() {
+		return nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.Presets)) {
+		preset := f.Presets[name]
+		if preset.Name == "" {
+			preset.Name = name
+		}
+		if err := f.validatePreset(preset); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *Factory) cacheSandboxedAgents() {
+	if !f.hasSandboxedAgent() {
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.Presets)) {
+		preset := f.Presets[name]
+		if refs := f.presetSandboxedAgents(preset); len(refs) > 0 {
+			preset.sandboxedAgents = refs
+			f.Presets[name] = preset
+		}
+	}
 }
 
 // withoutComments drops shell comments from a script: a # that starts a word,
