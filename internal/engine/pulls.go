@@ -254,7 +254,38 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	}
 	if look.Steward != nil {
 		maxRetries := e.stewardRetries()
-		if maxRetries > 0 && ticket.StewardRetries < maxRetries {
+		canRetry := maxRetries > 0 && ticket.StewardRetries < maxRetries
+		if canRetry {
+			attempts, err := e.Store.TurnsSinceHuman(ctx, ticket.ID)
+			if err != nil {
+				return err
+			}
+			limit := stewardAttemptLimit(maxRetries)
+			if attempts >= limit {
+				canRetry = false
+				look.Message += " " + attemptLimitMessage(limit)
+			}
+		}
+		if canRetry {
+			// A failed check can recover without changing the code. Keep the
+			// runner free, continue polling, and only spend a retry if the
+			// PR still needs repair when the persisted cooldown expires.
+			now := e.now()
+			if look.Watch.RetryAfter.IsZero() {
+				look.Watch.RetryAfter = now.Add(stewardRetryDelay(ticket.StewardRetries))
+				e.logf("machinist: job %s: pull request #%d: steward retry deferred until %s\n",
+					ticket.ID, number, look.Watch.RetryAfter.Format(time.RFC3339))
+			}
+			if now.Before(look.Watch.RetryAfter) {
+				if autoMergeTurnedOff {
+					look.Watch.Hold = watch.Hold
+				}
+				body, err := json.Marshal(look.Watch)
+				if err != nil {
+					return err
+				}
+				return e.setShipping(ctx, ticket, tickets.Shipped{Shipping: string(body), At: now})
+			}
 			attempt := ticket.StewardRetries + 1
 			prompt := stewardPrompt(ticket.Repo, number, attempt, maxRetries, ticket.BaseBranch, look.Steward)
 			_, requeued, err := e.Store.StewardRequeue(ctx, ticket, tickets.StewardRequeueRequest{
@@ -337,6 +368,16 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		e.enqueueScorerAfterMerge(ctx, updated, mergeSHA)
 	}
 	return nil
+}
+
+// Start at five minutes, triple the delay for each spent retry, and
+// cap it at an hour. The existing steward_retries cap still bounds runs.
+func stewardRetryDelay(retries int) time.Duration {
+	delay := 5 * time.Minute
+	for i := 0; i < retries && delay < time.Hour; i++ {
+		delay = min(delay*3, time.Hour)
+	}
+	return delay
 }
 
 func reloadStewardFallback(ctx context.Context, load func(context.Context, string) (tickets.Ticket, error), ticket tickets.Ticket, maxRetries int) (tickets.Ticket, bool, error) {
