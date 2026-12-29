@@ -139,7 +139,7 @@ test('the site and README show only the harnesses Machinist supports, with their
     const match = (await read(`../../internal/harness/${file}`)).match(/Name\(\) string \{ return "(\w+)" \}/);
     if (match) names.push(match[1]);
   }
-  const shown = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', pi: 'Pi' };
+  const shown = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode', pi: 'Pi' };
   assert.deepEqual(names.sort(), Object.keys(shown).sort(), 'every harness in the code has a card, and no card claims a missing one');
   const section = source.slice(source.indexOf('class="harnesses"'), source.indexOf('</section>', source.indexOf('class="harnesses"')));
   assert.deepEqual([...section.matchAll(/<strong>([^<]+)<\/strong>/g)].map(([, name]) => name), Object.values(shown));

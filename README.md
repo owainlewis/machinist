@@ -141,7 +141,7 @@ factory/scripts/     shell steps
 - `--login` reuses the selected CLI's existing login. For API keys, omit it or set
   `env:` in `runner.yaml` and export only the needed variable names and values in the runner's
   environment. See [Credentials](docs/credentials.md).
-- To use Codex, Pi or Antigravity, set `harness` in the starter agent files and ensure the CLI
+- To use Codex, Pi, Antigravity or OpenCode, set `harness` in the starter agent files and ensure the CLI
   is on `PATH`. See [Factory files](docs/factory.md).
 - The pull request comes from whoever owns `GH_TOKEN`. Do not grant the optional `workflow`
   scope unless jobs explicitly need to change CI workflows. For a team, prefer a scoped
@@ -174,7 +174,7 @@ with client credentials, so Machinist gets and renews its own Linear token.
 
 <img src=".github/assets/screenshot-spending.png" alt="The Spending dashboard: total spend this month, spend over 14 days, cost per merged pull request, tokens, daily spend, and spend by harness and model." width="100%">
 
-**Supported harnesses:** <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-claude-dark.svg"><img src=".github/assets/harness-claude-light.svg" alt="Claude logo" height="20" align="top"></picture> Claude Code by Anthropic, <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-openai-dark.svg"><img src=".github/assets/harness-openai-light.svg" alt="OpenAI logo" height="20" align="top"></picture> Codex by OpenAI, <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-google-dark.svg"><img src=".github/assets/harness-google-light.svg" alt="Google logo" height="20" align="top"></picture> Antigravity by Google, and Pi. Logos belong to their owners. Machinist is not made by or tied to these companies.
+**Supported harnesses:** <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-claude-dark.svg"><img src=".github/assets/harness-claude-light.svg" alt="Claude logo" height="20" align="top"></picture> Claude Code by Anthropic, <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-openai-dark.svg"><img src=".github/assets/harness-openai-light.svg" alt="OpenAI logo" height="20" align="top"></picture> Codex by OpenAI, <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/harness-google-dark.svg"><img src=".github/assets/harness-google-light.svg" alt="Google logo" height="20" align="top"></picture> Antigravity by Google, OpenCode, and Pi. Logos belong to their owners. Machinist is not made by or tied to these companies.
 
 ## Using it
 
