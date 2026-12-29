@@ -533,7 +533,7 @@ An agent file says which harness runs it, which model to ask for, and what to te
 
 ```markdown
 ---
-harness: codex        # agy, claude, codex or pi (optional when factory.yaml sets agent_defaults.harness)
+harness: codex        # agy, claude, codex, opencode or pi (optional when factory.yaml sets agent_defaults.harness)
 model: gpt-5-codex    # optional; inherits agent_defaults.model for the same harness, or the harness's default
 command: /opt/codex   # optional; the program to run, if it is not on PATH
 codex_sandbox: workspace-write # optional; native Codex workspace sandbox, approval never
@@ -565,6 +565,7 @@ A custom `command:` remains an operator-trusted executable and receives the same
 | `claude` | `claude --print --output-format stream-json` with the system prompt appended to Claude Code's own |
 | `codex` | `codex exec --json`, with the system prompt first in the message, since Codex takes no separate one |
 | `pi` | `pi --print --mode json --no-session` with the system prompt appended to Pi's own |
+| `opencode` | `opencode run --format json`, with the system prompt first in the message and the task on stdin |
 | `agy` | Google's Antigravity CLI: `agy --print <prompt> --output-format stream-json --dangerously-skip-permissions`, with the system prompt first in the prompt, since agy takes no separate one. Gemini models such as `gemini-4-neon-high`. agy reports tokens but no cost |
 
 The web app shows which agent runs each step, on which harness and model: on the New job
@@ -775,7 +776,7 @@ timezone: UTC
 repo: owner/name
 base_branch: develop      # optional; defaults to the repository's default branch
 pipeline: default         # legacy alias: preset
-harness: codex            # optional; agy, claude, codex or pi
+harness: codex            # optional; agy, claude, codex, opencode or pi
 model: gpt-5-codex        # optional
 runs_on: [linux, gpu]     # optional; overrides the pipeline's runs_on
 vars:                     # optional; pipeline input values (validated against pipeline inputs)

@@ -15,7 +15,7 @@ the job, the job keeps its ID and gets a new run.
 | Pipeline | An ordered list of steps. A failed step stops the run. |
 | Step | One operation in a pipeline. Use the specific name where helpful, such as shell step (`run:`), agent step (`agent:`), approval gate (`gate:`) or trigger step (`trigger:`). |
 | Agent | A configured role, such as `implement` or `review`, defined in `agents/<name>.md`. |
-| Harness | The program that runs an agent, such as Claude Code, Codex, Pi or Antigravity. |
+| Harness | The program that runs an agent, such as Claude Code, Codex, Pi, Antigravity or OpenCode. |
 | Model | The language model the harness uses. An agent can leave this choice to the harness. |
 | Prompt | Instructions or context sent to an agent. Distinguish the job prompt supplied by the caller from the agent's standing instructions. |
 | Automation | A saved job definition that can run on demand or on a schedule. |
