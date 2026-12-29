@@ -53,6 +53,8 @@ type Request struct {
 	Prompt string
 	// Model is the model to ask for. Empty means the harness's default.
 	Model string
+	// CodexWorkspaceWrite opts into the native Codex sandbox, with no approvals.
+	CodexWorkspaceWrite bool
 }
 
 // Harness is one coding agent's command line.

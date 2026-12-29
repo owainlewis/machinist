@@ -22,6 +22,7 @@ import (
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
+	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/sources"
 	"github.com/owainlewis/machinist/internal/tickets"
 	"github.com/owainlewis/machinist/internal/triggers"
@@ -171,6 +172,11 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	loaded := s.factoryForTicket(ticket)
 	detail := map[string]any{"ticket": ticket, "entries": entries, "runs": runs, "figures": figures, "steps": presetStepsFrom(loaded, ticket.Agent, ticket.Harness, ticket.Model)}
+	if ticket.State == tickets.StateFailed && len(runs) > 0 {
+		if review := s.reviewFeedback(r.Context(), runs[len(runs)-1]); review != nil {
+			detail["review"] = review
+		}
+	}
 	if ticket.ParentTicketID != "" {
 		detail["parent_id"] = ticket.ParentTicketID
 	}
@@ -201,6 +207,35 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 	}
 	writeJSON(w, http.StatusOK, detail)
+}
+
+// An expired or invalid review should not hide the original failure.
+// Only return typed review fields, never the raw checkpoint or patch.
+func (s *Server) reviewFeedback(ctx context.Context, latest tickets.Run) *ship.Review {
+	if !latest.Checkpoint || latest.Status != tickets.RunFailed {
+		return nil
+	}
+	raw, err := s.store.CheckpointControlFile(ctx, latest.ID, ship.ReviewFile)
+	if err != nil || raw == "" {
+		return nil
+	}
+	// A resumed run can recapture the prior run's control file without a
+	// reviewer running again. Do not present inherited or unverifiable
+	// content as a fresh finding from the latest failed attempt.
+	if latest.CheckpointRunID != "" {
+		previous, err := s.store.CheckpointControlFile(ctx, latest.CheckpointRunID, ship.ReviewFile)
+		if err != nil || previous == "" || previous == raw {
+			return nil
+		}
+	}
+	review, err := ship.ParseReview([]byte(raw))
+	if err != nil || review.Verdict == ship.Accepted {
+		return nil
+	}
+	review.Findings = slices.DeleteFunc(review.Findings, func(item ship.Finding) bool {
+		return item.Addressed || strings.TrimSpace(item.Text) == ""
+	})
+	return &review
 }
 
 func (s *Server) ticketScores(w http.ResponseWriter, r *http.Request, _ string) {
@@ -981,6 +1016,9 @@ func (s *Server) validateAutomationInput(r *http.Request, name string, req autom
 		return tickets.Automation{}, http.StatusBadRequest, err
 	}
 	model := strings.TrimSpace(req.Model)
+	if err := loadedPreset.ValidateOverride(harnessName, model); err != nil {
+		return tickets.Automation{}, http.StatusBadRequest, err
+	}
 	runsOn, err := config.NormalizeLabels(req.RunsOn)
 	if err != nil {
 		return tickets.Automation{}, http.StatusBadRequest, fmt.Errorf("runs_on: %w", err)

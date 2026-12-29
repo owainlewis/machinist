@@ -345,3 +345,43 @@ func TestClaudeBackgroundWait(t *testing.T) {
 	t.Setenv(key, "35000")
 	check("35000")
 }
+
+func TestAgentInvokesCodexWorkspaceWriteWithoutBypass(t *testing.T) {
+	control := t.TempDir()
+	if err := os.Mkdir(filepath.Join(control, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	fake := filepath.Join(bin, "codex")
+	script := `#!/bin/sh
+set -eu
+[ "$#" -eq 10 ]
+[ "$1" = -a ] && [ "$2" = never ] && [ "$3" = exec ] && [ "$4" = --json ] && [ "$5" = --skip-git-repo-check ] && [ "$6" = --sandbox ] && [ "$7" = workspace-write ] && [ "$8" = --model ] && [ "$9" = gpt-6-luna ] && [ "${10}" = - ]
+cat >/dev/null
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Safe command invoked"}}' '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}'
+`
+	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf("---\nharness: codex\nmodel: gpt-6-luna\ncodex_sandbox: workspace-write\ncommand: %q\n---\nMake a change.\n", fake)
+	if err := os.WriteFile(filepath.Join(control, "agents", "implement.md"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(control, "prompt.md"), []byte("Do work."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MACHINIST_DIR", control)
+	t.Setenv("MACHINIST_HARNESS", "")
+	t.Setenv("MACHINIST_MODEL", "")
+	var out, stderr bytes.Buffer
+	if code := Execute(t.Context(), []string{"agent", "implement"}, strings.NewReader(""), &out, &stderr, "test"); code != 0 || !strings.Contains(out.String(), "Safe command invoked") {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, out.String(), stderr.String())
+	}
+	// Choosing a different harness must fail before launching it.
+	t.Setenv("MACHINIST_HARNESS", "claude")
+	out.Reset()
+	stderr.Reset()
+	if code := Execute(t.Context(), []string{"agent", "implement"}, strings.NewReader(""), &out, &stderr, "test"); code == 0 || !strings.Contains(stderr.String(), "explicit codex_sandbox") {
+		t.Fatalf("cross-harness code=%d stderr=%q", code, stderr.String())
+	}
+}

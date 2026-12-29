@@ -328,6 +328,12 @@ span.retry-as-new { display: inline-flex; }
 .job-input code { color: var(--muted-foreground); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; }
 .job-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .job-actions .pill { margin-top: 0; }
+.review-feedback { border-color: color-mix(in srgb, var(--warning) 42%, var(--border)); }
+.review-feedback .label { display: flex; align-items: center; gap: 7px; color: var(--warning); }
+.review-feedback ol { margin-top: 10px; }
+.review-feedback li { padding: 10px 0; border-top: 1px solid var(--border-subtle); }
+.review-feedback li:last-child { padding-bottom: 0; }
+.review-feedback code { display: block; margin-bottom: 4px; font-size: 12px; color: var(--muted-foreground); overflow-wrap: anywhere; }
 .job-failure { border-color: color-mix(in srgb, var(--danger) 38%, var(--border)); background: var(--danger-soft); }
 .job-failure .label { display: flex; align-items: center; gap: 6px; color: var(--danger); }
 .gate-panel { display: flex; flex-direction: column; gap: 12px; border-color: color-mix(in srgb, var(--warning) 44%, var(--border)); background: linear-gradient(180deg, color-mix(in srgb, var(--warning) 7%, var(--surface)), var(--surface) 55%); }
@@ -511,6 +517,7 @@ span.retry-as-new { display: inline-flex; }
 .runner-labels { display: flex; flex-wrap: wrap; gap: 6px; }
 .runner-label { display: inline-flex; align-items: center; padding: 1px 7px; border: 1px solid color-mix(in srgb, var(--info) 28%, var(--border)); border-radius: 999px; background: var(--info-soft); color: var(--foreground); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; }
 .runner-name strong { overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.runner-jobs-caption { margin: 0; padding: 0 16px 4px; }
 .runner-jobs { margin: 0; padding: 0 16px 12px; list-style: none; }
 .runner-jobs li { display: flex; align-items: center; gap: 16px; border-left: 2px solid var(--border); padding: 4px 0 4px 14px; font-size: 14px; }
 .runner-jobs a { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

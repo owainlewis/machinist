@@ -51,6 +51,29 @@ test("Runners shows where each runner runs, its slots and what it is doing", asy
   assert.doesNotMatch(html, /cannot start/);
 });
 
+test("offline assignments remain linked but do not imply busy slots or live capacity", async context => {
+  const { RunnersPage } = await load(context);
+  const stale = { name: "lost", slots: 1, last_contact: "2026-01-01T00:00:00Z", jobs: [
+    { run_id: "r1", ticket_id: "t_1", title: "Old job A", started_at: ago(200) },
+    { run_id: "r2", ticket_id: "t_2", title: "Old job B", started_at: ago(100) },
+  ] };
+  const online = { name: "vm", slots: 1, last_contact: ago(5), jobs: [] };
+  const mixed = renderToStaticMarkup(React.createElement(RunnersPage, { loaded: true, runners: [stale, online], queue: { waiting: 1 } }));
+  assert.match(mixed, /1 of 2 online, 0 of 1 slot busy, 1 slot available/);
+  assert.match(mixed, /Last-known assignments/);
+  assert.match(mixed, /href="#\/jobs\/t_1"/);
+  assert.match(mixed, /href="#\/jobs\/t_2"/);
+  assert.doesNotMatch(mixed, /2 of 1 slot busy/);
+  assert.equal((mixed.match(/role="img" aria-label="[^"]+busy"/g) || []).length, 1);
+  const offline = renderToStaticMarkup(React.createElement(RunnersPage, { loaded: true, runners: [stale], queue: { waiting: 1 } }));
+  assert.match(offline, /0 of 1 online, no live runner capacity.*1 run is waiting for a runner/);
+  assert.match(offline, /waiting runs cannot start/);
+  assert.doesNotMatch(offline, /0 of 0 slots busy|2 of 1 slot busy/);
+  const failed = renderToStaticMarkup(React.createElement(RunnersPage, { loaded: true, runners: [online], error: "Disconnected" }));
+  assert.match(failed, /Runner capacity unavailable/);
+  assert.doesNotMatch(failed, /1 slot available|0 of 1 slot busy/);
+});
+
 test("the queue line says how many runs wait and for how long", async context => {
   const { queueLine, stalled } = await load(context);
   const now = Date.parse("2026-11-10T09:01:00Z");

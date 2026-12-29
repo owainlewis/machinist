@@ -536,6 +536,7 @@ An agent file says which harness runs it, which model to ask for, and what to te
 harness: codex        # agy, claude, codex or pi (optional when factory.yaml sets agent_defaults.harness)
 model: gpt-5-codex    # optional; inherits agent_defaults.model for the same harness, or the harness's default
 command: /opt/codex   # optional; the program to run, if it is not on PATH
+codex_sandbox: workspace-write # optional; native Codex workspace sandbox, approval never
 ---
 Review the change on this branch...
 ```
@@ -548,8 +549,16 @@ harness from either the agent file or `agent_defaults`, validation fails.
 `machinist agent <name>` gives the agent a system prompt in three parts: where it is
 working (the repository, the branch and the control directory), then `prompts/rules.md`
 if there is one, then the agent file's prompt. The job's prompt is the work. It runs the
-harness headless with every permission, prints its progress as it goes, and records the
-tokens and cost the harness reports. The step fails when the agent exits non-zero.
+harness headless, prints its progress as it goes, and records the tokens and cost the harness
+reports. The step fails when the agent exits non-zero.
+
+For Codex, opt in to `codex_sandbox: workspace-write` in an agent file to use native
+`codex -a never exec --sandbox workspace-write` rather than the legacy bypass invocation.
+Omitting the field preserves existing behavior. The only supported value is `workspace-write`;
+other harnesses and cross-harness overrides are rejected rather than silently dropping the explicit
+sandbox choice. Model overrides still work. Keep the runner itself isolated and its signed-in
+account deliberately scoped; a filesystem sandbox is not a substitute for runner isolation.
+A custom `command:` remains an operator-trusted executable and receives the same selected flags.
 
 | Harness | Runs |
 | --- | --- |
