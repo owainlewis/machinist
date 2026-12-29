@@ -190,10 +190,15 @@ main h1 { font-size: 22px; line-height: 1.25; font-weight: 600; letter-spacing: 
 .jobs th { border-bottom: 1px solid var(--border); padding: 9px 14px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; text-align: left; white-space: nowrap; }
 .jobs td { padding: 11px 14px; white-space: nowrap; }
 .jobs tbody tr + tr td { border-top: 1px solid var(--border-subtle); }
-.jobs tr { position: relative; transition: background-color .12s ease; }
+.jobs tr { transition: background-color .12s ease; }
 .jobs tbody tr:hover { background: var(--surface-raised); }
-.jobs .job-title { width: 100%; max-width: 0; overflow: hidden; font-size: 13.5px; font-weight: 500; letter-spacing: -.008em; text-overflow: ellipsis; }
-.jobs .job-title a::after { position: absolute; inset: 0; content: ""; }
+/* The title link covers its whole row. It is placed from the title cell and runs
+   past the row's end, where the card clips it, because Safari does not place it
+   from a positioned table row: there, every link would cover the whole page. */
+.jobs-page .list-card { overflow: clip; }
+.jobs .job-title { position: relative; width: 100%; max-width: 0; font-size: 13.5px; font-weight: 500; letter-spacing: -.008em; }
+.jobs .job-title a { display: block; overflow: hidden; text-overflow: ellipsis; }
+.jobs .job-title a::after { position: absolute; inset: 0 -100vw 0 0; content: ""; }
 .jobs .job-detail { color: var(--muted-foreground); font-size: 12.5px; }
 .jobs .job-updated { color: var(--faint); font-size: 12px; text-align: right; }
 /* Links inside a row sit above the row's own link, so they can be clicked. */
