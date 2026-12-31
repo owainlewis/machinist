@@ -189,10 +189,22 @@ the control plane: poll, heartbeat, events, and complete. The last three check t
 belongs to that runner's token. A fifth route, `github-token`, gives a local runner a fresh
 GitHub App token before each step. Operator tokens cannot call runner routes. Each run has a
 10-minute lease stored in the database and renewed by heartbeats, so runs outlive control-plane
-restarts and a lost runner's job moves to another runner when the lease expires. A local runner
-that restarts after being killed is the exception: before it polls, it recovers each run left in
-its data directory. It stops processes with recorded owner markers across all runs before
-reporting cancellations, so a slow report cannot delay stopping another run. A shared lock
+restarts and a lost runner's job moves to another runner when the lease expires. A runner
+stops execution after nine minutes without a successful heartbeat. A local runner stops
+before the next step if the control plane rejects token refresh. Transient refresh errors
+can reuse the previous token while the run is active. Failed completion reports leave the
+run files in place unless the control plane says the run is stopped or unknown.
+
+Before polling after a restart, Docker and Kubernetes runners remove their own orphaned
+sandboxes and report confirmed removals as cancelled. Docker scopes cleanup by data
+directory. Kubernetes scopes it by namespace and a label derived from the control plane
+URL, data directory and runner token. Give each daemon its own token and stop it before
+starting its replacement. A token change or an older Job without these labels leaves
+the Job outside the sweep.
+
+A local runner recovers each run left in its data directory before polling. It stops
+processes with recorded owner markers across all runs before reporting cancellations,
+so a slow report cannot delay stopping another run. A shared lock
 inherited by each step blocks cleanup if its marker is invisible but the lock is still held.
 Recovery retains the run record for the next start when stopping, reporting or workspace
 cleanup fails. Runs with events but no owner records are left for operator inspection

@@ -67,18 +67,22 @@ func (d *Daemon) recoverLostRuns(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		reported := d.report(ctx, runID, runner.RunResult{State: runner.StateCancelled, Error: "the runner restarted and lost this run"})
-		var response *ResponseError
-		if reported != nil && !(errors.As(reported, &response) && response.Stopped()) {
-			fmt.Fprintf(d.log, "machinist: keeping run %s for the next start: reporting it failed\n", runID)
-			continue
-		}
-		// Remove the recovery record last so failed cleanup can be retried.
-		for _, dir := range []string{filepath.Join(d.config.DataDirectory, "work", runID), d.runDirectory(runID)} {
-			if err := os.RemoveAll(dir); err != nil {
-				fmt.Fprintf(d.log, "machinist: remove %s: %v\n", dir, err)
-				break
-			}
-		}
+		d.recoverStoppedRun(ctx, runID)
 	}
+}
+
+// recoverStoppedRun is called only after recovery has confirmed the process
+// or sandbox is gone. Remove the recovery record last so local cleanup can retry.
+func (d *Daemon) recoverStoppedRun(ctx context.Context, runID string) {
+	err := d.report(ctx, runID, runner.RunResult{State: runner.StateCancelled, Error: "the runner restarted and lost this run"})
+	if err != nil && !stopped(err) {
+		fmt.Fprintf(d.log, "machinist: keeping run %s because reporting its cancellation failed\n", runID)
+		return
+	}
+	work := filepath.Join(d.config.DataDirectory, "work", runID)
+	if err := os.RemoveAll(work); err != nil {
+		fmt.Fprintf(d.log, "machinist: remove %s: %v\n", work, err)
+		return
+	}
+	d.removeRunDirectory(runID)
 }

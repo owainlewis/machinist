@@ -37,6 +37,8 @@ type Daemon struct {
 	log               io.Writer
 	pollInterval      time.Duration
 	heartbeatInterval time.Duration
+	leaseDuration     time.Duration
+	leaseSafetyMargin time.Duration
 	eventInterval     time.Duration
 	retryInterval     time.Duration
 	retryMaxBackoff   time.Duration
@@ -59,7 +61,7 @@ type harnessProber interface {
 }
 
 type orphanSweeper interface {
-	SweepOrphans(ctx context.Context, log io.Writer) error
+	SweepOrphans(ctx context.Context, log io.Writer) ([]string, error)
 }
 
 func NewDaemon(runnerConfig config.Runner, executor Executor, log io.Writer) (*Daemon, error) {
@@ -69,6 +71,9 @@ func NewDaemon(runnerConfig config.Runner, executor Executor, log io.Writer) (*D
 	}
 	if log == nil {
 		log = io.Discard
+	}
+	if kube, ok := executor.(*Kubernetes); ok && kube != nil {
+		executor = kube.forDaemon(runnerConfig.ControlPlane, token)
 	}
 	daemon := &Daemon{
 		config:            runnerConfig,
@@ -132,8 +137,15 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	if ctx.Err() == nil {
 		if sweeper, ok := d.executor.(orphanSweeper); ok {
-			if err := sweeper.SweepOrphans(ctx, d.log); err != nil && ctx.Err() == nil {
-				fmt.Fprintf(d.log, "machinist: warning: could not sweep orphaned containers: %v\n", err)
+			runIDs, err := sweeper.SweepOrphans(ctx, d.log)
+			if err != nil && ctx.Err() == nil {
+				fmt.Fprintf(d.log, "machinist: warning: could not sweep orphaned sandboxes: %v\n", err)
+			}
+			for _, runID := range runIDs {
+				if ctx.Err() != nil {
+					return nil
+				}
+				d.recoverStoppedRun(ctx, runID)
 			}
 		}
 	}
@@ -213,43 +225,90 @@ func (d *Daemon) handle(ctx context.Context, request runner.RunRequest) {
 		request.RefreshToken = func(ctx context.Context) (string, error) {
 			var reply protocol.GitHubToken
 			err := d.client.Post(ctx, "/api/v1/runs/"+request.RunID+"/github-token", struct{}{}, &reply)
+			if err != nil && !retryable(err) {
+				stopRun()
+				return "", fmt.Errorf("%w: %w", runner.ErrRunStopped, err)
+			}
 			return reply.Token, err
 		}
 	}
 	result := d.executor.Execute(runContext, request)
 
 	stopEvents()
-	d.report(ctx, request.RunID, result)
+	err := d.report(ctx, request.RunID, result)
 	stopLease()
 	<-heartbeats
-	if err := os.RemoveAll(d.runDirectory(request.RunID)); err != nil {
-		fmt.Fprintf(d.log, "machinist: remove run %s: %v\n", request.RunID, err)
+	if err != nil && !stopped(err) {
+		fmt.Fprintf(d.log, "machinist: warning: keeping run %s because reporting completion failed: %v\n", request.RunID, err)
+		return
+	}
+	d.removeRunDirectory(request.RunID)
+}
+
+func (d *Daemon) removeRunDirectory(runID string) {
+	if err := os.RemoveAll(d.runDirectory(runID)); err != nil {
+		fmt.Fprintf(d.log, "machinist: remove run %s: %v\n", runID, err)
 	}
 }
 
-// keepLease renews the lease. It stops the agent when the control plane says so
-// or no longer knows the run. A control plane it cannot reach changes nothing.
+func stopped(err error) bool {
+	var response *ResponseError
+	return errors.As(err, &response) && response.Stopped()
+}
+
+// keepLease fences the run before the control plane can reassign it. Count
+// from the start of a successful request so response latency never buys time.
 func (d *Daemon) keepLease(ctx context.Context, runID string, stopRun context.CancelFunc) {
+	duration, margin := d.leaseDuration, d.leaseSafetyMargin
+	if duration == 0 {
+		duration = 10 * time.Minute // engine.LeaseDuration
+	}
+	if margin == 0 {
+		margin = time.Minute
+	}
+	window := duration - margin
+	deadline := time.Now().Add(window)
 	ticker := time.NewTicker(d.heartbeatInterval)
 	defer ticker.Stop()
-	for {
+	// Stop execution independently of the HTTP transport. Even a stalled
+	// heartbeat must not delay cancellation until it returns.
+	beats, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timer := time.AfterFunc(time.Until(deadline), func() {
+		stopRun()
+		cancel()
+	})
+	defer timer.Stop()
+	for beats.Err() == nil && time.Now().Before(deadline) {
 		select {
-		case <-ctx.Done():
-			return
+		case <-beats.Done():
+			continue
 		case <-ticker.C:
-			var beat protocol.HeartbeatResponse
-			call, cancel := context.WithTimeout(ctx, callTimeout)
-			err := d.client.Post(call, "/api/v1/runs/"+runID+"/heartbeat", struct{}{}, &beat)
-			cancel()
-			var response *ResponseError
-			if errors.As(err, &response) && response.Stopped() {
-				stopRun()
-			} else if err != nil && ctx.Err() == nil {
-				fmt.Fprintf(d.log, "machinist: heartbeat run %s: %v\n", runID, err)
-			} else if beat.Cancel {
-				stopRun()
-			}
 		}
+		var beat protocol.HeartbeatResponse
+		sent := time.Now()
+		err := d.client.Post(beats, "/api/v1/runs/"+runID+"/heartbeat", struct{}{}, &beat)
+		if beats.Err() != nil {
+			break
+		}
+		if stopped(err) || beat.Cancel {
+			stopRun()
+			return
+		}
+		if err != nil {
+			fmt.Fprintf(d.log, "machinist: heartbeat run %s: %v\n", runID, err)
+			continue
+		}
+		if !time.Now().Before(deadline) || !timer.Stop() {
+			break
+		}
+		deadline = sent.Add(window)
+		timer.Reset(time.Until(deadline))
+	}
+	if ctx.Err() == nil {
+		// The timer callback may still be running. Cancel before returning.
+		stopRun()
+		fmt.Fprintf(d.log, "machinist: stopping run %s after %s without a confirmed lease renewal\n", runID, window)
 	}
 }
 

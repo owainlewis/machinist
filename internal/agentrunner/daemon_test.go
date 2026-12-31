@@ -8,10 +8,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
@@ -186,6 +188,115 @@ func TestDaemonStopsAgentWhenControlPlaneSays(t *testing.T) {
 			}
 		})
 	}
+}
+
+type heartbeatTransport func(*http.Request) (*http.Response, error)
+
+func (f heartbeatTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestKeepLeaseFencesOnlyAfterUninterruptedLoss(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status       int
+		recoverAfter int
+		wantStop     bool
+	}{
+		{"unavailable", 503, -1, true},
+		{"unauthorized", 401, -1, true},
+		{"network", -1, -1, true},
+		{"in flight at deadline", 0, -1, true},
+		{"healthy", 200, 0, false},
+		{"recovered", 503, 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				client := NewClient("http://control.test", "runner")
+				var beats atomic.Int32
+				client.http.Transport = heartbeatTransport(func(r *http.Request) (*http.Response, error) {
+					n := int(beats.Add(1))
+					status := tc.status
+					if tc.recoverAfter >= 0 && n > tc.recoverAfter {
+						status = 200
+					}
+					switch status {
+					case -1:
+						return nil, io.ErrUnexpectedEOF
+					case 0:
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					}
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+				})
+				var log lockedBuffer
+				d := &Daemon{client: client, log: &log, heartbeatInterval: 10 * time.Millisecond,
+					leaseDuration: 50 * time.Millisecond, leaseSafetyMargin: 5 * time.Millisecond}
+				run, stop := context.WithCancel(ctx)
+				defer stop()
+				go d.keepLease(ctx, fixtureRun, stop)
+				time.Sleep(44 * time.Millisecond)
+				synctest.Wait()
+				if run.Err() != nil || beats.Load() == 0 {
+					t.Fatalf("premature cancellation or missing heartbeat: %v, %d", run.Err(), beats.Load())
+				}
+				time.Sleep(time.Millisecond)
+				synctest.Wait()
+				if tc.wantStop {
+					if run.Err() == nil || !strings.Contains(log.String(), "stopping run "+fixtureRun) {
+						t.Fatalf("run still active or missing log at deadline: %v, %s", run.Err(), log.String())
+					}
+					return
+				}
+				time.Sleep(150 * time.Millisecond)
+				synctest.Wait()
+				if run.Err() != nil || beats.Load() < 19 {
+					t.Fatalf("healthy run stopped: %v after %d heartbeats", run.Err(), beats.Load())
+				}
+			})
+		})
+	}
+}
+
+func TestKeepLeaseCountsFromStartOfLastSuccessfulHeartbeat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		client := NewClient("http://control.test", "runner")
+		first := true
+		client.http.Transport = heartbeatTransport(func(r *http.Request) (*http.Response, error) {
+			if first {
+				first = false
+				time.Sleep(8 * time.Millisecond)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+			}
+			<-r.Context().Done()
+			// Simulate a transport that takes time to unwind after cancellation.
+			time.Sleep(10 * time.Millisecond)
+			return nil, r.Context().Err()
+		})
+		d := &Daemon{client: client, log: io.Discard, heartbeatInterval: 10 * time.Millisecond,
+			leaseDuration: 50 * time.Millisecond, leaseSafetyMargin: 5 * time.Millisecond}
+		run, stop := context.WithCancel(ctx)
+		defer stop()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			d.keepLease(ctx, fixtureRun, stop)
+		}()
+		// Sent at 10 ms, acknowledged at 18 ms. Stop at 10 + 45, not 18 + 45.
+		time.Sleep(54 * time.Millisecond)
+		synctest.Wait()
+		if run.Err() != nil {
+			t.Fatal("first heartbeat did not renew the lease")
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if run.Err() == nil {
+			t.Error("response latency extended the lease")
+		}
+		<-done
+	})
 }
 
 func TestDaemonKeepsWorkingWhenControlPlaneIsUnreachable(t *testing.T) {
@@ -781,8 +892,8 @@ func TestDaemonGivesUpOnPersistentCompletion5xxStopsLeaseAndFreesSlot(t *testing
 	if !strings.Contains(log.String(), "machinist: report run "+fixtureRun) {
 		t.Fatalf("expected failure log for %s, got:\n%s", fixtureRun, log.String())
 	}
-	if _, err := os.Stat(daemon.runDirectory(fixtureRun)); !os.IsNotExist(err) {
-		t.Fatalf("abandoned run directory was not cleaned up: %v", err)
+	if !strings.Contains(log.String(), "keeping run "+fixtureRun) {
+		t.Fatalf("expected to retain abandoned run after failed completion: %s", log.String())
 	}
 }
 
@@ -939,4 +1050,85 @@ func TestRetryBoundsAndNonRetryableErrors(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestHandleKeepsFilesUntilCompletionAcknowledged(t *testing.T) {
+	for _, status := range []int{204, 404, 409, 503} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/complete") {
+					t.Errorf("unexpected request %s", r.URL.Path)
+				}
+				w.WriteHeader(status)
+			}))
+			defer server.Close()
+			var log lockedBuffer
+			d := &Daemon{
+				config: config.Runner{DataDirectory: t.TempDir()}, log: &log,
+				client: NewClient(server.URL, "token"), retryMaxAttempts: 1,
+				eventInterval: time.Hour, heartbeatInterval: time.Hour,
+				executor: executorFunc(func(context.Context, runner.RunRequest) runner.RunResult {
+					return runner.RunResult{State: runner.StateSucceeded}
+				}),
+			}
+			dir := d.runDirectory(fixtureRun)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{"events.jsonl", "result.json"} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte("{}"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d.handle(t.Context(), runner.RunRequest{RunID: fixtureRun})
+			if status == 503 {
+				for _, file := range []string{"events.jsonl", "result.json"} {
+					if data, err := os.ReadFile(filepath.Join(dir, file)); err != nil || string(data) != "{}" {
+						t.Errorf("lost %s after failed report: %v", file, err)
+					}
+				}
+				if !strings.Contains(log.String(), "keeping run "+fixtureRun) {
+					t.Errorf("missing warning: %s", log.String())
+				}
+			} else if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatalf("run directory still present: %v", err)
+			}
+		})
+	}
+}
+
+func TestStoppedRefreshCancelsBeforeNextStep(t *testing.T) {
+	for _, status := range []int{401, 403, 404, 409} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var refreshes atomic.Int32
+			plane := newFakeControlPlane()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/github-token") && refreshes.Add(1) == 2 {
+					w.WriteHeader(status)
+					return
+				}
+				plane.ServeHTTP(w, r)
+			}))
+			defer server.Close()
+			cfg := config.Runner{DataDirectory: t.TempDir()}
+			local, err := NewLocal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := &Daemon{config: cfg, client: NewClient(server.URL, "token"), executor: local,
+				log: io.Discard, eventInterval: time.Hour, heartbeatInterval: time.Hour, retryMaxAttempts: 1}
+			marker := filepath.Join(t.TempDir(), "published")
+			d.handle(t.Context(), runner.RunRequest{
+				RunID: fixtureRun, GitHubToken: "initial", TimeoutMillis: 60000,
+				Steps: []runner.Step{{Name: "build", Run: "true"}, {Name: "publish", Run: "touch '" + marker + "'"}},
+			})
+			got := plane.completion(fixtureRun)
+			if !strings.Contains(got.Error, "HTTP "+strconv.Itoa(status)) {
+				t.Errorf("missing refresh status in %q", got.Error)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) || refreshes.Load() != 2 || got.State != "cancelled" || got.FailedStep != "publish" || len(got.Stages) != 2 || got.Stages[1].State != "cancelled" {
+				t.Fatalf("marker err = %v, refreshes = %d, completion = %+v", err, refreshes.Load(), got)
+			}
+		})
+	}
 }

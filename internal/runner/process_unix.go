@@ -186,7 +186,7 @@ func StopRunProcesses(runDirectory string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if len(owners) == 0 {
+	if owners == nil {
 		// Older daemons wrote events but no owner records. A live step may
 		// still be using this workspace after an upgrade.
 		if _, err := os.Lstat(filepath.Join(runDirectory, "events.jsonl")); err == nil {

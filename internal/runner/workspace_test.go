@@ -351,7 +351,7 @@ func TestStepsCanCallTheRunningMachinist(t *testing.T) {
 
 // A run whose token came from the control plane starts each step with a new
 // one, so a late step cannot outlive the hour the first token lasts. When the
-// control plane cannot make one, the step keeps the token it had.
+// control plane is unreachable, an active run keeps the token it had.
 func TestEachStepStartsWithAFreshGitHubToken(t *testing.T) {
 	request := stepsRequest(
 		Step{Name: "one", Run: `printf '%s %s\n' "$GH_TOKEN" "$GITHUB_TOKEN" >> "$MACHINIST_DIR/../tokens"`},
@@ -377,6 +377,18 @@ func TestEachStepStartsWithAFreshGitHubToken(t *testing.T) {
 	}
 	if got := string(body); got != "fresh-1 fresh-1\nfresh-2 fresh-2\nfresh-2 fresh-2\n" {
 		t.Fatalf("tokens seen by steps:\n%s", got)
+	}
+}
+
+func TestRefreshCannotReuseTokenAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	request := RunRequest{GitHubToken: "cached", RefreshToken: func(context.Context) (string, error) {
+		cancel()
+		return "", errors.New("connection lost")
+	}}
+	if _, err := freshToken(ctx, request, []string{"GH_TOKEN=cached"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("refresh allowed after cancellation: %v", err)
 	}
 }
 
