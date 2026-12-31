@@ -176,6 +176,11 @@ test("pr_ready stands out as Needs you, shows Run again and Cancel, and active j
   assert.match(waitingForCI, />Cancel<\/button>/);
   assert.doesNotMatch(waitingForCI, />Run again<\/button>/);
   assert.doesNotMatch(waitingForCI, />Delete<\/button>/);
+  const verifying = page({
+    ticket: { ...ticket, state: "verifying", pr_number: 14, pr_state: "merged", base_branch: "release" },
+  });
+  assert.match(verifying, /Pull request merged\. Verifying CI on the merge commit for release\./);
+  assert.doesNotMatch(verifying, /GitHub merge confirmation/);
   const confirmedMerge = page({
     ticket: { ...ticket, state: "done", pr_number: 14, pr_state: "merged" },
     steps: [{ name: "merge", agents: [] }],

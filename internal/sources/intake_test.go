@@ -147,3 +147,26 @@ func TestAssignAcceptsARepositoryAddedInTheApp(t *testing.T) {
 		t.Fatalf("after removing, err = %v", err)
 	}
 }
+
+func TestIssueAssignmentJoinsGitHubTrackerAndReplaysSnapshot(t *testing.T) {
+	intake, github := newIntake(t)
+	github.SetIssue(5, "Broken login", "Login fails on Safari")
+	ctx := t.Context()
+	tracker, created, err := intake.Store.CreateTicket(ctx, tickets.NewTicket{Source: "github", SourceKey: "github:owner/repo#5", Repo: "owner/repo", Agent: "default", Title: "Broken login", Body: "Broken login\n\nLogin fails on Safari\n\nIssue owner/repo#5: https://github.com/owner/repo/issues/5"})
+	if err != nil || !created {
+		t.Fatal(err)
+	}
+	github.SetIssue(5, "Edited login issue", "New text after tracker intake")
+	req := AssignRequest{Repo: "owner/repo", RequestID: "r1", IssueNumber: 5}
+	for range 2 {
+		job, created, err := intake.Assign(ctx, req, "alice")
+		if err != nil || created || job.ID != tracker.ID {
+			t.Fatalf("assignment: %+v, %v", job, err)
+		}
+		github.RemoveIssue(5)
+	}
+	req.BaseBranch = "release"
+	if _, _, err := intake.Assign(ctx, req, "alice"); !errors.Is(err, tickets.ErrPayloadConflict) {
+		t.Fatalf("different base accepted: %v", err)
+	}
+}

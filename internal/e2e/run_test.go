@@ -489,8 +489,8 @@ func TestRunOpensAPullRequestInOneGo(t *testing.T) {
 		got, err := s.store.Ticket(t.Context(), created.ID)
 		return err == nil && got.State == tickets.StatePRReady && got.Shipping == ""
 	})
-	// The run API maps both pr_ready and done to "done".
-	if view := s.job(t, created.ID); view.State != "done" || view.PRNumber != 7 || view.MergeGateDecision != "approve" || view.MergeGateRisk != "low" || view.MergeGateReason != "Low-risk change covered by tests." {
+	// A held PR still needs a person.
+	if view := s.job(t, created.ID); view.State != "needs_you" || view.PRNumber != 7 || view.MergeGateDecision != "approve" || view.MergeGateRisk != "low" || view.MergeGateReason != "Low-risk change covered by tests." {
 		t.Fatalf("job = %+v", view)
 	}
 	runs, err := s.store.Runs(t.Context(), created.ID)
@@ -806,8 +806,17 @@ func TestTheRunnerIsFreeWhileChecksRun(t *testing.T) {
 	if got, err := s.store.Ticket(t.Context(), ticket.ID); err != nil || got.State != tickets.StatePRReady {
 		t.Fatalf("ticket = %+v, err = %v", got, err)
 	}
+	s.github.SetCommitChecks(`[{"check_runs":[{"name":"test","status":"in_progress"}]}]`, `[[]]`)
 	s.github.SetChecks([]map[string]string{{"name": "test", "bucket": "pass", "link": "https://ci.example.test/1"}})
-	s.waitForState(t, ticket.ID, tickets.StateDone)
+	verifying := s.waitForState(t, ticket.ID, tickets.StateVerifying)
+	if verifying.MergeSHA != strings.Repeat("a", 40) || verifying.ReviewedHeadSHA == "" || verifying.ReviewedBaseSHA == "" || verifying.MainVerifiedAt != nil || s.job(t, ticket.ID).State != "verifying" {
+		t.Fatalf("awaiting merge checks: %+v", verifying)
+	}
+	s.github.SetCommitChecks(`[{"check_runs":[{"name":"test","status":"completed","conclusion":"success"}]}]`, `[[]]`)
+	done := s.waitForState(t, ticket.ID, tickets.StateDone)
+	if done.MainVerifiedAt == nil || !strings.Contains(done.MainCIURL, verifying.MergeSHA) || !strings.Contains(strings.Join(s.github.Calls(), " "), "/commits/"+verifying.MergeSHA+"/check-runs") {
+		t.Fatalf("missing merge verification: %+v", done)
+	}
 	if merged := s.github.Merged(); len(merged) == 0 || merged[0] != "7" {
 		t.Fatalf("merged = %v", merged)
 	}
@@ -933,5 +942,21 @@ func (s *system) waitForCleanup(t *testing.T, runID string) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
+	}
+}
+
+func TestFailedMergeCommitChecksFailTheJob(t *testing.T) {
+	s := startWith(t, options{docker: true, claude: claudeScript, factory: installReviewPipeline})
+	const failureURL = "https://ci.example.test/main-failure"
+	sha := strings.Repeat("c", 40)
+	s.github.SetMergeSHA(7, sha)
+	s.github.SetCommitChecks(`[{"check_runs":[{"name":"test","status":"completed","conclusion":"failure","html_url":"https://ci.example.test/main-failure"}]}]`, `[[]]`)
+	job := s.createTicketWithPipeline(t, "with-review")
+	failed := s.waitForState(t, job.ID, tickets.StateFailed)
+	if failed.MergeSHA != sha || failed.PRState != tickets.PRMerged || failed.MainCIURL != failureURL || failed.MainVerifiedAt != nil || s.job(t, job.ID).State != "failed" {
+		t.Fatalf("failed verification: %+v", failed)
+	}
+	if msg, err := s.store.LatestMessage(t.Context(), job.ID); err != nil || !strings.Contains(msg, sha) || !strings.Contains(msg, failureURL) {
+		t.Fatalf("message=%s err=%v", msg, err)
 	}
 }

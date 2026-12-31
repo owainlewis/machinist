@@ -38,7 +38,8 @@ var ErrPermanentTrigger = errors.New("permanent trigger failure")
 
 // PR is a pull request found for a ticket's branch.
 type PR struct {
-	Number int
+	BaseBranch string
+	Number     int
 	// Closed means closed without merging.
 	Closed bool
 	Merged bool
@@ -99,6 +100,7 @@ type Options struct {
 	// conflict. Zero disables automatic steward retries.
 	StewardRetries int
 	FindPR         PRFinder
+	CommitChecks   func(context.Context, string, string) ([]ship.Check, error)
 	// PullRequests reaches one pull request on GitHub, to wait for its checks
 	// and merge it. Without it, a pull request a run hands over stays open.
 	PullRequests PullRequests
@@ -827,8 +829,10 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			body, _ := json.Marshal(watch)
 			transition.Shipping = string(body)
 		}
-		if completion.Ship != nil && (transition.State == tickets.StatePRReady || transition.State == tickets.StateDone) {
+		if completion.Ship != nil && (transition.State == tickets.StatePRReady || transition.State == tickets.StateVerifying || transition.State == tickets.StateDone) {
 			transition.MergeGate = mergeGateOf(*completion.Ship)
+			transition.ReviewedHeadSHA = completion.Ship.ReviewHeadSHA
+			transition.ReviewedBaseSHA = completion.Ship.ReviewBaseSHA
 		}
 		if transition.MergedAt != nil {
 			transition.Reviews = reviews
@@ -853,7 +857,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	if transitioned && enqueuedTriggers > 0 {
 		e.deliverTriggersBestEffort(ctx, ticket.ID)
 	}
-	if transitioned && ticket.State == tickets.StateDone && ticket.PRState == tickets.PRMerged && ticket.MergedAt != nil {
+	if transitioned && ticket.State == tickets.StateVerifying && ticket.PRState == tickets.PRMerged && ticket.MergedAt != nil {
 		mergeSHA := ""
 		if pr != nil && pr.Merged {
 			mergeSHA = pr.MergeSHA
@@ -959,15 +963,6 @@ func (e *Engine) resolveTriggers(ctx context.Context, fac *factory.Factory, pare
 		})
 	}
 	return pending
-}
-
-func (e *Engine) hasOnMerge(presetName string) bool {
-	fac := e.currentFactory()
-	if fac == nil {
-		return false
-	}
-	preset, ok := fac.Preset(presetName)
-	return ok && len(preset.OnMerge) > 0
 }
 
 func (e *Engine) resolveOnMerge(ctx context.Context, fac *factory.Factory, parent tickets.Ticket, mergeSHA string) []tickets.PendingTrigger {
@@ -1291,8 +1286,7 @@ func (e *Engine) readReviews(ctx context.Context, runID string, number int, merg
 	return &reviews, nil
 }
 
-// decide is the state table for the end of a run. A job ends done (with a pull
-// request or without one), waiting at a gate, or failed.
+// decide maps a run result to the next job state. A merge starts verification.
 func decide(status string, report *protocol.Report, reason string, pr *PR) tickets.Transition {
 	transition := tickets.Transition{}
 	if pr != nil {
@@ -1354,16 +1348,19 @@ func decide(status string, report *protocol.Report, reason string, pr *PR) ticke
 			transition.State = tickets.StatePRReady
 			transition.Report = protocol.OutcomePRReady + ": " + report.Summary
 		}
-		if pr != nil && pr.Merged {
-			transition.Report = "merged: " + report.Summary
-			at := pr.ChangedAt
-			if at.IsZero() {
-				at = time.Now()
-			}
-			transition.MergedAt = &at
-		}
 	default:
 		transition.State, transition.Message = tickets.StateFailed, report.Summary
+	}
+	if pr != nil && pr.Merged && (report.Outcome == protocol.OutcomeNoChange || report.Outcome == protocol.OutcomePRReady) {
+		transition.State = tickets.StateVerifying
+		transition.MergeSHA = pr.MergeSHA
+		transition.BaseBranch = pr.BaseBranch
+		transition.Report = "merged: " + report.Summary
+		at := pr.ChangedAt
+		if at.IsZero() {
+			at = time.Now()
+		}
+		transition.MergedAt = &at
 	}
 	return transition
 }

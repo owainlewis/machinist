@@ -141,7 +141,7 @@ func runMergedParentJob(t *testing.T, eng *Engine, key, preset, body, mergeSHA s
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doneTicket.State != tickets.StateDone || doneTicket.PRState != tickets.PRMerged {
+	if doneTicket.State != tickets.StateVerifying || doneTicket.PRState != tickets.PRMerged {
 		t.Fatalf("parent ticket not merged: %+v", doneTicket)
 	}
 	return doneTicket, req.RunID
@@ -843,7 +843,7 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got.State != tickets.StateDone || got.PRState != tickets.PRMerged || got.MergedAt == nil {
+				if got.State != tickets.StateVerifying || got.PRState != tickets.PRMerged || got.MergedAt == nil {
 					t.Fatalf("parent merge broken by scorer storage failure: %+v", got)
 				}
 			})

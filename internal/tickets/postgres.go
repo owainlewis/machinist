@@ -428,6 +428,19 @@ var postgresMigrations = []postgresMigration{
 			`CREATE INDEX IF NOT EXISTS idx_scorer_observations_status ON scorer_observations(status, seq, id)`,
 		},
 	},
+	{
+		version: 15,
+		statements: []string{
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS work_key TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS payload_digest TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS reviewed_head_sha TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS reviewed_base_sha TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS main_ci_url TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS main_verified_at TIMESTAMPTZ`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS one_active_ticket_per_work ON tickets(work_key) WHERE work_key <> '' AND state IN ('working','waiting','needs_you','pr_ready','verifying')`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS one_active_ticket_per_issue_v15 ON tickets(repo, issue_number) WHERE issue_number IS NOT NULL AND state IN ('working','waiting','needs_you','pr_ready','verifying')`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

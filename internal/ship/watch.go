@@ -138,7 +138,8 @@ type Steward struct {
 
 // Look is what one look at a pull request found.
 type Look struct {
-	Outcome string
+	BaseBranch string
+	Outcome    string
 	// Watch is what to keep for the next look, when Outcome is Waiting.
 	Watch Watch
 	// MergeSHA is the commit SHA landed on the base branch when Outcome is Merged.
@@ -280,7 +281,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	}
 	mergeSHA, err := github.Merge(ctx, watch.Head)
 	if err == nil {
-		return Look{Outcome: Merged, MergeSHA: mergeSHA, Message: "Merged: " + pr.URL, Log: "merged"}, nil
+		return Look{Outcome: Merged, BaseBranch: branch, MergeSHA: mergeSHA, Message: "Merged: " + pr.URL, Log: "merged"}, nil
 	}
 	if isTransient(ctx, err) {
 		return waiting(watch), err

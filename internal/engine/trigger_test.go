@@ -181,8 +181,8 @@ func TestTriggerChildCreationIdempotencyGateResumeRerunAndCancel(t *testing.T) {
 		Key:            "trigger:" + req1.RunID + ":start-deploy",
 		Preset:         "deploy",
 		Repo:           "owner/repo",
-		Prompt:         "Release v2.0",
-		Vars:           map[string]string{"environment": "staging"},
+		Prompt:         "Release v2.0\n\nFull release notes here.",
+		Vars:           wantVars,
 		ParentTicketID: parent.ID,
 	})
 	if err != nil || dupCreated || dupChild.ID != child1.ID {

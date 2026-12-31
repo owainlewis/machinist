@@ -207,6 +207,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		AutoMerge:      machinistConfig.GitHub.AutoMerges(),
 		StewardRetries: machinistConfig.GitHub.StewardRetryLimit(),
 		FindPR:         findPR(client),
+		CommitChecks:   client.CommitChecks,
 		PullRequests: func(repository string, number int) ship.GitHub {
 			return pullRequest{client: client, repository: repository, number: number}
 		},
@@ -503,6 +504,7 @@ func findPR(client *ghclient.Client) engine.PRFinder {
 		if pr.Merged {
 			pr.ChangedAt = found.MergedAt
 			pr.MergeSHA = found.MergeSHA
+			pr.BaseBranch = found.BaseBranch
 		} else if pr.Closed {
 			pr.ChangedAt = found.ClosedAt
 		}

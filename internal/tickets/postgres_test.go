@@ -604,7 +604,7 @@ func TestPostgresMigrationV13AddsEventTypeIndex(t *testing.T) {
 }
 
 func TestPostgresMigrationV14AddsScorerTables(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
+	last := postgresMigrations[13]
 	if last.version != 14 {
 		t.Fatalf("latest postgres migration = v%d, want v14", last.version)
 	}
@@ -882,5 +882,23 @@ func TestConcurrentIssueContentionInRerunAndReply(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPostgresMigrationV15ExpandsTickets(t *testing.T) {
+	migration := postgresMigrations[len(postgresMigrations)-1]
+	sql := strings.Join(migration.statements, "\n")
+	if migration.version != 15 || strings.Contains(sql, "DROP ") || strings.Contains(sql, "CREATE TABLE") {
+		t.Fatalf("unexpected v15 migration: %+v", migration)
+	}
+	for _, name := range []string{"work_key", "payload_digest", "reviewed_head_sha", "reviewed_base_sha", "main_ci_url"} {
+		if !strings.Contains(sql, name+" TEXT NOT NULL DEFAULT ''") {
+			t.Fatalf("missing default for %s", name)
+		}
+	}
+	for _, want := range []string{"main_verified_at TIMESTAMPTZ", "UNIQUE INDEX IF NOT EXISTS one_active_ticket_per_work", "work_key <> '' AND state IN ('working','waiting','needs_you','pr_ready','verifying')", "one_active_ticket_per_issue_v15"} {
+		if !strings.Contains(sql, want) {
+			t.Fatalf("missing %s", want)
+		}
 	}
 }

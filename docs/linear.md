@@ -212,8 +212,11 @@ Machinist writes to Linear itself. The agent gets no Linear access.
   Machinist (when `server.public_url` is set) so someone can approve or deny it there. Gate
   `details` files are never posted to Linear.
 - **Pull request.** Machinist comments the pull request's link on the issue.
-- **Merge.** When the pull request merges, the issue moves to **Done**, or the team's first
-  completed state.
+- **Merge.** Machinist comments with the pull request and merge SHA. The issue stays
+  **In Progress** until the target branch’s required checks pass on that commit. Then it
+  moves to **Done** or the team's first completed state. Failed verification returns the
+  issue to **Todo** with the reason and a CI link. Editing a completed or cancelled issue
+  does not start a job.
 - **Closed.** When the pull request closes without merging, Machinist comments on the issue
   and leaves its state alone.
 - **No pull request.** When the job ends with nothing to change, such as an issue that is

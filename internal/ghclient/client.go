@@ -384,8 +384,9 @@ func (c *Client) PostComment(ctx context.Context, repository string, number int,
 
 // PRRef is the PR found for a branch.
 type PRRef struct {
-	Number int
-	State  string
+	BaseBranch string
+	Number     int
+	State      string
 	// MergedAt and ClosedAt are zero until the PR merges or closes.
 	MergedAt  time.Time
 	ClosedAt  time.Time
@@ -400,11 +401,12 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 	if err := validRepository(repository); err != nil {
 		return nil, err
 	}
-	output, err := c.run(ctx, repository, "find PR", nil, "pr", "list", "--repo", repository, "--head", branch, "--state", "all", "--limit", "100", "--json", "number,state,isCrossRepository,mergedAt,closedAt,createdAt,mergeCommit")
+	output, err := c.run(ctx, repository, "find PR", nil, "pr", "list", "--repo", repository, "--head", branch, "--state", "all", "--limit", "100", "--json", "number,state,isCrossRepository,mergedAt,closedAt,createdAt,mergeCommit,baseRefName")
 	if err != nil {
 		return nil, err
 	}
 	var candidates []struct {
+		BaseBranch        string     `json:"baseRefName"`
 		Number            int        `json:"number"`
 		State             string     `json:"state"`
 		IsCrossRepository bool       `json:"isCrossRepository"`
@@ -423,7 +425,7 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 		if candidate.IsCrossRepository {
 			continue
 		}
-		reference := &PRRef{Number: candidate.Number, State: candidate.State}
+		reference := &PRRef{BaseBranch: candidate.BaseBranch, Number: candidate.Number, State: candidate.State}
 		if candidate.MergedAt != nil {
 			reference.MergedAt = *candidate.MergedAt
 		}
@@ -915,4 +917,89 @@ func (c *Client) Commit(ctx context.Context, repository, sha string) (Commit, er
 		commit.Parents[i].SHA = strings.ToLower(strings.TrimSpace(commit.Parents[i].SHA))
 	}
 	return commit, nil
+}
+
+// CommitChecks reads the latest check runs and commit statuses on the exact
+// landed commit. Neither the PR head nor the moving branch tip is evidence.
+func (c *Client) CommitChecks(ctx context.Context, repository, sha string) ([]Check, error) {
+	if err := validRepository(repository); err != nil {
+		return nil, err
+	}
+	if !commitSHAPattern.MatchString(sha) {
+		return nil, fmt.Errorf("invalid merge commit SHA %q", sha)
+	}
+	read := func(path string, target any) error {
+		output, err := c.run(ctx, repository, "read commit checks", nil, "api", "--method", "GET", "--paginate", "--slurp", fmt.Sprintf("repos/%s/commits/%s/%s", repository, sha, path))
+		if err != nil {
+			return err
+		}
+		return decode("read commit checks", output, target)
+	}
+	var runs []struct {
+		Runs []struct {
+			Name, Status, Conclusion string
+			URL                      string `json:"html_url"`
+		} `json:"check_runs"`
+	}
+	if err := read("check-runs?filter=latest&per_page=100", &runs); err != nil {
+		return nil, err
+	}
+	var checks []Check
+	if len(runs) == 0 {
+		return nil, errors.New("missing check runs response")
+	}
+	for _, page := range runs {
+		if page.Runs == nil {
+			return nil, errors.New("missing check runs")
+		}
+		for _, run := range page.Runs {
+			bucket := "fail"
+			switch run.Status {
+			case "queued", "requested", "in_progress", "pending", "waiting":
+				bucket = "pending"
+			case "completed":
+				switch run.Conclusion {
+				case "success":
+					bucket = "pass"
+				case "skipped":
+					bucket = "skipping"
+				case "cancelled":
+					bucket = "cancel"
+				}
+			}
+			checks = append(checks, Check{Name: run.Name, Bucket: bucket, Link: run.URL})
+		}
+	}
+	var statuses [][]struct {
+		Context, State string
+		URL            string `json:"target_url"`
+	}
+	if err := read("statuses?per_page=100", &statuses); err != nil {
+		return nil, err
+	}
+	if len(statuses) == 0 {
+		return nil, errors.New("missing commit statuses response")
+	}
+	// GitHub returns statuses newest first. Keep only the latest per context.
+	seen := map[string]bool{}
+	for _, page := range statuses {
+		if page == nil {
+			return nil, errors.New("missing commit statuses")
+		}
+		for _, status := range page {
+			if seen[status.Context] {
+				continue
+			}
+			seen[status.Context] = true
+			bucket := "fail"
+			switch status.State {
+			case "success":
+				bucket = "pass"
+			case "pending":
+				bucket = "pending"
+			}
+			checks = append(checks, Check{Name: status.Context, Bucket: bucket, Link: status.URL})
+		}
+	}
+	return checks, nil
 }

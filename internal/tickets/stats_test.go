@@ -147,7 +147,7 @@ func TestStatsMeasureTheWayToMergeAndThePeopleItNeeded(t *testing.T) {
 	}
 	reviewed := clock(11, 0)
 	at = clock(12, 1)
-	if _, _, err := store.SetPRState(ctx, listed[0], PRUpdate{Number: 7, State: PRMerged, At: clock(12, 0), OpenedAt: opened, Reviews: &Reviews{Count: 2, First: &reviewed}}); err != nil {
+	if _, _, err := store.SetPRState(ctx, listed[0], PRUpdate{MergeEvidence: MergeEvidence{MergeSHA: "landed"}, Number: 7, State: PRMerged, At: clock(12, 0), OpenedAt: opened, Reviews: &Reviews{Count: 2, First: &reviewed}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -191,6 +191,7 @@ func TestStatsMeasureTheWayToMergeAndThePeopleItNeeded(t *testing.T) {
 		t.Fatalf("steps = %v, want %v", stats.Steps, want)
 	}
 
+	verifyTicket(t, store, merged.ID)
 	// Running the merged job again starts a new pull request, so the old one's
 	// times and touches no longer count.
 	at = clock(15, 0)

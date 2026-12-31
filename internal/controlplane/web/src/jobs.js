@@ -32,6 +32,7 @@ export function jobState(ticket, running = false) {
   switch (ticket?.state) {
     case "working": return running ? "running" : "queued";
     case "waiting": return "waiting";
+    case "verifying": return "waiting_for_ci";
     case "pr_ready": return isWaitingForCI(ticket) ? "waiting_for_ci" : "needs_you";
     case "done": return "done";
     case "cancelled": return "cancelled";
@@ -239,7 +240,7 @@ export const quickFilters = [
 ];
 
 const quickFilterStates = {
-  running: "running",
+  running: "running,verifying",
   done: "done,pr_ready",
   failed: "failed",
   needs_person: "pr_ready,waiting",
@@ -279,6 +280,7 @@ export function paginationOf({ total = 0, offset = 0, count = 0, pageSize = list
 
 export function matchesQuick(ticket, running, quick) {
   if (!quick) return true;
+  if (quick === "running" && ticket.state === "verifying") return true;
   if (quick === "needs_person") return ticket.state === "pr_ready" || ticket.state === "waiting";
   if (quick === "done") return ticket.state === "done" || ticket.state === "pr_ready";
   return jobState(ticket, running) === quick;

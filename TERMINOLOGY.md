@@ -41,6 +41,7 @@ the job, the job keeps its ID and gets a new run.
   decision answer different questions.
 - **Merge gate** assesses the pull request against the team's merge policy. A low-risk
   verdict alone does not authorize a merge. See [Merge policies](docs/merge-policies.md).
+- **Verifying** means a pull request has merged and the job is waiting for required checks on the merge commit. The Jobs board shows **Waiting for CI**.
 - **PR Steward** can requeue work to address failed checks or merge conflicts within
   the configured retry limit.
 

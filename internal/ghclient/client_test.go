@@ -608,3 +608,24 @@ func TestClassicEnforcementCannotProveRulesetAdminEnforcement(t *testing.T) {
 		t.Fatalf("mixed protection = %+v, %v", got, err)
 	}
 }
+
+func TestCommitChecksUsesExactSHAAndLatestStatuses(t *testing.T) {
+	github := fakegh.Install(t, "bot")
+	client := New()
+	sha := strings.Repeat("b", 40)
+	github.SetCommitChecks(`[{"check_runs":[{"name":"unit","status":"completed","conclusion":"success"}]},{"check_runs":[{"name":"lint","status":"completed","conclusion":"skipped"},{"name":"integration","status":"in_progress"},{"name":"build","status":"completed","conclusion":"cancelled"}]}]`, `[[{"context":"deploy","state":"failure","target_url":"https://ci.test/failure"}],[{"context":"deploy","state":"success"}]]`)
+	got, err := client.CommitChecks(t.Context(), "owner/repo", sha)
+	want := []Check{{Name: "unit", Bucket: "pass"}, {Name: "lint", Bucket: "skipping"}, {Name: "integration", Bucket: "pending"}, {Name: "build", Bucket: "cancel"}, {Name: "deploy", Bucket: "fail", Link: "https://ci.test/failure"}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("checks=%+v err=%v", got, err)
+	}
+	for _, suffix := range []string{"check-runs", "statuses"} {
+		if !strings.Contains(strings.Join(github.Calls(), " "), "/commits/"+sha+"/"+suffix) {
+			t.Fatal(github.Calls())
+		}
+	}
+	github.SetCommitChecks(`[{"check_runs":[]}]`, `[null]`)
+	if _, err := client.CommitChecks(t.Context(), "owner/repo", sha); err == nil {
+		t.Fatal("accepted incomplete response")
+	}
+}

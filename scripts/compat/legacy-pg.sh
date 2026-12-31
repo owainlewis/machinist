@@ -134,14 +134,16 @@ for item in "public-v11:e2f9f9de1b8aab805d31a9d5d104b9da83aa6f0c:11" "production
  test "$(query 'SELECT count(*) FROM automations')" = 2
  test "$(query 'SELECT count(*) FROM runs')" = 3
  run_fixture "$tmp/rc" verify
- test "$(query 'SELECT max(version) FROM schema_migrations')" = 14
+ test "$(query 'SELECT max(version) FROM schema_migrations')" = 15
  test "$(query 'SELECT count(*) FROM automations')" = 2
  test "$(query 'SELECT count(*) FROM runs')" = 3
  test "$(query "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('workstream_members','automation_workstreams')")" = 0
  test "$(query "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('run_scorer_snapshots','scorer_observations')")" = 2
  test "$(query "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='run_activity_events' AND column_name='event_type'")" = 1
+ test "$(query "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='tickets' AND column_name IN ('work_key','payload_digest','reviewed_head_sha','reviewed_base_sha','main_ci_url','main_verified_at')")" = 6
+ test "$(query "SELECT count(*) FROM tickets WHERE payload_digest='' AND main_verified_at IS NULL")" = 3
  run_fixture "$tmp/rc" observe
  (cd "$tmp/rc"; COMPAT_DB="$ds" go test -v ./internal/sources -run '^TestIndependentLegacyDuePoll$' -count=1)
  test "$(query 'SELECT count(*) FROM runs')" = 3
- echo "PASS $label -> candidate schema14 (preserved state, no managed-workstream tables)"
+ echo "PASS $label -> candidate schema15 (preserved state, no managed-workstream tables)"
 done

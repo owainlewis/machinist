@@ -2,7 +2,6 @@ package sources
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -138,7 +137,7 @@ func (i *Intake) Trigger(ctx context.Context, request TriggerRequest) (tickets.T
 // of the original issue or message, if there is one.
 type start struct {
 	source, origin, link, key, preset, repo, baseBranch, prompt, harness, model, by string
-	parentTicketID, mergeSHA                                                        string
+	linearIdentifier, parentTicketID, mergeSHA                                      string
 	vars                                                                            map[string]string
 	runsOn                                                                          []string
 	// preResolved skips re-looking up the preset and resolving its vars when
@@ -148,11 +147,6 @@ type start struct {
 }
 
 func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, error) {
-	if existing, err := i.Store.TicketBySourceKey(ctx, job.key); err == nil {
-		return existing, false, nil
-	} else if !errors.Is(err, tickets.ErrNotFound) {
-		return tickets.Ticket{}, false, err
-	}
 	var preset factory.Preset
 	if !job.preResolved {
 		// A one-off job names no preset and gets the default one.
@@ -201,22 +195,23 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 		return tickets.Ticket{}, false, invalid("prompt is required")
 	}
 	return i.Store.CreateTicket(ctx, tickets.NewTicket{
-		Source:         job.source,
-		Origin:         job.origin,
-		SourceURL:      job.link,
-		Repo:           repository,
-		BaseBranch:     job.baseBranch,
-		Title:          title(prompt),
-		Body:           prompt,
-		Agent:          job.preset,
-		Harness:        job.harness,
-		Model:          job.model,
-		RunsOn:         job.runsOn,
-		Vars:           resolvedVars,
-		ParentTicketID: job.parentTicketID,
-		MergeSHA:       job.mergeSHA,
-		CreatedBy:      job.by,
-		SourceKey:      job.key,
+		Source:           job.source,
+		LinearIdentifier: job.linearIdentifier,
+		Origin:           job.origin,
+		SourceURL:        job.link,
+		Repo:             repository,
+		BaseBranch:       job.baseBranch,
+		Title:            title(prompt),
+		Body:             prompt,
+		Agent:            job.preset,
+		Harness:          job.harness,
+		Model:            job.model,
+		RunsOn:           job.runsOn,
+		Vars:             resolvedVars,
+		ParentTicketID:   job.parentTicketID,
+		MergeSHA:         job.mergeSHA,
+		CreatedBy:        job.by,
+		SourceKey:        job.key,
 	})
 }
 

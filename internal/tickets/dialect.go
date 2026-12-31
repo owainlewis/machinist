@@ -199,20 +199,18 @@ func isScheduleActiveUniqueViolation(err error) bool {
 		strings.Contains(msg, "tickets.source")
 }
 
-// isIssueActiveUniqueViolation reports whether err is a unique constraint
-// failure on one_active_ticket_per_issue (PostgreSQL) or
-// tickets.repo, tickets.issue_number (SQLite).
+// isIssueActiveUniqueViolation recognizes the legacy issue and canonical work indexes.
 func isIssueActiveUniqueViolation(err error) bool {
 	if !isUniqueViolation(err) {
 		return false
 	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		return pgErr.Code == "23505" && pgErr.ConstraintName == "one_active_ticket_per_issue"
+		return pgErr.Code == "23505" && (pgErr.ConstraintName == "one_active_ticket_per_issue" || pgErr.ConstraintName == "one_active_ticket_per_issue_v15" || pgErr.ConstraintName == "one_active_ticket_per_work")
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "one_active_ticket_per_issue") ||
-		strings.Contains(msg, "tickets.repo, tickets.issue_number")
+		strings.Contains(msg, "tickets.repo, tickets.issue_number") || strings.Contains(msg, "tickets.work_key")
 }
 
 // isSourceKeyUniqueViolation reports whether err is a unique constraint

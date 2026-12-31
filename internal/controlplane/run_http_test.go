@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -100,7 +101,8 @@ func TestJobStateFollowsTheTicket(t *testing.T) {
 		{tickets.StateWorking, ended, JobQueued},
 		{tickets.StateWorking, running, JobRunning},
 		{tickets.StateWaiting, ended, JobWaiting},
-		{tickets.StatePRReady, ended, JobDone},
+		{tickets.StatePRReady, ended, mcpJobNeedsYou},
+		{tickets.StateVerifying, ended, tickets.StateVerifying},
 		{tickets.StateDone, ended, JobDone},
 		{tickets.StateFailed, ended, JobFailed},
 		{tickets.StateCancelled, nil, JobCancelled},
@@ -634,5 +636,82 @@ func TestRunAPIAcceptsAndReturnsHarnessAndModel(t *testing.T) {
 	resp, body = f.call(t, http.MethodGet, "/machinist/jobs", f.token, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"harness":"codex"`) || !strings.Contains(string(body), `"model":"gpt-5-codex"`) {
 		t.Fatalf("list = %d: %s", resp.StatusCode, body)
+	}
+}
+
+func TestConcurrentLinearRESTAndMCPIntake(t *testing.T) {
+	f := newFixture(t)
+	f.connect(t)
+	ctx := t.Context()
+	const prompt = "Fix checkout\n\nIssue ENG-474: https://linear.app/team/issue/ENG-474"
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	if err := f.store.SetCursor(ctx, "linear", "", at); err != nil {
+		t.Fatal(err)
+	}
+	tracker := &recordingTracker{name: "linear", assignments: []sources.Assignment{{
+		Key: "linear:issue-id", Issue: "issue-id", Identifier: "ENG-474", Title: "Fix checkout", URL: "https://linear.app/team/issue/ENG-474", Team: "ENG", Actor: "alice", UpdatedAt: at.Add(time.Minute),
+	}}}
+	poller := sources.Poller{Tracker: tracker, Intake: f.server.intake, Store: f.store, MaxJobsPerHour: 10, Rules: sources.TrackerRules{AllowedUsers: []string{"alice"}, Preset: "default", Teams: map[string]string{"ENG": "owner/repo"}}}
+	req := sources.RunRequest{Key: "linear:eng-474", Prompt: prompt, Vars: map[string]string{"repo": "OWNER/repo"}}
+	args := map[string]any{"key": "LINEAR:ENG-474", "repo": "owner/repo", "prompt": prompt}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	var rest, mcp string
+	wg.Go(func() {
+		<-start
+		if err := poller.Poll(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	wg.Go(func() {
+		<-start
+		resp, data := f.call(t, http.MethodPost, "/machinist/run", f.token, req)
+		if resp.StatusCode != 200 && resp.StatusCode != 201 {
+			t.Errorf("run: %d %s", resp.StatusCode, data)
+			return
+		}
+		var result job
+		if err := json.Unmarshal(data, &result); err != nil {
+			t.Error(err)
+		}
+		rest = result.ID
+	})
+	wg.Go(func() {
+		<-start
+		resp, data := f.mcpCall(t, f.token, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "run_job", "arguments": args}})
+		var rpc struct{ Result mcpCallResult }
+		if resp.StatusCode != 200 || json.Unmarshal(data, &rpc) != nil || len(rpc.Result.Content) != 1 {
+			t.Errorf("MCP: %d %s", resp.StatusCode, data)
+			return
+		}
+		var result mcpRunJobResult
+		if err := json.Unmarshal([]byte(rpc.Result.Content[0].Text), &result); err != nil {
+			t.Error(err)
+		}
+		mcp = result.ID
+	})
+	close(start)
+	wg.Wait()
+	jobs, err := f.store.ListTickets(ctx, tickets.TicketFilter{})
+	if err != nil || len(jobs) != 1 || jobs[0].ID != rest || rest != mcp || jobs[0].WorkKey != "linear:issue-id" || len(jobs[0].PayloadDigest) != 64 {
+		t.Fatalf("rest=%s mcp=%s jobs=%+v err=%v", rest, mcp, jobs, err)
+	}
+	reports, err := f.store.TrackerJobs(ctx, "linear")
+	if err != nil || len(reports) != 1 || !reports[0].Reported[tickets.ReportStarted] {
+		t.Fatalf("tracker lost: %+v %v", reports, err)
+	}
+	req.Prompt = "Different"
+	for _, key := range []string{"linear:eng-474", "linear:issue-id"} {
+		req.Key = key
+		if resp, data := f.call(t, http.MethodPost, "/machinist/run", f.token, req); resp.StatusCode != 409 {
+			t.Fatalf("run conflict: %d %s", resp.StatusCode, data)
+		}
+	}
+	args["prompt"] = "Different"
+	if resp, data := f.mcpCall(t, f.token, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": "run_job", "arguments": args}}); resp.StatusCode != 409 || !strings.Contains(string(data), "different payload") {
+		t.Fatalf("MCP conflict: %d %s", resp.StatusCode, data)
+	}
+	if resp, data := f.call(t, http.MethodPost, "/api/v1/tickets", f.token, sources.AssignRequest{RequestID: "linear:issue-id", Repo: "owner/repo", Title: "Changed", Body: "Changed"}); resp.StatusCode != 409 {
+		t.Fatalf("assign conflict: %d %s", resp.StatusCode, data)
 	}
 }

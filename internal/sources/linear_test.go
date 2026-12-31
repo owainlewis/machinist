@@ -1072,12 +1072,17 @@ func TestAMergedPullRequestMovesItsIssueToDoneOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.poll(t)
+	if p.state(t, job.ID) != tickets.StateVerifying || p.linear.stateOf("a1") != "s-progress" || !strings.Contains(strings.Join(p.linear.news("a1"), " "), "pull/7 at landed") {
+		t.Fatal("missing merge or premature Done")
+	}
+	verifyTrackerMerge(t, p.store, job.ID)
+	p.poll(t)
 	moves := p.linear.moves
 	p.poll(t)
 	if got := p.linear.stateOf("a1"); got != "s-done" || p.linear.moves != moves {
 		t.Fatalf("state = %q, moves = %d then %d", got, moves, p.linear.moves)
 	}
-	if got := p.linear.news("a1"); len(got) != 1 {
+	if got := p.linear.news("a1"); len(got) != 2 {
 		t.Fatalf("comments = %v", got)
 	}
 }
@@ -1109,7 +1114,7 @@ func (p *polling) setPR(t *testing.T, id, state string) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = p.store.SetPRState(t.Context(), listed, tickets.PRUpdate{Number: 7, State: state, At: p.now})
+	_, _, err = p.store.SetPRState(t.Context(), listed, tickets.PRUpdate{MergeEvidence: tickets.MergeEvidence{MergeSHA: "landed"}, Number: 7, State: state, At: p.now})
 	return err
 }
 
@@ -1122,6 +1127,7 @@ func TestRunningAMergedJobAgainMovesItsIssueBackToInProgress(t *testing.T) {
 	if err := p.setPR(t, job.ID, tickets.PRMerged); err != nil {
 		t.Fatal(err)
 	}
+	verifyTrackerMerge(t, p.store, job.ID)
 	p.poll(t)
 	if got := p.linear.stateOf("a1"); got != "s-done" {
 		t.Fatalf("state = %q", got)
@@ -1149,6 +1155,9 @@ func TestRunningAJobAgainAfterItsPullRequestEndedCommentsTheNewOne(t *testing.T)
 			}
 			if err := p.setPR(t, job.ID, ended); err != nil {
 				t.Fatal(err)
+			}
+			if ended == tickets.PRMerged {
+				verifyTrackerMerge(t, p.store, job.ID)
 			}
 			p.poll(t)
 			before := len(p.linear.news("a1"))
@@ -1178,6 +1187,9 @@ func TestNoChangeRerunAfterEndedPRReturnsIssueWithoutRelinkingOldPR(t *testing.T
 			}
 			if err := p.setPR(t, job.ID, ended); err != nil {
 				t.Fatal(err)
+			}
+			if ended == tickets.PRMerged {
+				verifyTrackerMerge(t, p.store, job.ID)
 			}
 			p.poll(t)
 			before := len(p.linear.news("a1"))
@@ -1669,6 +1681,95 @@ func TestOwnerWithdrawalWhileShipping(t *testing.T) {
 			}
 			if got := p.state(t, job.ID); got != tickets.StateCancelled || pull.merged {
 				t.Fatalf("state=%q merged=%v", got, pull.merged)
+			}
+		})
+	}
+}
+
+func verifyTrackerMerge(t *testing.T, store *tickets.Store, id string) {
+	t.Helper()
+	job, err := store.Ticket(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := store.FinishVerification(t.Context(), job, "https://ci.test/pass", ""); err != nil || !changed {
+		t.Fatalf("verification: %v, %v", changed, err)
+	}
+}
+
+func TestEditedCompletedAndCanceledIssuesNeverStart(t *testing.T) {
+	p := newPolling(t)
+	p.poll(t)
+	p.now = p.now.Add(time.Minute)
+	for _, state := range []string{"completed", "canceled"} {
+		p.linear.assign(state, "ENG", "owain", p.now)
+		p.linear.set(state, func(issue *fakeIssue) { issue.State.Type = state })
+	}
+	p.poll(t)
+	if jobs := p.tickets(t); len(jobs) != 0 {
+		t.Fatal(jobs)
+	}
+	if !strings.Contains(strings.Join(p.linear.queries, " "), `state: {type: {nin: ["completed", "canceled"]}}`) {
+		t.Fatal("missing server-side workflow filter")
+	}
+}
+
+func TestLinearWaitsForLandedCommitChecks(t *testing.T) {
+	for _, bucket := range []string{"pass", "fail"} {
+		t.Run(bucket, func(t *testing.T) {
+			p := newPolling(t)
+			job := p.started(t)
+			ctx := t.Context()
+			if _, _, err := p.store.Apply(ctx, job.ID, tickets.StateWorking, tickets.Transition{State: tickets.StatePRReady, PRNumber: 7, Shipping: `{"review_head_sha":"head","review_base_sha":"base"}`}); err != nil {
+				t.Fatal(err)
+			}
+			const sha = "0123456789abcdef0123456789abcdef01234567"
+			const link = "https://ci.test/build/77"
+			result := "pending"
+			e := engine.New(engine.Options{Store: p.store,
+				FindPR: func(context.Context, string, string) (*engine.PR, error) {
+					return &engine.PR{Number: 7, Merged: true, MergeSHA: sha, BaseBranch: "main", ChangedAt: p.now}, nil
+				},
+				PullRequests: func(string, int) ship.GitHub { return &withdrawingPull{} },
+				CommitChecks: func(_ context.Context, repo, commit string) ([]ship.Check, error) {
+					if repo != "owner/repo" || commit != sha {
+						t.Fatalf("checked %s at %s", repo, commit)
+					}
+					return []ship.Check{{Name: "test", Bucket: result, Link: link}}, nil
+				},
+			})
+			poll := func() {
+				t.Helper()
+				if err := e.CheckPRs(ctx); err != nil {
+					t.Fatal(err)
+				}
+				p.poll(t)
+			}
+			poll()
+			poll()
+			verifying, err := p.store.Ticket(ctx, job.ID)
+			if err != nil || verifying.State != tickets.StateVerifying || verifying.MergeSHA != sha || verifying.ReviewedHeadSHA != "head" || verifying.ReviewedBaseSHA != "base" || verifying.MainVerifiedAt != nil || p.linear.stateOf("a1") != "s-progress" {
+				t.Fatalf("before verification: %+v, %v", verifying, err)
+			}
+			result = bucket
+			poll()
+			poll()
+			after, err := p.store.Ticket(ctx, job.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			comments := strings.Join(p.linear.news("a1"), "\n")
+			if strings.Count(comments, "pull/7 at "+sha) != 1 {
+				t.Fatalf("merge notification: %s", comments)
+			}
+			if bucket == "pass" {
+				if after.State != tickets.StateDone || after.MainVerifiedAt == nil || !strings.Contains(after.MainCIURL, sha) || p.linear.stateOf("a1") != "s-done" {
+					t.Fatalf("after successful CI: %+v", after)
+				}
+			} else {
+				if after.State != tickets.StateFailed || after.MainVerifiedAt != nil || after.MainCIURL != link || p.linear.stateOf("a1") != "s-todo" || p.linear.moves != 2 || strings.Count(comments, link) != 1 || !strings.Contains(comments, "main CI failed for merge commit "+sha) {
+					t.Fatalf("after failed CI: %+v, comments: %s", after, comments)
+				}
 			}
 		})
 	}

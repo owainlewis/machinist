@@ -142,6 +142,16 @@ func TestIndependentLegacyUpgrade(t *testing.T) {
 	}
 	t.Log("All three legacy automations, history, scheduling, manual-only, runner and run receipt preserved")
 	if mode == "verify" {
+		// This fixture also compiles against the legacy binaries.
+		for _, row := range saved.R {
+			job, err := f.store.Ticket(ctx, row.Latest)
+			must(err)
+			for _, field := range []string{"WorkKey", "PayloadDigest", "ReviewedHeadSHA", "ReviewedBaseSHA", "MainCIURL", "MainVerifiedAt"} {
+				if !reflect.ValueOf(job).FieldByName(field).IsZero() {
+					t.Fatalf("legacy job %s has unexpected %s", job.ID, field)
+				}
+			}
+		}
 		call("PUT", "/api/v1/automations/file-weekday", map[string]string{"repo": "owner/repo", "preset": "default", "prompt": "no"}, http.StatusConflict)
 		call("PUT", "/api/v1/automations/db-weekday", map[string]string{"repo": "owner/repo", "preset": "default", "prompt": "Database routine updated", "schedule": "0 8 * * 1-5", "timezone": "America/New_York"}, http.StatusOK)
 		for _, name := range []string{"file-weekday", "db-weekday", "db-manual"} {
