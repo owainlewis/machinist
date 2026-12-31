@@ -26,8 +26,7 @@ type MergeOptions struct {
 	Branch string
 	// AutoMerge is MACHINIST_AUTO_MERGE: false leaves every pull request open.
 	AutoMerge bool
-	// WithoutReview merges with no review.json, for presets with no review
-	// step. Otherwise a missing review leaves the pull request open.
+	// WithoutReview hands off a PR for observation only.
 	WithoutReview bool
 	// RequireGate requires a valid merge-gate.json before auto-merging. When
 	// false, a missing merge-gate.json is ignored for presets without a gate,
@@ -68,6 +67,7 @@ func Merge(ctx context.Context, options MergeOptions) error {
 	}
 	request, gate, hasGate := shipRequest(options)
 	request.Head = pr.HeadRefOid
+	request.Hold = Blocker(options.AutoMerge, request)
 	body, err := json.Marshal(request)
 	if err != nil {
 		return err
@@ -75,7 +75,7 @@ func Merge(ctx context.Context, options MergeOptions) error {
 	if err := writeControlFileAtomic(filepath.Join(options.Control, protocol.ShipFile), body); err != nil {
 		return err
 	}
-	reason := Blocker(options.AutoMerge, request)
+	reason := request.Hold
 	if hasGate {
 		comment := FormatGateComment(gate, pr.HeadRefOid, reason == "", reason)
 		if shouldCommentGate(pr.Comments, comment, pr.HeadRefOid) {
@@ -111,6 +111,8 @@ func shipRequest(options MergeOptions) (protocol.Ship, Gate, bool) {
 		}
 	default:
 		request.Verdict = review.Verdict
+		request.ReviewHeadSHA = review.ReviewHeadSHA
+		request.ReviewBaseSHA = review.ReviewBaseSHA
 		if request.Hold == "" {
 			request.Hold = mergeBlocker(review)
 		}
@@ -135,10 +137,10 @@ func shipRequest(options MergeOptions) (protocol.Ship, Gate, bool) {
 	}
 }
 
-// Blocker says why a pull request must stay open, or "" when it may merge
-// once its checks pass. It needs auto-merge on and an accepted review, or no
-// review at all in a preset without one. The control plane asks it again with
-// its own github.auto_merge, so no step can merge what the settings forbid.
+const unboundReview = "human review required: the review does not identify the pull request head and base commits"
+
+// Blocker applies the control plane's settings even when a runner omits a hold.
+// The watcher also compares both reviewed commits against GitHub on every look.
 func Blocker(autoMerge bool, request protocol.Ship) string {
 	if !autoMerge {
 		return "auto-merge is off"
@@ -156,9 +158,12 @@ func Blocker(autoMerge bool, request protocol.Ship) string {
 		}
 	}
 	switch {
+	case request.WithoutReview:
+		return "human review required: the run used --without-review"
 	case request.Verdict == Accepted:
-		return ""
-	case request.Verdict == "" && request.WithoutReview:
+		if request.ReviewHeadSHA == "" || request.ReviewHeadSHA != request.Head || request.ReviewBaseSHA == "" {
+			return unboundReview
+		}
 		return ""
 	case request.Verdict == "":
 		return ErrNoReview.Error()

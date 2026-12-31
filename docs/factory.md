@@ -596,26 +596,27 @@ The last step, `machinist merge`, is code, not an agent. The default pipeline ru
 pull request to the control plane and ends at once, so the run is over and its runner slot is
 free while CI runs. The result says whether the pull request will merge or stays open, and
 why. The job is `pr_ready` while the control plane watches the checks, about once a minute.
-It merges the pull request with `gh pr merge` when all of these hold, and otherwise leaves it
-open for a person:
 
-- `github.auto_merge` is on. The control plane checks its own setting, whatever a step says.
-- When a pipeline requires a review step (`machinist merge --require-gate`, without
-  `--without-review`), `review.json` must be valid with verdict `accepted` (a missing review
-  leaves the pull request open). The default single-agent pipeline passes `--without-review`,
-  so no `review.json` is required.
-- `merge-gate.json` (required by `--require-gate` in the default pipeline, and enforced whenever present) is valid with `decision: "approve"` and `risk: "low"`. Medium- or high-risk changes stay open for human review with the judgment commented on the pull request.
-- Every check on the pull request passed. The control plane waits for them, and for checks
-  to start, up to two and a half minutes, before it treats the repository as having none. A
-  failed check fails the job, even when the pull request would have stayed open anyway.
+### Automatic merge requirements
 
-- The pull request's head is still the commit the merge step saw, or the one
-  the control plane's own branch update made from it. A commit pushed after the run
-  leaves the pull request open for a person.
+The default pipeline leaves the pull request open for a person. The control plane still
+watches CI and a failed check fails the job. To qualify for automatic merging, a pipeline
+must meet all of these conditions.
 
-The merge names the head commit whose checks passed, so GitHub refuses any other. A branch
-that fell behind its base is updated, up to three times, and every check must pass again on
-the new head. It merges with the first of a merge commit, a squash and a rebase that the
+- The control plane has `github.auto_merge` enabled and the run omitted `--without-review`.
+- The review step wrote `review.json` with verdict `accepted` and the commits it reviewed
+  in `review_head_sha` and `review_base_sha`. The merge step forwards those values unchanged.
+  Both must match the live pull request. Older runners and reviews without both values
+  leave the pull request open. A push or branch update requires fresh review.
+- Any supplied or required `merge-gate.json` approves the change as low risk.
+- GitHub reports a protected target branch with required checks and enforces up-to-date
+  checks or a merge queue. The control plane must be able to read active rules, classic
+  protection and token permissions. It holds the PR if the token may bypass protection.
+- Every required check passed. A missing or skipped required check blocks the merge.
+  If no checks appear within two and a half minutes, the pull request stays open.
+
+The control plane passes the reviewed head to `gh pr merge --match-head-commit`.
+It merges with the first of a merge commit, a squash and a rebase that the
 repository allows, so squash-only and rebase-only repositories work without a setting. With a
 GitHub App the control plane merges with the app's token, and otherwise with its own
 `GH_TOKEN`, so that token needs to be able to merge.
@@ -634,8 +635,8 @@ of immediately failing or abandoning it:
 - The follow-up prompt tells the agent to fetch `origin`, merge the job's target base ref (`origin/<base_branch>` when `base_branch` is set, or `origin/HEAD` otherwise), resolve any
   conflicts, inspect and fix the failing check, run local checks, and commit on the branch so
   the run pushes the update and re-runs `merge-gate` (and `review`, when configured).
-- **Safety guardrails:** PR Steward never runs if a person pushed commits to the branch after
-  the last run's head commit, or if the pull request was already merged or closed.
+- PR Steward skips held pull requests, including those in observe mode. It also skips
+  changed heads and pull requests that have already merged or closed.
 - **Metrics:** Automatic steward retries are not counted as human `reruns` touches in Dashboard
   metrics. Once `github.steward_retries` is exhausted, Machinist falls back to marking the job
   `failed` (on CI failure) or leaving the pull request open (on merge conflict) and notifies

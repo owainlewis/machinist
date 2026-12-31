@@ -13,8 +13,11 @@ import (
 // fakeGitHub is one pull request. Each look reads views and checks from the
 // front of their lists, and the last entry repeats.
 type fakeGitHub struct {
-	views  []PullRequest
-	checks [][]Check
+	protection    *Protection
+	protectionErr error
+	target        string
+	views         []PullRequest
+	checks        [][]Check
 	// refuse is what GitHub answers to each merge; "" merges.
 	refuse     []string
 	mergeSHA   string
@@ -48,6 +51,14 @@ func (f *fakeGitHub) Checks(context.Context) ([]Check, error) {
 	return checks, nil
 }
 
+func (f *fakeGitHub) BranchProtection(_ context.Context, branch string) (Protection, error) {
+	f.target = branch
+	if f.protection != nil {
+		return *f.protection, f.protectionErr
+	}
+	return Protection{Protected: true, Strict: true, RequiredChecks: []string{"test"}}, f.protectionErr
+}
+
 func (f *fakeGitHub) Merge(_ context.Context, head string) (string, error) {
 	attempt := len(f.merged)
 	f.merged = append(f.merged, head)
@@ -68,7 +79,7 @@ func (f *fakeGitHub) UpdateBranch(context.Context) error {
 }
 
 func open(head, mergeState string) PullRequest {
-	return PullRequest{Number: 7, URL: "https://github.com/o/r/pull/7", State: "OPEN", MergeStateStatus: mergeState, HeadRefOid: head}
+	return PullRequest{Number: 7, URL: "https://github.com/o/r/pull/7", State: "OPEN", MergeStateStatus: mergeState, HeadRefOid: head, BaseRefName: "main", BaseRefOid: "base"}
 }
 
 var (
@@ -76,6 +87,10 @@ var (
 	running = []Check{{Name: "test", Bucket: "pending"}, {Name: "lint", Bucket: "pass"}}
 	start   = time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)
 )
+
+func reviewedWatch() Watch {
+	return Watch{Since: start, Head: "sha1", ReviewHeadSHA: "sha1", ReviewBaseSHA: "base"}
+}
 
 func look(t *testing.T, github *fakeGitHub, watch Watch, now time.Time) Look {
 	t.Helper()
@@ -88,7 +103,7 @@ func look(t *testing.T, github *fakeGitHub, watch Watch, now time.Time) Look {
 
 func TestLookMergesTheCheckedHeadOnceEveryCheckPassed(t *testing.T) {
 	github := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{running, passed}, mergeSHA: "landedsha123"}
-	watch := Watch{Since: start}
+	watch := reviewedWatch()
 	first := look(t, github, watch, start.Add(time.Minute))
 	if first.Outcome != Waiting || len(github.merged) != 0 {
 		t.Fatalf("first look = %+v, merged %v", first, github.merged)
@@ -102,43 +117,43 @@ func TestLookMergesTheCheckedHeadOnceEveryCheckPassed(t *testing.T) {
 func TestLookFailsOnAFailedCheckEvenWhenTheChangeStaysOpen(t *testing.T) {
 	for _, hold := range []string{"", "auto-merge is off"} {
 		github := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{{{Name: "lint", Bucket: "pass"}, {Name: "test", Bucket: "fail", Link: "https://ci/2"}}}}
-		got := look(t, github, Watch{Hold: hold, Since: start}, start)
+		got := look(t, github, Watch{Hold: hold, Since: start, Head: "sha1", ReviewHeadSHA: "sha1", ReviewBaseSHA: "base"}, start)
 		if got.Outcome != CheckFailed || got.Message != `Left open: check "test" failed: https://ci/2. https://github.com/o/r/pull/7` || len(github.merged) != 0 {
 			t.Fatalf("hold %q: look = %+v, merged %v", hold, got, github.merged)
 		}
 	}
 	cancelled := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{{{Name: "test", Bucket: "cancel"}}}}
-	if got := look(t, cancelled, Watch{Since: start}, start); got.Outcome != CheckFailed {
+	if got := look(t, cancelled, reviewedWatch(), start); got.Outcome != CheckFailed {
 		t.Fatalf("a cancelled check: %+v", got)
 	}
 }
 
 func TestLookLeavesAHeldPullRequestOpenOnceChecksPass(t *testing.T) {
 	github := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{passed}}
-	got := look(t, github, Watch{Hold: "auto-merge is off", Since: start}, start)
+	got := look(t, github, Watch{Hold: "auto-merge is off", Since: start, Head: "sha1"}, start)
 	// The run's result already said why, so nothing more is said.
 	if got.Outcome != LeftOpen || got.Message != "" || len(github.merged) != 0 {
 		t.Fatalf("look = %+v, merged %v", got, github.merged)
 	}
 }
 
-func TestLookWaitsForChecksToStartThenGoesOnWithoutAny(t *testing.T) {
+func TestLookWaitsForChecksToStartThenLeavesOpenWithoutAny(t *testing.T) {
 	github := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{nil}}
-	if got := look(t, github, Watch{Since: start}, start.Add(StartGrace-time.Second)); got.Outcome != Waiting || len(github.merged) != 0 {
+	if got := look(t, github, reviewedWatch(), start.Add(StartGrace-time.Second)); got.Outcome != Waiting || len(github.merged) != 0 {
 		t.Fatalf("early look = %+v", got)
 	}
-	if got := look(t, github, Watch{Since: start}, start.Add(StartGrace)); got.Outcome != Merged {
+	if got := look(t, github, reviewedWatch(), start.Add(StartGrace)); got.Outcome != LeftOpen || len(github.merged) != 0 {
 		t.Fatalf("late look = %+v", got)
 	}
 }
 
-func TestLookUpdatesABranchThatFellBehindAndMergesItsNewHead(t *testing.T) {
+func TestLookUpdatesABranchButRequiresFreshReview(t *testing.T) {
 	github := &fakeGitHub{
 		views:  []PullRequest{open("sha1", "BEHIND"), open("sha1", "CLEAN"), open("sha2", "CLEAN")},
 		checks: [][]Check{passed, {{Name: "lint", Bucket: "pass"}}, running, passed},
 	}
 	now := start
-	got := look(t, github, Watch{Since: start, Head: "sha1"}, now)
+	got := look(t, github, reviewedWatch(), now)
 	if got.Outcome != Waiting || github.updates != 1 || got.Watch.OldHead != "sha1" || got.Watch.Head != "sha1" || got.Watch.Updates != 1 || !slices.Equal(got.Watch.Seen, []string{"test", "lint"}) {
 		t.Fatalf("first look = %+v, updates %d", got, github.updates)
 	}
@@ -147,25 +162,16 @@ func TestLookUpdatesABranchThatFellBehindAndMergesItsNewHead(t *testing.T) {
 	if got = look(t, github, got.Watch, now); got.Outcome != Waiting || github.checkCount != 1 {
 		t.Fatalf("look at the old head = %+v", got)
 	}
-	// The new head has only one of the checks so far, then one is running.
-	for range 2 {
-		now = now.Add(time.Minute)
-		if got = look(t, github, got.Watch, now); got.Outcome != Waiting || len(github.merged) != 0 {
-			t.Fatalf("look at the new head = %+v", got)
-		}
-	}
-	if got.Watch.Head != "sha2" {
-		t.Fatalf("the updated head was not kept: %+v", got.Watch)
-	}
-	now = now.Add(time.Minute)
-	if got = look(t, github, got.Watch, now); got.Outcome != Merged || !slices.Equal(github.merged, []string{"sha2"}) {
-		t.Fatalf("last look = %+v, merged %v", got, github.merged)
+	// Neither an update nor a racing push inherits the old review.
+	got = look(t, github, got.Watch, now.Add(time.Minute))
+	if got.Outcome != LeftOpen || got.Steward != nil || !strings.Contains(got.Message, "fresh review") || len(github.merged) != 0 || github.checkCount != 1 {
+		t.Fatalf("new head = %+v, merged %v", got, github.merged)
 	}
 }
 
 func TestLookLeavesItOpenWhenTheHeadDoesNotMoveAfterAnUpdate(t *testing.T) {
 	github := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{passed}}
-	watch := Watch{Since: start, OldHead: "sha1", Seen: []string{"test"}, Updates: 1}
+	watch := Watch{Since: start, Head: "sha1", OldHead: "sha1", Seen: []string{"test"}, Updates: 1}
 	if got := look(t, github, watch, start.Add(time.Minute)); got.Outcome != Waiting {
 		t.Fatalf("early look = %+v", got)
 	}
@@ -176,8 +182,9 @@ func TestLookLeavesItOpenWhenTheHeadDoesNotMoveAfterAnUpdate(t *testing.T) {
 }
 
 func TestLookLeavesItOpenWhenACheckDoesNotComeBackAfterAnUpdate(t *testing.T) {
-	github := &fakeGitHub{views: []PullRequest{open("sha2", "CLEAN")}, checks: [][]Check{{{Name: "lint", Bucket: "pass"}}}}
-	watch := Watch{Since: start, Seen: []string{"test", "lint"}, Updates: 1}
+	github := &fakeGitHub{protection: &Protection{Protected: true, Strict: true, RequiredChecks: []string{"check"}},
+		views: []PullRequest{open("sha2", "CLEAN")}, checks: [][]Check{{{Name: "lint", Bucket: "pass"}}}}
+	watch := Watch{Since: start, Head: "sha2", ReviewHeadSHA: "sha2", ReviewBaseSHA: "base", Seen: []string{"test", "lint"}, Updates: 1}
 	if got := look(t, github, watch, start.Add(time.Minute)); got.Outcome != Waiting {
 		t.Fatalf("early look = %+v", got)
 	}
@@ -193,7 +200,8 @@ func TestLookWaitsForDependentAggregatorCheckWhileUpstreamChecksRunPastStartGrac
 	// while upstream checks are pending and only start the missing-check grace
 	// window once pending checks finish.
 	github := &fakeGitHub{
-		views: []PullRequest{open("sha2", "CLEAN")},
+		protection: &Protection{Protected: true, Strict: true, RequiredChecks: []string{"check"}},
+		views:      []PullRequest{open("sha2", "CLEAN")},
 		checks: [][]Check{
 			{{Name: "Linux checks", Bucket: "pending"}, {Name: "macOS checks", Bucket: "pass"}},
 			{{Name: "Linux checks", Bucket: "pending"}, {Name: "macOS checks", Bucket: "pass"}},
@@ -201,7 +209,7 @@ func TestLookWaitsForDependentAggregatorCheckWhileUpstreamChecksRunPastStartGrac
 			{{Name: "Linux checks", Bucket: "pass"}, {Name: "macOS checks", Bucket: "pass"}, {Name: "check", Bucket: "pass"}},
 		},
 	}
-	watch := Watch{Since: start, Seen: []string{"Linux checks", "macOS checks", "check"}, Head: "sha2", Updates: 1}
+	watch := Watch{Since: start, Seen: []string{"Linux checks", "macOS checks", "check"}, Head: "sha2", ReviewHeadSHA: "sha2", ReviewBaseSHA: "base", Updates: 1}
 
 	// Past StartGrace (3m and 4m), Linux checks is still pending: keep waiting and advance Since.
 	t1 := start.Add(3 * time.Minute)
@@ -232,14 +240,15 @@ func TestLookWaitsForDependentAggregatorCheckWhileUpstreamChecksRunPastStartGrac
 
 func TestLookStillFailsIfMissingCheckNeverStartsAfterUpstreamChecksFinish(t *testing.T) {
 	github := &fakeGitHub{
-		views: []PullRequest{open("sha2", "CLEAN")},
+		protection: &Protection{Protected: true, Strict: true, RequiredChecks: []string{"check"}},
+		views:      []PullRequest{open("sha2", "CLEAN")},
 		checks: [][]Check{
 			{{Name: "Linux checks", Bucket: "pending"}},
 			{{Name: "Linux checks", Bucket: "pass"}},
 			{{Name: "Linux checks", Bucket: "pass"}},
 		},
 	}
-	watch := Watch{Since: start, Seen: []string{"Linux checks", "check"}, Head: "sha2", Updates: 1}
+	watch := Watch{Since: start, Seen: []string{"Linux checks", "check"}, Head: "sha2", ReviewHeadSHA: "sha2", ReviewBaseSHA: "base", Updates: 1}
 
 	// Still pending at 4m: refreshes Since to 4m.
 	t1 := start.Add(4 * time.Minute)
@@ -263,7 +272,7 @@ func TestLookStillFailsIfMissingCheckNeverStartsAfterUpstreamChecksFinish(t *tes
 
 func TestLookLeavesItOpenWhenGitHubRefusesTheMerge(t *testing.T) {
 	github := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{passed}, refuse: []string{"Required review is missing"}}
-	got := look(t, github, Watch{Since: start}, start)
+	got := look(t, github, reviewedWatch(), start)
 	if got.Outcome != LeftOpen || got.Message != "Left open: GitHub refused the merge: Required review is missing. https://github.com/o/r/pull/7" {
 		t.Fatalf("look = %+v", got)
 	}
@@ -271,7 +280,7 @@ func TestLookLeavesItOpenWhenGitHubRefusesTheMerge(t *testing.T) {
 
 func TestLookUpdatesTheBranchWhenAnotherMergeLandsFirst(t *testing.T) {
 	github := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN"), open("sha1", "BEHIND")}, checks: [][]Check{passed}, refuse: []string{"Base branch was modified"}}
-	got := look(t, github, Watch{Since: start}, start)
+	got := look(t, github, reviewedWatch(), start)
 	if got.Outcome != Waiting || github.updates != 1 || got.Watch.OldHead != "sha1" {
 		t.Fatalf("look = %+v, updates %d", got, github.updates)
 	}
@@ -279,11 +288,11 @@ func TestLookUpdatesTheBranchWhenAnotherMergeLandsFirst(t *testing.T) {
 
 func TestLookGivesUpWhenTheBranchKeepsFallingBehind(t *testing.T) {
 	github := &fakeGitHub{views: []PullRequest{open("sha4", "BEHIND")}, checks: [][]Check{passed}}
-	got := look(t, github, Watch{Since: start, Seen: []string{"test", "lint"}, Updates: 3}, start)
+	got := look(t, github, Watch{Since: start, Head: "sha4", ReviewHeadSHA: "sha4", ReviewBaseSHA: "base", Seen: []string{"test", "lint"}, Updates: 3}, start)
 	if got.Outcome != LeftOpen || !strings.Contains(got.Message, "fell behind the base branch three times") || github.updates != 0 {
 		t.Fatalf("look = %+v, updates %d", got, github.updates)
 	}
-	custom := look(t, github, Watch{Since: start, Seen: []string{"test", "lint"}, Updates: 3, BaseBranch: "release/1.2"}, start)
+	custom := look(t, github, Watch{Since: start, Head: "sha4", ReviewHeadSHA: "sha4", ReviewBaseSHA: "base", Seen: []string{"test", "lint"}, Updates: 3, BaseBranch: "release/1.2"}, start)
 	if custom.Outcome != LeftOpen || !strings.Contains(custom.Message, `fell behind base branch "release/1.2" three times`) || github.updates != 0 {
 		t.Fatalf("custom look = %+v, updates %d", custom, github.updates)
 	}
@@ -291,7 +300,7 @@ func TestLookGivesUpWhenTheBranchKeepsFallingBehind(t *testing.T) {
 
 func TestLookLeavesItOpenWhenTheBranchCannotBeUpdated(t *testing.T) {
 	github := &fakeGitHub{views: []PullRequest{open("sha1", "BEHIND")}, checks: [][]Check{passed}, updateErr: errors.New("merge conflict between base and head")}
-	got := look(t, github, Watch{Since: start}, start)
+	got := look(t, github, reviewedWatch(), start)
 	if got.Outcome != LeftOpen || !strings.Contains(got.Message, "GitHub could not update the branch: merge conflict") {
 		t.Fatalf("look = %+v", got)
 	}
@@ -301,14 +310,14 @@ func TestLookLeavesAPullRequestAPersonSettledToTheWatcher(t *testing.T) {
 	merged := open("sha1", "CLEAN")
 	merged.State = "MERGED"
 	github := &fakeGitHub{views: []PullRequest{merged}, checks: [][]Check{passed}}
-	if got := look(t, github, Watch{Since: start}, start); got.Outcome != Settled || github.checkCount != 0 {
+	if got := look(t, github, reviewedWatch(), start); got.Outcome != Settled || github.checkCount != 0 {
 		t.Fatalf("look = %+v", got)
 	}
 }
 
 func TestLookReturnsAReadErrorSoTheWatcherBacksOff(t *testing.T) {
 	github := &fakeGitHub{readErr: errors.New("rate limit")}
-	if _, err := LookOnce(t.Context(), github, Watch{Since: start}, start); err == nil {
+	if _, err := LookOnce(t.Context(), github, reviewedWatch(), start); err == nil {
 		t.Fatal("no error")
 	}
 }
@@ -316,7 +325,7 @@ func TestLookReturnsAReadErrorSoTheWatcherBacksOff(t *testing.T) {
 // A commit pushed after the review never merges, even once its checks pass.
 func TestLookLeavesItOpenWhenACommitIsPushedAfterTheReview(t *testing.T) {
 	github := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN"), open("sha9", "CLEAN")}, checks: [][]Check{running, passed}}
-	first := look(t, github, Watch{Since: start, Head: "sha1"}, start)
+	first := look(t, github, reviewedWatch(), start)
 	if first.Outcome != Waiting {
 		t.Fatalf("first look = %+v", first)
 	}
@@ -330,7 +339,7 @@ func TestLookLeavesItOpenWhenACommitIsPushedAfterTheReview(t *testing.T) {
 // and merged later.
 func TestLookDoesNotUpdateABranchWithACommitPushedAfterTheReview(t *testing.T) {
 	github := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN"), open("sha9", "BEHIND")}, checks: [][]Check{passed}, refuse: []string{"Head branch was modified"}}
-	got := look(t, github, Watch{Since: start, Head: "sha1"}, start)
+	got := look(t, github, reviewedWatch(), start)
 	if got.Outcome != LeftOpen || !strings.Contains(got.Message, "commits pushed after the review") || github.updates != 0 || !slices.Equal(github.merged, []string{"sha1"}) {
 		t.Fatalf("look = %+v, updates %d, merged %v", got, github.updates, github.merged)
 	}
@@ -349,7 +358,7 @@ func TestLookReturnsTransientMergeErrorsForRetry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			github := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{passed}, mergeErr: tc.err}
-			got, err := LookOnce(t.Context(), github, Watch{Since: start, Head: "sha1"}, start)
+			got, err := LookOnce(t.Context(), github, reviewedWatch(), start)
 			if err == nil {
 				t.Fatalf("LookOnce returned outcome %+v with nil error, want transient error", got)
 			}
@@ -366,21 +375,9 @@ func TestLookReturnsTransientMergeErrorsForRetry(t *testing.T) {
 func TestLookReturnsTransientUpdateBranchErrorsForRetry(t *testing.T) {
 	want := &TransientError{Err: errors.New("gh update branch failed (timeout): signal: killed")}
 	github := &fakeGitHub{views: []PullRequest{open("sha1", "BEHIND")}, checks: [][]Check{passed}, updateErr: want}
-	got, err := LookOnce(t.Context(), github, Watch{Since: start, Head: "sha1"}, start)
+	got, err := LookOnce(t.Context(), github, reviewedWatch(), start)
 	if !errors.Is(err, want) {
 		t.Fatalf("LookOnce = (%+v, %v), want error %v", got, err, want)
-	}
-}
-
-func TestLookPreservesNormalizedWatchAcrossTransientMergeError(t *testing.T) {
-	want := &TransientError{Err: errors.New("gh merge pull request failed (timeout): signal: killed")}
-	github := &fakeGitHub{views: []PullRequest{open("sha2", "CLEAN")}, checks: [][]Check{passed}, mergeErr: want}
-	got, err := LookOnce(t.Context(), github, Watch{Since: start, OldHead: "sha1", Head: "sha1", Updates: 1}, start.Add(time.Minute))
-	if !errors.Is(err, want) {
-		t.Fatalf("err = %v, want %v", err, want)
-	}
-	if got.Outcome != Waiting || got.Watch.OldHead != "" || got.Watch.Head != "sha2" {
-		t.Fatalf("got = %+v, want Waiting with OldHead cleared and Head=sha2", got)
 	}
 }
 
@@ -390,7 +387,7 @@ func TestLookReportsStewardReasonForFailedCheckAndConflicts(t *testing.T) {
 			views:  []PullRequest{open("sha1", "CLEAN")},
 			checks: [][]Check{{{Name: "Linux checks", Bucket: "fail", Link: "https://ci/9"}}},
 		}
-		got := look(t, github, Watch{Since: start, Head: "sha1"}, start)
+		got := look(t, github, reviewedWatch(), start)
 		if got.Outcome != CheckFailed || got.Steward == nil {
 			t.Fatalf("got = %+v", got)
 		}
@@ -404,7 +401,7 @@ func TestLookReportsStewardReasonForFailedCheckAndConflicts(t *testing.T) {
 			views:  []PullRequest{open("sha1", "DIRTY")},
 			checks: [][]Check{running},
 		}
-		got := look(t, github, Watch{Since: start, Head: "sha1"}, start)
+		got := look(t, github, reviewedWatch(), start)
 		if got.Outcome != LeftOpen || got.Steward == nil {
 			t.Fatalf("got = %+v", got)
 		}
@@ -419,7 +416,7 @@ func TestLookReportsStewardReasonForFailedCheckAndConflicts(t *testing.T) {
 			checks: [][]Check{passed},
 			refuse: []string{"Pull request is not mergeable"},
 		}
-		got := look(t, github, Watch{Since: start, Head: "sha1"}, start)
+		got := look(t, github, reviewedWatch(), start)
 		if got.Outcome != LeftOpen || got.Steward == nil || got.Steward.Reason != StewardMergeConflict {
 			t.Fatalf("got = %+v", got)
 		}
@@ -431,7 +428,7 @@ func TestLookReportsStewardReasonForFailedCheckAndConflicts(t *testing.T) {
 			checks:    [][]Check{passed},
 			updateErr: errors.New("merge conflict between base and head"),
 		}
-		got := look(t, github, Watch{Since: start, Head: "sha1"}, start)
+		got := look(t, github, reviewedWatch(), start)
 		if got.Outcome != LeftOpen || got.Steward == nil || got.Steward.Reason != StewardMergeConflict || !strings.Contains(got.Steward.Detail, "merge conflict") {
 			t.Fatalf("got = %+v", got)
 		}
@@ -443,7 +440,7 @@ func TestLookReportsStewardReasonForFailedCheckAndConflicts(t *testing.T) {
 			checks:    [][]Check{passed},
 			updateErr: errors.New("Resource not accessible by integration"),
 		}
-		got := look(t, github, Watch{Since: start, Head: "sha1"}, start)
+		got := look(t, github, reviewedWatch(), start)
 		if got.Outcome != LeftOpen || got.Steward != nil {
 			t.Fatalf("got = %+v", got)
 		}
@@ -456,7 +453,7 @@ func TestLookNeverStewardsHumanCommitsOrNonConflictHolds(t *testing.T) {
 			views:  []PullRequest{open("sha9", "DIRTY")},
 			checks: [][]Check{{{Name: "test", Bucket: "fail"}}},
 		}
-		got := look(t, github, Watch{Since: start, Head: "sha1"}, start)
+		got := look(t, github, reviewedWatch(), start)
 		if got.Outcome != LeftOpen || got.Steward != nil || !strings.Contains(got.Message, "commits pushed after the review") {
 			t.Fatalf("got = %+v", got)
 		}
@@ -468,7 +465,7 @@ func TestLookNeverStewardsHumanCommitsOrNonConflictHolds(t *testing.T) {
 			checks:    [][]Check{passed},
 			updateErr: errors.New("merge conflict between base and head"),
 		}
-		got := look(t, github, Watch{Since: start, Head: "sha1"}, start)
+		got := look(t, github, reviewedWatch(), start)
 		if got.Outcome != LeftOpen || got.Steward != nil || !strings.Contains(got.Message, "commits pushed after the review") {
 			t.Fatalf("got = %+v", got)
 		}
@@ -480,7 +477,7 @@ func TestLookNeverStewardsHumanCommitsOrNonConflictHolds(t *testing.T) {
 			checks: [][]Check{passed},
 			refuse: []string{"Required review is missing"},
 		}
-		got := look(t, github, Watch{Since: start, Head: "sha1"}, start)
+		got := look(t, github, reviewedWatch(), start)
 		if got.Outcome != LeftOpen || got.Steward != nil {
 			t.Fatalf("got = %+v", got)
 		}
@@ -505,7 +502,7 @@ func TestLookNeverStewardsHumanCommitsOrNonConflictHolds(t *testing.T) {
 			checks:    [][]Check{passed},
 			updateErr: errors.New("merge conflict between base and head"),
 		}
-		got, err := LookOnce(t.Context(), github, Watch{Since: start, Head: "sha1"}, start)
+		got, err := LookOnce(t.Context(), github, reviewedWatch(), start)
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
 		}
@@ -518,7 +515,7 @@ func TestLookNeverStewardsHumanCommitsOrNonConflictHolds(t *testing.T) {
 		closed := open("sha1", "DIRTY")
 		closed.State = "CLOSED"
 		github := &fakeGitHub{views: []PullRequest{closed}, checks: [][]Check{{{Name: "test", Bucket: "fail"}}}}
-		got := look(t, github, Watch{Since: start, Head: "sha1"}, start)
+		got := look(t, github, reviewedWatch(), start)
 		if got.Outcome != Settled || got.Steward != nil {
 			t.Fatalf("got = %+v", got)
 		}
@@ -534,7 +531,7 @@ func TestLookWaitsOnUnknownMergeStateThenMerges(t *testing.T) {
 		checks:   [][]Check{passed},
 		mergeSHA: "mergedsha",
 	}
-	watch := Watch{Since: start, Head: "sha1"}
+	watch := reviewedWatch()
 
 	t1 := start.Add(10 * time.Minute)
 	first := look(t, github, watch, t1)
@@ -583,7 +580,7 @@ func TestLookWaitsOnUnknownMergeStateAfterRefusedMergeThenMerges(t *testing.T) {
 		mergeSHA: "mergedsha",
 	}
 	t1 := start.Add(10 * time.Minute)
-	first := look(t, github, Watch{Since: start, Head: "sha1"}, t1)
+	first := look(t, github, reviewedWatch(), t1)
 	if first.Outcome != Waiting || len(github.merged) != 1 {
 		t.Fatalf("first look = %+v, merged %v", first, github.merged)
 	}
@@ -600,7 +597,7 @@ func TestLookLeavesItOpenWhenUnknownMergeStatePersistsPastGrace(t *testing.T) {
 		checks: [][]Check{passed},
 	}
 	t1 := start.Add(10 * time.Minute)
-	first := look(t, github, Watch{Since: start, Head: "sha1"}, t1)
+	first := look(t, github, reviewedWatch(), t1)
 	if first.Outcome != Waiting || len(github.merged) != 0 {
 		t.Fatalf("first look = %+v, merged %v", first, github.merged)
 	}
@@ -626,7 +623,7 @@ func TestLookLeavesItOpenWhenFlappingCleanAndUnknownPersistsPastGrace(t *testing
 		refuse: []string{"Pull Request is not mergeable"},
 	}
 	t1 := start.Add(10 * time.Minute)
-	first := look(t, github, Watch{Since: start, Head: "sha1"}, t1)
+	first := look(t, github, reviewedWatch(), t1)
 	if first.Outcome != Waiting {
 		t.Fatalf("first look = %+v", first)
 	}
@@ -638,5 +635,83 @@ func TestLookLeavesItOpenWhenFlappingCleanAndUnknownPersistsPastGrace(t *testing
 	}
 	if !strings.Contains(expired.Message, "GitHub did not finish computing") {
 		t.Fatalf("expired message = %q, want clear mergeability reason", expired.Message)
+	}
+}
+
+func TestLookRejectsEmptyHead(t *testing.T) {
+	github := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{passed}}
+	if got := look(t, github, Watch{Since: start, ReviewHeadSHA: "sha1", ReviewBaseSHA: "base"}, start); got.Outcome != LeftOpen || len(github.merged) != 0 {
+		t.Fatalf("look = %+v, merged %v", got, github.merged)
+	}
+}
+
+func TestLookRequiresLiveProtectionAndPassingRequiredChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		protection Protection
+		err        error
+	}{
+		{"lookup failed", Protection{}, errors.New("denied")},
+		{"unprotected", Protection{Strict: true, RequiredChecks: []string{"test"}}, nil},
+		{"no required checks", Protection{Protected: true, Strict: true}, nil},
+		{"missing", Protection{Protected: true, Strict: true, RequiredChecks: []string{"test", "build"}}, nil},
+		{"skipping", Protection{Protected: true, Strict: true, RequiredChecks: []string{"lint"}}, nil},
+		{"no strict checks or queue", Protection{Protected: true, RequiredChecks: []string{"test"}}, nil},
+		{"admin bypass", Protection{Protected: true, Strict: true, AdminBypass: true, RequiredChecks: []string{"test"}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := open("sha1", "CLEAN")
+			pr.BaseRefName = "release/v1"
+			github := &fakeGitHub{views: []PullRequest{pr}, checks: [][]Check{passed}, protection: &tc.protection, protectionErr: tc.err}
+			watch := reviewedWatch()
+			watch.BaseBranch = "different"
+			got := look(t, github, watch, start)
+			if got.Outcome != LeftOpen || got.Message == "" || got.Steward != nil || len(github.merged) != 0 || github.target != "release/v1" {
+				t.Fatalf("look=%+v, github=%+v", got, github)
+			}
+		})
+	}
+}
+
+func TestLookAllowsQueueWithRequiredChecksAndTargetFallback(t *testing.T) {
+	pr := open("sha1", "CLEAN")
+	pr.BaseRefName = ""
+	github := &fakeGitHub{views: []PullRequest{pr}, checks: [][]Check{passed}, protection: &Protection{Protected: true, MergeQueue: true, RequiredChecks: []string{"test"}}}
+	watch := reviewedWatch()
+	watch.BaseBranch = "release"
+	if got := look(t, github, watch, start); got.Outcome != Merged || github.target != "release" || !slices.Equal(github.merged, []string{"sha1"}) {
+		t.Fatalf("look=%+v, github=%+v", got, github)
+	}
+}
+
+func TestLookRejectsBlockedAndUnboundReviews(t *testing.T) {
+	for name, alter := range map[string]func(*Watch, *PullRequest){
+		"blocked":      func(_ *Watch, p *PullRequest) { p.MergeStateStatus = "BLOCKED" },
+		"old watch":    func(w *Watch, _ *PullRequest) { w.ReviewHeadSHA = ""; w.ReviewBaseSHA = "" },
+		"missing base": func(w *Watch, p *PullRequest) { w.ReviewBaseSHA = ""; p.BaseRefOid = "" },
+		"wrong head":   func(w *Watch, _ *PullRequest) { w.ReviewHeadSHA = "other" },
+		"base moved":   func(_ *Watch, p *PullRequest) { p.BaseRefOid = "other" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			pr := open("sha1", "CLEAN")
+			watch := reviewedWatch()
+			alter(&watch, &pr)
+			github := &fakeGitHub{views: []PullRequest{pr}, checks: [][]Check{passed}}
+			if got := look(t, github, watch, start); got.Outcome != LeftOpen || got.Message == "" || got.Steward != nil || len(github.merged) != 0 {
+				t.Fatalf("look=%+v, github=%+v", got, github)
+			}
+		})
+	}
+}
+
+func TestHeldPRNeverRequeues(t *testing.T) {
+	for _, state := range []string{"CLEAN", "DIRTY"} {
+		watch := reviewedWatch()
+		watch.Hold = "requires human review"
+		github := &fakeGitHub{views: []PullRequest{open("sha1", state)}, checks: [][]Check{{{Name: "test", Bucket: "fail"}}}}
+		got := look(t, github, watch, start)
+		if got.Steward != nil || (state == "CLEAN" && got.Outcome != CheckFailed) || (state == "DIRTY" && got.Outcome != LeftOpen) {
+			t.Fatalf("%s: %+v", state, got)
+		}
 	}
 }

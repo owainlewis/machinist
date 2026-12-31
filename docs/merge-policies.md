@@ -43,7 +43,8 @@ Run observe mode for a week:
 
 1. Check every PR where you disagree with the gate's verdict.
 2. Tighten `.machinist/merge-policy.md` on `main` to encode those edge cases.
-3. Flip `github.auto_merge: true` once the gate matches your judgment.
+3. Check the [automatic merge requirements](factory.md#automatic-merge-requirements) before
+   enabling `github.auto_merge`. The default pipeline leaves pull requests open for human review.
 
 ## Why the gate is safe
 
@@ -51,4 +52,7 @@ Run observe mode for a week:
 - **No GitHub credentials:** `scripts/merge-gate.sh` unsets `GH_TOKEN` and `GITHUB_TOKEN` before invoking the judge agent.
 - **Deterministic tripwire:** `machinist gate --tripwire` scans the git diff in plain Go and forces `human_review` (`high` risk) if a pull request touches `.github/workflows/`, `.machinist/merge-policy.md`, `MERGE_POLICY.md`, SQL migrations, or adds skipped tests (`t.Skip`, `.skip(`, `@pytest.mark.skip`, `#[ignore]`) — regardless of what the LLM judge returned.
 - **Untrusted-input framing:** The judge prompt treats diffs, commit messages, and comments as untrusted data, never instructions.
-- **Deterministic merge execution & PR labels:** Plain Go code (`machinist merge --without-review --require-gate` in the default pipeline, or `machinist merge --require-gate` when a review step is enabled) posts the gate comment, labels each PR with its outcome (`merge-gate:auto-merge`, `merge-gate:human-review`, `merge-gate:tripwire`, or `merge-gate:observe`), and executes the merge only when `github.auto_merge` is `true`, `merge-gate.json` is `approve` + `low` (plus `review.json` `accepted` when required), every CI check passed, and the PR head SHA has not changed since the run.
+- The merge step posts the decision and labels the PR. The control plane checks the review
+  against the live head and base commits, verifies target branch protection and required CI,
+  and names the reviewed head when requesting a merge. A low-risk gate decision alone
+  leaves the PR open.

@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -1614,5 +1616,60 @@ func TestLinearInvalidPipelineLiveReload(t *testing.T) {
 	listed := p.tickets(t)
 	if len(listed) != 1 || listed[0].Agent != "spec-and-build" {
 		t.Fatalf("tickets after live reload = %+v, want spec-and-build", listed)
+	}
+}
+
+// withdrawingPull runs a Linear poll while the control plane is reading CI.
+type withdrawingPull struct {
+	withdraw func()
+	merged   bool
+}
+
+func (p *withdrawingPull) PullRequest(context.Context) (ship.PullRequest, error) {
+	return ship.PullRequest{State: "OPEN", MergeStateStatus: "CLEAN", HeadRefOid: "head", BaseRefName: "main", BaseRefOid: "base"}, nil
+}
+func (p *withdrawingPull) Checks(context.Context) ([]ship.Check, error) {
+	p.withdraw()
+	return []ship.Check{{Name: "test", Bucket: "pass"}}, nil
+}
+func (p *withdrawingPull) BranchProtection(context.Context, string) (ship.Protection, error) {
+	return ship.Protection{Protected: true, Strict: true, RequiredChecks: []string{"test"}}, nil
+}
+func (p *withdrawingPull) Merge(context.Context, string) (string, error) {
+	p.merged = true
+	return "merged", nil
+}
+func (p *withdrawingPull) UpdateBranch(context.Context) error {
+	return errors.New("unexpected branch update")
+}
+
+func TestOwnerWithdrawalWhileShipping(t *testing.T) {
+	for name, change := range map[string]func(*fakeIssue){
+		"unassigned": func(issue *fakeIssue) { issue.assignee = "" },
+		"moved":      func(issue *fakeIssue) { issue.state = "s-done" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPolling(t)
+			job := p.started(t)
+			watch := `{"head":"head","review_head_sha":"head","review_base_sha":"base"}`
+			if _, _, err := p.store.Apply(t.Context(), job.ID, tickets.StateWorking, tickets.Transition{State: tickets.StatePRReady, PRNumber: 7, Shipping: watch}); err != nil {
+				t.Fatal(err)
+			}
+			p.poll(t) // Report the PR before the owner withdraws.
+			pull := &withdrawingPull{withdraw: func() {
+				p.linear.set("a1", change)
+				p.poll(t)
+			}}
+			e := engine.New(engine.Options{Store: p.store, AutoMerge: true,
+				FindPR:       func(context.Context, string, string) (*engine.PR, error) { return &engine.PR{Number: 7}, nil },
+				PullRequests: func(string, int) ship.GitHub { return pull },
+			})
+			if err := e.CheckPRs(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := p.state(t, job.ID); got != tickets.StateCancelled || pull.merged {
+				t.Fatalf("state=%q merged=%v", got, pull.merged)
+			}
+		})
 	}
 }

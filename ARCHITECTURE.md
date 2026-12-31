@@ -113,14 +113,18 @@ gate's verdict on the pull request, saves its `decision`, `risk`, and `reason` o
 hands the pull request to the control plane, and ends right away so the runner does not wait on
 CI.
 
-Every minute, `engine.CheckPRs` checks each watched pull request. It merges only when
-`github.auto_merge` is `true`, `merge-gate.json` approved it as `low` risk (plus `review.json`
-`accepted` in pipelines that run a review step without `--without-review`), and all checks pass. If a check fails or a parallel merge causes a conflict
-(`DIRTY` or a conflicting branch update), **PR Steward** queues a fix run on the same branch up
-to `github.steward_retries` times (default `2`), without overwriting human commits or inflating
-human rerun counts. Once steward retries run out (or when set to `0`), a failed check fails the
-job and a conflict stays open for a person. A missing or invalid `review.json` or
-`merge-gate.json` leaves the pull request open. When `notify.webhook` is set, the engine sends
+Every minute, `engine.CheckPRs` checks each watched pull request. The default pipeline leaves
+it open for a person because `--without-review` only requests CI observation. Auto-merge
+requires `github.auto_merge`, an accepted review bound to the live head and base commits,
+and approval from any configured merge gate. The control plane checks the target branch's
+active rulesets and classic protection before merging. Required checks must exist and pass,
+and GitHub must enforce up-to-date checks or a merge queue. Any branch update needs a fresh
+review. The merge request names the reviewed head commit.
+
+For an unheld pull request, **PR Steward** can requeue failed checks and merge conflicts
+on the same branch up to `github.steward_retries` times (default `2`). A hold disables
+these retries. Without a retry, failed CI fails the job and conflicts stay open for a person.
+When `notify.webhook` is set, the engine sends
 a Slack-compatible JSON post (with a link from `server.public_url` and, for gates, the static
 `gate.message` — never `gate.details`, prompts, or agent output) when a job pauses at a gate,
 needs a person, or fails. See [Factory files](docs/factory.md#pipelines).
@@ -159,8 +163,8 @@ link, Done on merge, a comment on close, the result when there is no pull reques
 failure). A reply on the issue from an allowed user after a job ends runs that job again with
 the reply in its log; replies left while a job is `working` or `waiting` at a gate are deferred
 until it ends. Removing Machinist or moving the issue out of started states cancels a `working`
-or `waiting` job. Sent updates live in `tracker_reports`, and the read position is stored as a
-cursor.
+or `waiting` job, or a `pr_ready` job still watching CI. Sent updates live in `tracker_reports`.
+The poller saves its read position as a cursor.
 
 Each request has a unique source key, so sending it twice has no effect. Machinist does not
 read GitHub pull request comments (when [GitHub Issues](docs/github-issues.md) intake is enabled,

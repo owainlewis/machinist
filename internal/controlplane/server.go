@@ -518,8 +518,7 @@ type pullRequest struct {
 }
 
 func (p pullRequest) PullRequest(ctx context.Context) (ship.PullRequest, error) {
-	found, err := p.client.PullRequest(ctx, p.repository, p.number)
-	return ship.PullRequest(found), err
+	return p.client.PullRequest(ctx, p.repository, p.number)
 }
 
 func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
@@ -527,11 +526,11 @@ func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
 	if ghclient.IsCheckAccessDenied(err) {
 		return nil, fmt.Errorf("%w: %w", ship.ErrCheckAccessDenied, err)
 	}
-	checks := make([]ship.Check, len(found))
-	for i, check := range found {
-		checks[i] = ship.Check(check)
-	}
-	return checks, err
+	return found, err
+}
+
+func (p pullRequest) BranchProtection(ctx context.Context, branch string) (ship.Protection, error) {
+	return p.client.BranchProtection(ctx, p.repository, branch)
 }
 
 func (p pullRequest) Merge(ctx context.Context, head string) (string, error) {

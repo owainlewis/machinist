@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -212,7 +213,7 @@ func TestWatchingAPullRequest(t *testing.T) {
 	client := New()
 	ctx := t.Context()
 	pr, err := client.PullRequest(ctx, "owner/repo", 7)
-	if err != nil || pr.Number != 7 || pr.State != StateOpen || pr.URL != "https://github.com/owner/repo/pull/7" || pr.MergeStateStatus != "CLEAN" || pr.HeadRefOid == "" {
+	if err != nil || pr.Number != 7 || pr.State != StateOpen || pr.URL != "https://github.com/owner/repo/pull/7" || pr.MergeStateStatus != "CLEAN" || pr.HeadRefOid == "" || pr.BaseRefName != "main" || pr.BaseRefOid != "fakebase" {
 		t.Fatalf("pr = %+v, err = %v", pr, err)
 	}
 	// gh exits 8 while checks are pending, and still prints them.
@@ -240,7 +241,7 @@ func TestWatchingAPullRequest(t *testing.T) {
 		t.Fatalf("merged = %v", merged)
 	}
 	want := []string{
-		"pr view 7 --repo owner/repo --json number,url,state,mergeStateStatus,headRefOid",
+		"pr view 7 --repo owner/repo --json number,url,state,mergeStateStatus,headRefOid,baseRefName,baseRefOid",
 		"pr checks 7 --repo owner/repo --json name,bucket,link",
 		"pr checks 7 --repo owner/repo --json name,bucket,link",
 		"pr update-branch 7 --repo owner/repo",
@@ -496,5 +497,68 @@ func TestCheckOutputMustAgreeWithProcessResult(t *testing.T) {
 				t.Fatalf("checks=%+v err=%v wantErr=%v", checks, err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestBranchProtection(t *testing.T) {
+	github := fakegh.Install(t, "bot")
+	client := New()
+	ctx := t.Context()
+	const rules = `[[{"type":"merge_queue"}],[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[{"context":"lint"}]}}]]`
+	github.SetProtection(rules, `{"required_status_checks":{"contexts":["build"],"checks":[{"context":"build"},{"context":"test"}]}}`)
+	github.SetAccess(true, true)
+	get := func() (Protection, error) { return client.BranchProtection(ctx, "owner/repo", "release/v1") }
+	got, err := get()
+	if err != nil || !got.Protected || !got.Strict || !got.MergeQueue || !got.AdminBypass || !slices.Equal(got.RequiredChecks, []string{"build", "lint", "test"}) {
+		t.Fatalf("combined protection = %+v, %v", got, err)
+	}
+	calls := strings.Join(github.Calls(), "\n")
+	if !strings.Contains(calls, "rules/branches/release%2Fv1 --paginate --slurp") || !strings.Contains(calls, "branches/release%2Fv1/protection") {
+		t.Fatalf("calls = %s", calls)
+	}
+	github.SetAccess(true, false)
+	github.FailOn("/protection", "gh: Not Found (HTTP 404)")
+	got, err = get()
+	if err != nil || !got.Protected || !got.Strict || !got.MergeQueue || got.AdminBypass || !slices.Equal(got.RequiredChecks, []string{"lint"}) {
+		t.Fatalf("rules only = %+v, %v", got, err)
+	}
+	github.SetProtection("[[]]", `{}`)
+	if got, err = get(); err != nil || got.Protected {
+		t.Fatalf("unprotected = %+v, %v", got, err)
+	}
+	github.Recover()
+	github.SetAccess(true, true)
+	github.SetProtection("[[]]", `{"required_status_checks":{"strict":true,"contexts":["build"]},"enforce_admins":{"enabled":true}}`)
+	if got, err = get(); err != nil || !got.Strict || got.AdminBypass || !slices.Equal(got.RequiredChecks, []string{"build"}) {
+		t.Fatalf("classic only = %+v, %v", got, err)
+	}
+	for _, pattern := range []string{"/rules/branches/", "/protection"} {
+		github.FailOn(pattern, "gh: Forbidden (HTTP 403)")
+		if _, err = get(); err == nil {
+			t.Fatalf("ignored %s error", pattern)
+		}
+	}
+	github.FailOn("/rules/branches/", "gh: Not Found (HTTP 404)")
+	if _, err := get(); err == nil {
+		t.Fatal("ignored missing rules endpoint")
+	}
+	github.Recover()
+	github.SetProtection(rules, "null")
+	if _, err := get(); err == nil {
+		t.Fatal("ignored malformed classic protection")
+	}
+	github.SetProtection(rules, `{}`)
+	github.SetRepository(map[string]any{})
+	if _, err = get(); err == nil {
+		t.Fatal("accepted unknown admin permissions")
+	}
+}
+
+func TestSkippedCheckIsNotAPass(t *testing.T) {
+	github := fakegh.Install(t, "bot")
+	github.SetChecks([]map[string]string{{"name": "test", "bucket": "skipping"}})
+	checks, err := New().Checks(t.Context(), "owner/repo", 7)
+	if err != nil || len(checks) != 1 || checks[0].Bucket != "skipping" {
+		t.Fatalf("checks=%v err=%v", checks, err)
 	}
 }

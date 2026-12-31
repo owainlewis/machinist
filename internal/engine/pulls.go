@@ -39,6 +39,10 @@ func (g *guardedPull) Checks(ctx context.Context) ([]ship.Check, error) {
 	return g.inner.Checks(ctx)
 }
 
+func (g *guardedPull) BranchProtection(ctx context.Context, branch string) (ship.Protection, error) {
+	return g.inner.BranchProtection(ctx, branch)
+}
+
 func (g *guardedPull) checkStillShipping(ctx context.Context) error {
 	ok, err := g.store.StillShipping(ctx, g.ticket)
 	if err != nil {
@@ -198,15 +202,6 @@ func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
 	return nil
 }
 
-// startWatch is what a job keeps while the control plane waits for the
-// checks of the pull request its run handed over. The run is over, so no
-// runner waits on CI.
-func (e *Engine) startWatch(request protocol.Ship) string {
-	// A Watch is strings, a time and numbers, so it always encodes.
-	body, _ := json.Marshal(ship.NewWatch(e.autoMerge(), request, e.now()))
-	return string(body)
-}
-
 // lookAt takes one look at the checks of a job's open pull request. It merges
 // the pull request once every check passed, when the watch allows it, and
 // fails the job when a check failed. A check still running waits for the
@@ -239,9 +234,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		return nil
 	}
 	if err != nil {
-		// Persist any normalized watch state (for example, a branch update's
-		// new head) before retrying so a later push cannot be mistaken for
-		// Machinist's own branch update.
+		// Keep any hold discovered while reading the PR across retries.
 		if look.Outcome == ship.Waiting {
 			if autoMergeTurnedOff {
 				look.Watch.Hold = watch.Hold

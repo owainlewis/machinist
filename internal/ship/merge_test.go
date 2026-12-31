@@ -78,13 +78,17 @@ func handedOver(t *testing.T, directory string) *protocol.Ship {
 
 const accepted = `{"verdict":"accepted","summary":"Fine.","findings":[]}`
 
+func acceptedAt(head string) string {
+	return `{"verdict":"accepted","review_head_sha":"` + head + `","review_base_sha":"base"}`
+}
+
 func TestMergeHandsAnAcceptedChangeToTheControlPlaneAndEnds(t *testing.T) {
-	directory := control(t, accepted)
+	directory := control(t, acceptedAt("sha1"))
 	gh := &stepGH{state: "OPEN"}
 	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, GH: gh.run}); err != nil {
 		t.Fatal(err)
 	}
-	if request := handedOver(t, directory); request == nil || *request != (protocol.Ship{Verdict: Accepted, Head: "sha1"}) {
+	if request := handedOver(t, directory); request == nil || *request != (protocol.Ship{Verdict: Accepted, Head: "sha1", ReviewHeadSHA: "sha1", ReviewBaseSHA: "base"}) {
 		t.Fatalf("ship.json = %+v", request)
 	}
 	if result := readFile(t, directory, "result.md"); result != "Merges once its checks pass: https://github.com/o/r/pull/7" {
@@ -103,6 +107,7 @@ func TestMergeSaysWhyAPullRequestStaysOpenAndStillHandsItOver(t *testing.T) {
 		want         protocol.Ship
 		result       string
 	}{
+		{"unbound review", accepted, true, protocol.Ship{Verdict: Accepted, Hold: unboundReview}, "Left open: " + unboundReview + "."},
 		{"auto-merge off", accepted, false, protocol.Ship{Verdict: Accepted, Hold: "auto-merge is off"}, "Left open: auto-merge is off."},
 		{"revision needed", `{"verdict":"revision_needed","summary":"x"}`, true, protocol.Ship{Verdict: RevisionNeeded, Hold: "the review still asks for changes"}, "Left open: the review still asks for changes."},
 		{"needs a person", `{"verdict":"human_decision_needed","summary":"Pick a database"}`, true, protocol.Ship{Verdict: HumanDecisionNeeded, Hold: "the review needs a person's decision: Pick a database"}, "Left open: the review needs a person's decision: Pick a database."},
@@ -127,14 +132,14 @@ func TestMergeSaysWhyAPullRequestStaysOpenAndStillHandsItOver(t *testing.T) {
 	}
 }
 
-func TestMergeWithoutReviewNeedsTheFlag(t *testing.T) {
+func TestMergeWithoutReviewOnlyObserves(t *testing.T) {
 	directory := control(t, "")
 	gh := &stepGH{state: "OPEN"}
 	if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "machinist/t_1", AutoMerge: true, WithoutReview: true, GH: gh.run}); err != nil {
 		t.Fatal(err)
 	}
 	request := handedOver(t, directory)
-	if request == nil || *request != (protocol.Ship{WithoutReview: true, Head: "sha1"}) || Blocker(true, *request) != "" {
+	if request == nil || !request.WithoutReview || request.Head != "sha1" || !strings.Contains(request.Hold, "--without-review") || Blocker(true, *request) == "" {
 		t.Fatalf("ship.json = %+v", request)
 	}
 }
@@ -190,10 +195,10 @@ func TestBlockerNeedsAutoMergeAndAnAcceptedReview(t *testing.T) {
 		request   protocol.Ship
 		want      string
 	}{
-		{true, protocol.Ship{Verdict: Accepted}, ""},
+		{true, protocol.Ship{Verdict: Accepted}, unboundReview},
 		{false, protocol.Ship{Verdict: Accepted}, "auto-merge is off"},
 		{true, protocol.Ship{Verdict: Accepted, Hold: "held"}, "held"},
-		{true, protocol.Ship{WithoutReview: true}, ""},
+		{true, protocol.Ship{WithoutReview: true}, "human review required: the run used --without-review"},
 		{true, protocol.Ship{}, ErrNoReview.Error()},
 		{true, protocol.Ship{Verdict: RevisionNeeded}, "the review still asks for changes"},
 		{true, protocol.Ship{Verdict: HumanDecisionNeeded}, "the review needs a person's decision"},

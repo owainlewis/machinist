@@ -41,7 +41,7 @@ func TestPRStewardTargetsCustomBaseBranch(t *testing.T) {
 			e.AutoMerge = true
 			e.StewardRetries = 2
 			pull := &fakePull{
-				pr:     ship.PullRequest{Number: 42, URL: "https://github.com/owner/repo/pull/42", State: "OPEN", MergeStateStatus: tc.mergeState, HeadRefOid: "sha1"},
+				pr:     ship.PullRequest{Number: 42, URL: "https://github.com/owner/repo/pull/42", State: "OPEN", MergeStateStatus: tc.mergeState, HeadRefOid: "sha1", BaseRefOid: "base", BaseRefName: "release/1.2"},
 				checks: tc.checks,
 			}
 			e.FindPR = func(_ context.Context, _, _ string) (*PR, error) { return &PR{Number: 42}, nil }
@@ -67,7 +67,7 @@ func TestPRStewardTargetsCustomBaseBranch(t *testing.T) {
 				t.Fatalf("firstRun.BaseBranch = %q, want release/1.2", firstRun.BaseBranch)
 			}
 			completion := succeed(protocol.OutcomeNoChange, "Opened PR")
-			completion.Ship = &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"}
+			completion.Ship = reviewedShip("sha1")
 			if err := e.Complete(t.Context(), firstRun.RunID, completion); err != nil {
 				t.Fatal(err)
 			}

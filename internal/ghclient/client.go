@@ -443,6 +443,8 @@ type PullRequest struct {
 	State            string `json:"state"`
 	MergeStateStatus string `json:"mergeStateStatus"`
 	HeadRefOid       string `json:"headRefOid"`
+	BaseRefName      string `json:"baseRefName"`
+	BaseRefOid       string `json:"baseRefOid"`
 }
 
 // PullRequest reads a pull request's state, whether its branch is behind and
@@ -452,11 +454,132 @@ func (c *Client) PullRequest(ctx context.Context, repository string, number int)
 	if err := validRepository(repository); err != nil {
 		return pr, err
 	}
-	output, err := c.run(ctx, repository, "read pull request", nil, "pr", "view", strconv.Itoa(number), "--repo", repository, "--json", "number,url,state,mergeStateStatus,headRefOid")
+	output, err := c.run(ctx, repository, "read pull request", nil, "pr", "view", strconv.Itoa(number), "--repo", repository, "--json", "number,url,state,mergeStateStatus,headRefOid,baseRefName,baseRefOid")
 	if err != nil {
 		return pr, err
 	}
 	return pr, decode("read pull request", output, &pr)
+}
+
+// Protection combines active rulesets and classic protection for one target.
+type Protection struct {
+	Protected      bool
+	RequiredChecks []string
+	Strict         bool
+	MergeQueue     bool
+	AdminBypass    bool
+}
+
+// BranchProtection checks the actual PR target, including inherited rulesets.
+func (c *Client) BranchProtection(ctx context.Context, repository, branch string) (Protection, error) {
+	if err := validRepository(repository); err != nil {
+		return Protection{}, err
+	}
+	if branch == "" {
+		return Protection{}, errors.New("missing target branch")
+	}
+	repo := "repos/" + repository
+	target := url.PathEscape(branch)
+	output, err := c.run(ctx, repository, "read branch rules", nil, "api", "--method", "GET", repo+"/rules/branches/"+target, "--paginate", "--slurp")
+	if err != nil {
+		return Protection{}, err
+	}
+	type statusCheck struct {
+		Context string `json:"context"`
+	}
+	var pages [][]struct {
+		Type       string `json:"type"`
+		Parameters struct {
+			Strict bool          `json:"strict_required_status_checks_policy"`
+			Checks []statusCheck `json:"required_status_checks"`
+		} `json:"parameters"`
+	}
+	if err := decode("read branch rules", output, &pages); err != nil {
+		return Protection{}, err
+	}
+	if len(pages) == 0 {
+		return Protection{}, errors.New("missing branch rules response")
+	}
+	var result Protection
+	for _, page := range pages {
+		if page == nil {
+			return Protection{}, errors.New("invalid branch rules response")
+		}
+		for _, rule := range page {
+			result.Protected = true
+			switch rule.Type {
+			case "merge_queue":
+				result.MergeQueue = true
+			case "required_status_checks":
+				if len(rule.Parameters.Checks) == 0 {
+					return Protection{}, errors.New("missing required status check contexts")
+				}
+				result.Strict = result.Strict || rule.Parameters.Strict
+				for _, check := range rule.Parameters.Checks {
+					result.RequiredChecks = append(result.RequiredChecks, check.Context)
+				}
+			case "":
+				return Protection{}, errors.New("missing branch rule type")
+			}
+		}
+	}
+
+	output, err = c.run(ctx, repository, "read branch protection", nil, "api", "--method", "GET", repo+"/branches/"+target+"/protection")
+	var classic *struct {
+		EnforceAdmins struct {
+			Enabled bool `json:"enabled"`
+		} `json:"enforce_admins"`
+		Status struct {
+			Strict   bool          `json:"strict"`
+			Contexts []string      `json:"contexts"`
+			Checks   []statusCheck `json:"checks"`
+		} `json:"required_status_checks"`
+	}
+	var enforcedForAdmins bool
+	if err == nil {
+		if err := decode("read branch protection", output, &classic); err != nil {
+			return Protection{}, err
+		}
+		if classic == nil {
+			return Protection{}, errors.New("missing branch protection response")
+		}
+		result.Protected = true
+		strict := classic.Status.Strict && (len(classic.Status.Contexts) > 0 || len(classic.Status.Checks) > 0)
+		result.Strict = result.Strict || strict
+		enforcedForAdmins = classic.EnforceAdmins.Enabled && strict
+		result.RequiredChecks = append(result.RequiredChecks, classic.Status.Contexts...)
+		for _, check := range classic.Status.Checks {
+			result.RequiredChecks = append(result.RequiredChecks, check.Context)
+		}
+	} else if !IsNotFound(err) {
+		return Protection{}, err
+	}
+	slices.Sort(result.RequiredChecks)
+	result.RequiredChecks = slices.Compact(result.RequiredChecks)
+	for _, name := range result.RequiredChecks {
+		if strings.TrimSpace(name) == "" {
+			return Protection{}, errors.New("empty required status check context")
+		}
+	}
+	output, err = c.run(ctx, repository, "read repository permissions", nil, "api", "--method", "GET", repo)
+	if err != nil {
+		return Protection{}, err
+	}
+	var access struct {
+		Permissions struct {
+			Admin *bool `json:"admin"`
+		} `json:"permissions"`
+	}
+	if err := decode("read repository permissions", output, &access); err != nil {
+		return Protection{}, err
+	}
+	if access.Permissions.Admin == nil {
+		return Protection{}, errors.New("missing repository admin permissions")
+	}
+	// The branch rules endpoint does not attest to a token's bypass grants.
+	// For admins require independent, enforced classic strict checks.
+	result.AdminBypass = *access.Permissions.Admin && !enforcedForAdmins
+	return result, nil
 }
 
 // Check is one check on a pull request's head commit. Bucket is pass, fail,
