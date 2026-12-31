@@ -3,7 +3,6 @@ package engine
 import (
 	"bytes"
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -17,7 +16,6 @@ func TestPRStewardTargetsCustomBaseBranch(t *testing.T) {
 		name       string
 		mergeState string
 		checks     []ship.Check
-		updateErr  error
 	}{
 		{
 			name:       "failing check",
@@ -28,12 +26,6 @@ func TestPRStewardTargetsCustomBaseBranch(t *testing.T) {
 			name:       "DIRTY merge conflict",
 			mergeState: "DIRTY",
 			checks:     []ship.Check{{Name: "ci", Bucket: "pending"}},
-		},
-		{
-			name:       "UpdateBranch conflict",
-			mergeState: "BEHIND",
-			checks:     []ship.Check{{Name: "ci", Bucket: "pass"}},
-			updateErr:  errors.New("merge conflict between base and head"),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,7 +64,6 @@ func TestPRStewardTargetsCustomBaseBranch(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			pull.updateErr = tc.updateErr
 			checkPRs(t, e)
 
 			got := ticketOf(t, e, ticket.ID)

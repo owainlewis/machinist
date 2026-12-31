@@ -118,8 +118,9 @@ it open for a person because `--without-review` only requests CI observation. Au
 requires `github.auto_merge`, an accepted review bound to the live head and base commits,
 and approval from any configured merge gate. The control plane checks the target branch's
 active rulesets and classic protection before merging. Required checks must exist and pass,
-and GitHub must enforce up-to-date checks or a merge queue. Any branch update needs a fresh
-review. The merge request names the reviewed head commit.
+and GitHub must enforce up-to-date checks. Pull requests that require a merge queue or
+fall behind their base stay open. Any branch update needs a fresh review. The merge
+request names the reviewed head commit.
 
 For an unheld pull request, **PR Steward** can requeue failed checks and merge conflicts
 on the same branch up to `github.steward_retries` times (default `2`). A hold disables
@@ -245,7 +246,7 @@ internal/cli           CLI commands (init, start, reload, runner, token, invite,
 internal/config        YAML configuration loading and validation for control plane and runners
 internal/tickets       jobs (tickets), runs, automations, users, sessions, invites, tokens, leases, in SQLite or PostgreSQL
 internal/engine        job state machine, run queue, leases, PR Steward, webhooks and posted messages
-internal/ship          merge-gate evaluation, check watcher, branch updates and merge handoff
+internal/ship          merge-gate evaluation, check watcher and merge handoff
 internal/sources       schedules, GitHub Issues and Linear pollers, and the single intake path
 internal/ghclient      gh CLI wrapper, with no shell
 internal/githubapp     short-lived, one-repository tokens and bot identity from a GitHub App

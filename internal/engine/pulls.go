@@ -16,7 +16,7 @@ import (
 
 var errShippingStopped = errors.New("job is no longer shipping")
 
-// guardedPull wraps ship.GitHub so Merge and UpdateBranch re-verify that the
+// guardedPull wraps ship.GitHub so Merge re-verifies that the
 // job is still waiting to ship on the same generation before mutating GitHub.
 type guardedPull struct {
 	inner   ship.GitHub
@@ -60,13 +60,6 @@ func (g *guardedPull) Merge(ctx context.Context, head string) (string, error) {
 		return "", err
 	}
 	return g.inner.Merge(ctx, head)
-}
-
-func (g *guardedPull) UpdateBranch(ctx context.Context) error {
-	if err := g.checkStillShipping(ctx); err != nil {
-		return err
-	}
-	return g.inner.UpdateBranch(ctx)
 }
 
 const (

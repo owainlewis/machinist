@@ -502,6 +502,7 @@ func TestCheckOutputMustAgreeWithProcessResult(t *testing.T) {
 
 func TestBranchProtection(t *testing.T) {
 	github := fakegh.Install(t, "bot")
+	t.Setenv("GH_TOKEN", "ghp_user")
 	client := New()
 	ctx := t.Context()
 	const rules = `[[{"type":"merge_queue"}],[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[{"context":"lint"}]}}]]`
@@ -560,5 +561,50 @@ func TestSkippedCheckIsNotAPass(t *testing.T) {
 	checks, err := New().Checks(t.Context(), "owner/repo", 7)
 	if err != nil || len(checks) != 1 || checks[0].Bucket != "skipping" {
 		t.Fatalf("checks=%v err=%v", checks, err)
+	}
+}
+
+func TestBranchProtectionInstallationToken(t *testing.T) {
+	github := fakegh.Install(t, "bot")
+	github.SetRepository(map[string]any{"default_branch": "main"})
+	const rules = `[[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[{"context":"test"}]}}]]`
+	github.SetProtection(rules, "{}")
+	github.FailOn("/protection", "gh: Resource not accessible by integration (HTTP 403)")
+	client := New().WithToken(func(context.Context, string) (string, error) { return "ghs_scoped", nil })
+	get := func() (Protection, error) { return client.BranchProtection(t.Context(), "owner/repo", "main") }
+	got, err := get()
+	if err != nil || !got.Protected || !got.Strict || got.AdminBypass || !slices.Equal(got.RequiredChecks, []string{"test"}) {
+		t.Fatalf("installation protection = %+v, %v", got, err)
+	}
+	github.FailOn("/protection", "gh: API rate limit exceeded (HTTP 403)")
+	if _, err := get(); !IsRateLimit(err) {
+		t.Fatalf("rate limit masked by ruleset: %v", err)
+	}
+	github.FailOn("/protection", "gh: Forbidden (HTTP 403)")
+	github.SetProtection("[[]]", "{}")
+	if _, err := get(); err == nil {
+		t.Fatal("allowed inaccessible protection without rules")
+	}
+	github.SetProtection(rules, "{}")
+	for _, permissions := range []any{map[string]bool{}, nil} {
+		github.SetRepository(map[string]any{"permissions": permissions})
+		if _, err := get(); err == nil {
+			t.Fatalf("accepted incomplete permissions: %v", permissions)
+		}
+	}
+	github.SetRepository(map[string]any{})
+	client.WithToken(func(context.Context, string) (string, error) { return "ghp_user", nil })
+	if _, err := get(); err == nil {
+		t.Fatal("accepted missing permissions for user token")
+	}
+}
+
+func TestClassicEnforcementCannotProveRulesetAdminEnforcement(t *testing.T) {
+	github := fakegh.Install(t, "bot")
+	github.SetAccess(true, true)
+	github.SetProtection(`[[{"type":"pull_request"}]]`, `{"required_status_checks":{"strict":true,"contexts":["test"]},"enforce_admins":{"enabled":true}}`)
+	got, err := New().BranchProtection(t.Context(), "owner/repo", "main")
+	if err != nil || !got.AdminBypass {
+		t.Fatalf("mixed protection = %+v, %v", got, err)
 	}
 }

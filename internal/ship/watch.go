@@ -19,10 +19,6 @@ import (
 // GitHub has to finish computing mergeability when mergeStateStatus is UNKNOWN.
 const StartGrace = 150 * time.Second
 
-// maxBranchUpdates is how many times the branch is brought up to date before
-// the pull request is left for a person.
-const maxBranchUpdates = 3
-
 // ErrCheckAccessDenied marks a permanent denial of access to CI check results,
 // rather than an empty result or a temporary GitHub failure.
 var ErrCheckAccessDenied = errors.New("GitHub denied access to CI check results")
@@ -33,7 +29,7 @@ type Protection = ghclient.Protection
 type Check = ghclient.Check
 
 // GitHub is what watching one pull request needs. A non-transient error from
-// Merge or UpdateBranch is GitHub's refusal, which the person is told; a
+// Merge or BranchProtection is GitHub's refusal, which the person is told; a
 // TransientError (or context deadline/cancellation) is returned so the watcher
 // keeps waiting and retries on a later look.
 type GitHub interface {
@@ -43,10 +39,9 @@ type GitHub interface {
 	// Merge merges the pull request only if its head is still head and returns
 	// the merge commit SHA landed on the base branch when GitHub reports it.
 	Merge(ctx context.Context, head string) (string, error)
-	UpdateBranch(ctx context.Context) error
 }
 
-// TransientError marks a temporary GitHub failure from Merge or UpdateBranch
+// TransientError marks a temporary GitHub failure from Merge or BranchProtection
 // so LookOnce returns it instead of permanently leaving the pull request open.
 type TransientError struct{ Err error }
 
@@ -185,8 +180,13 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	if pr.HeadRefOid != watch.Head {
 		return leaveOpen(pr, "the branch has commits pushed after the review"), nil
 	}
-	if watch.Hold == "" && !watch.reviewMatches(pr) {
-		watch.Hold = unboundReview
+	if watch.Hold == "" {
+		watch.Hold = watch.reviewBlocker(pr)
+	}
+	// A behind branch needs a person to update it. Stop before a failed
+	// check can trigger PR Steward, while still observing CI on held PRs.
+	if pr.MergeStateStatus == "BEHIND" && watch.Hold == "" {
+		return leaveOpen(pr, behindBranch), nil
 	}
 	if pr.MergeStateStatus == "DIRTY" {
 		if watch.Hold != "" {
@@ -248,7 +248,7 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 		return leaveOpen(pr, "no CI checks started"), nil
 	}
 	if watch.Hold != "" {
-		if watch.Hold == unboundReview {
+		if watch.Hold == unboundReview || watch.Hold == movedBase {
 			return leaveOpen(pr, watch.Hold), nil
 		}
 		// The run's result already said why it stays open.
@@ -260,107 +260,100 @@ func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (L
 	if pr.MergeStateStatus == "UNKNOWN" {
 		return waitForMergeState(pr, watch, now), nil
 	}
-	if pr.MergeStateStatus != "BEHIND" {
-		branch := pr.BaseRefName
-		if branch == "" {
-			branch = watch.BaseBranch
-		}
-		if reason := protectionBlocker(ctx, github, branch, checks); reason != "" {
-			return leaveOpen(pr, reason), nil
-		}
-		mergeSHA, err := github.Merge(ctx, watch.Head)
-		if err == nil {
-			return Look{Outcome: Merged, MergeSHA: mergeSHA, Message: "Merged: " + pr.URL, Log: "merged"}, nil
-		}
-		if isTransient(ctx, err) {
-			return waiting(watch), err
-		}
-		refused := "GitHub refused the merge: " + err.Error()
-		// Another pull request can land between the look and the merge,
-		// which leaves this branch behind. Look again, and update the branch
-		// if that is why GitHub refused.
-		if pr, err = github.PullRequest(ctx); err != nil {
-			return waiting(watch), err
-		}
-		if pr.State != "OPEN" {
-			return Look{Outcome: Settled}, nil
-		}
-		if pr.HeadRefOid != watch.Head {
-			return leaveOpen(pr, "the branch has commits pushed after the review"), nil
-		}
-		if !watch.reviewMatches(pr) {
-			return leaveOpen(pr, unboundReview), nil
-		}
-		if pr.MergeStateStatus == "DIRTY" {
-			return mergeConflict(pr, baseConflictMessage(watch.BaseBranch)), nil
-		}
-		if pr.MergeStateStatus == "UNKNOWN" {
-			return waitForMergeState(pr, watch, now), nil
-		}
-		if pr.MergeStateStatus != "BEHIND" {
-			return leaveOpen(pr, refused), nil
-		}
-	}
-	if watch.Updates == maxBranchUpdates {
-		return leaveOpen(pr, baseBehindMessage(watch.BaseBranch)), nil
-	}
-	if err := github.UpdateBranch(ctx); err != nil {
-		if isTransient(ctx, err) {
-			return waiting(watch), err
-		}
-		updateDetail := "GitHub could not update the branch: " + err.Error()
-		if isConflictError(err) {
-			latest, readErr := github.PullRequest(ctx)
-			if readErr != nil {
-				return waiting(watch), readErr
-			}
-			if latest.State != "OPEN" {
-				return Look{Outcome: Settled}, nil
-			}
-			if latest.HeadRefOid != watch.Head {
-				return leaveOpen(latest, "the branch has commits pushed after the review"), nil
-			}
-			if !watch.reviewMatches(latest) {
-				return leaveOpen(latest, unboundReview), nil
-			}
-			pr = latest
-			result := leaveOpen(pr, updateDetail)
-			result.Steward = &Steward{
-				Reason: StewardMergeConflict,
-				Detail: err.Error(),
-				PRURL:  pr.URL,
-			}
-			return result, nil
-		}
-		return leaveOpen(pr, updateDetail), nil
-	}
-	watch.Since, watch.Seen, watch.OldHead = now, names, pr.HeadRefOid
-	watch.Updates++
-	return Look{Outcome: Waiting, Watch: watch, Log: "updated the branch"}, nil
-}
-
-func (w Watch) reviewMatches(pr PullRequest) bool {
-	return w.ReviewHeadSHA != "" && w.ReviewHeadSHA == pr.HeadRefOid &&
-		w.ReviewBaseSHA != "" && w.ReviewBaseSHA == pr.BaseRefOid
-}
-
-func protectionBlocker(ctx context.Context, github GitHub, branch string, checks []Check) string {
+	branch := pr.BaseRefName
 	if branch == "" {
-		return "GitHub did not report the target branch"
+		branch = watch.BaseBranch
+	}
+	reason, err := protectionBlocker(ctx, github, branch, checks)
+	if err != nil {
+		if isTransient(ctx, err) {
+			return waiting(watch), err
+		}
+		var missing missingRequiredCheck
+		if errors.As(err, &missing) && now.Sub(watch.Since) < StartGrace {
+			return waiting(watch), nil
+		}
+		return leaveOpen(pr, err.Error()), nil
+	}
+	if reason != "" {
+		return leaveOpen(pr, reason), nil
+	}
+	mergeSHA, err := github.Merge(ctx, watch.Head)
+	if err == nil {
+		return Look{Outcome: Merged, MergeSHA: mergeSHA, Message: "Merged: " + pr.URL, Log: "merged"}, nil
+	}
+	if isTransient(ctx, err) {
+		return waiting(watch), err
+	}
+	refused := "GitHub refused the merge: " + err.Error()
+	// A concurrent push or base change can explain the refusal. Never
+	// update the reviewed branch or carry its approval over to a new commit.
+	pr, err = github.PullRequest(ctx)
+	if err != nil {
+		return waiting(watch), err
+	}
+	if pr.State != "OPEN" {
+		return Look{Outcome: Settled}, nil
+	}
+	if pr.HeadRefOid != watch.Head {
+		return leaveOpen(pr, "the branch has commits pushed after the review"), nil
+	}
+	if reason := watch.reviewBlocker(pr); reason != "" {
+		return leaveOpen(pr, reason), nil
+	}
+	switch pr.MergeStateStatus {
+	case "DIRTY":
+		return mergeConflict(pr, baseConflictMessage(watch.BaseBranch)), nil
+	case "UNKNOWN":
+		return waitForMergeState(pr, watch, now), nil
+	case "BEHIND":
+		return leaveOpen(pr, behindBranch), nil
+	default:
+		return leaveOpen(pr, refused), nil
+	}
+}
+
+const (
+	movedBase    = "the base commit changed after review and the pull request needs a fresh review"
+	behindBranch = "the branch is behind its base and needs an update and a fresh review"
+)
+
+func (w Watch) reviewBlocker(pr PullRequest) string {
+	if w.ReviewBaseSHA != "" && w.ReviewBaseSHA != pr.BaseRefOid {
+		return movedBase
+	}
+	if w.ReviewHeadSHA == "" || w.ReviewHeadSHA != pr.HeadRefOid || w.ReviewBaseSHA == "" {
+		return unboundReview
+	}
+	return ""
+}
+
+type missingRequiredCheck string
+
+func (name missingRequiredCheck) Error() string {
+	return fmt.Sprintf("required check %q is missing", string(name))
+}
+
+func protectionBlocker(ctx context.Context, github GitHub, branch string, checks []Check) (string, error) {
+	if branch == "" {
+		return "GitHub did not report the target branch", nil
 	}
 	protection, err := github.BranchProtection(ctx, branch)
 	switch {
 	case err != nil:
-		return fmt.Sprintf("could not verify protection for %q: %v", branch, err)
+		return "", fmt.Errorf("could not verify protection for %q: %w", branch, err)
 	case !protection.Protected:
-		return fmt.Sprintf("target branch %q is unprotected", branch)
+		return fmt.Sprintf("target branch %q is unprotected", branch), nil
+	case protection.MergeQueue:
+		return fmt.Sprintf("target branch %q requires a merge queue, which is unsupported for auto-merge", branch), nil
 	case len(protection.RequiredChecks) == 0:
-		return fmt.Sprintf("target branch %q has no required checks", branch)
+		return fmt.Sprintf("target branch %q has no required checks", branch), nil
 	case protection.AdminBypass:
-		return "the GitHub token may bypass branch protection"
-	case !protection.Strict && !protection.MergeQueue:
-		return fmt.Sprintf("target branch %q requires neither up-to-date checks nor a merge queue", branch)
+		return "the GitHub token may bypass branch protection", nil
+	case !protection.Strict:
+		return fmt.Sprintf("target branch %q does not require up-to-date checks", branch), nil
 	}
+	var missing error
 	for _, name := range protection.RequiredChecks {
 		found := false
 		for _, check := range checks {
@@ -368,15 +361,15 @@ func protectionBlocker(ctx context.Context, github GitHub, branch string, checks
 				continue
 			}
 			if check.Bucket != "pass" {
-				return fmt.Sprintf("required check %q did not pass (%s)", name, check.Bucket)
+				return fmt.Sprintf("required check %q did not pass (%s)", name, check.Bucket), nil
 			}
 			found = true
 		}
 		if !found {
-			return fmt.Sprintf("required check %q is missing", name)
+			missing = missingRequiredCheck(name)
 		}
 	}
-	return ""
+	return "", missing
 }
 
 func baseConflictMessage(baseBranch string) string {
@@ -384,13 +377,6 @@ func baseConflictMessage(baseBranch string) string {
 		return fmt.Sprintf("the branch has merge conflicts with base branch %q", baseBranch)
 	}
 	return "the branch has merge conflicts with the base branch"
-}
-
-func baseBehindMessage(baseBranch string) string {
-	if baseBranch != "" {
-		return fmt.Sprintf("the branch fell behind base branch %q three times", baseBranch)
-	}
-	return "the branch fell behind the base branch three times"
 }
 
 func waiting(watch Watch) Look { return Look{Outcome: Waiting, Watch: watch} }
@@ -418,13 +404,6 @@ func mergeConflict(pr PullRequest, detail string) Look {
 		PRURL:  pr.URL,
 	}
 	return result
-}
-
-func isConflictError(err error) bool {
-	if err == nil {
-		return false
-	}
-	return strings.Contains(strings.ToLower(err.Error()), "conflict")
 }
 
 // CheckFailedError is a check on the pull request that failed.

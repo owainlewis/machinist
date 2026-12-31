@@ -204,10 +204,11 @@ Every job uses the `default` pipeline unless it names another: `checkout`, `impl
 `publish`, `merge-gate`, and `merge`. The default pipeline posts a risk assessment and
 leaves the pull request open for a person. Auto-merge requires `github.auto_merge: true`,
 an accepted review tied to the current head and base commits, and passing required checks.
-The target branch must enforce up-to-date checks or a merge queue. The merge gate must
-approve the change as low risk when configured. On unheld PRs with failed checks or
-merge conflicts, **PR Steward** starts a fix run on the same branch up to
-`github.steward_retries` times (default `2`), without overwriting human commits. Commit
+The target branch must enforce up-to-date checks. Pull requests that require a merge queue
+stay open. The merge gate must approve the change as low risk when configured.
+On unheld PRs with failed checks or merge conflicts, **PR Steward** starts a fix run
+on the same branch up to `github.steward_retries` times (default `2`), without
+overwriting human commits. Commit
 `.machinist/merge-policy.md` to a repository's default branch to override
 `factory/prompts/merge-policy.md`. Set `github.auto_merge: false` for **observe mode**:
 `merge-gate` still comments its verdict on every pull request, and leaves every pull request

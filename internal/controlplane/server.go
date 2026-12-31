@@ -530,7 +530,8 @@ func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
 }
 
 func (p pullRequest) BranchProtection(ctx context.Context, branch string) (ship.Protection, error) {
-	return p.client.BranchProtection(ctx, p.repository, branch)
+	protection, err := p.client.BranchProtection(ctx, p.repository, branch)
+	return protection, githubAnswer(err)
 }
 
 func (p pullRequest) Merge(ctx context.Context, head string) (string, error) {
@@ -538,11 +539,7 @@ func (p pullRequest) Merge(ctx context.Context, head string) (string, error) {
 	return sha, githubAnswer(err)
 }
 
-func (p pullRequest) UpdateBranch(ctx context.Context) error {
-	return githubAnswer(p.client.UpdateBranch(ctx, p.repository, p.number))
-}
-
-// githubAnswer turns a ghclient failure from Merge or UpdateBranch into either
+// githubAnswer turns a ghclient failure from Merge or BranchProtection into either
 // a ship.TransientError (so the watcher keeps waiting and retries) or GitHub's
 // refusal message, which the person reads in why their pull request stays open.
 func githubAnswer(err error) error {

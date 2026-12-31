@@ -17,16 +17,15 @@ import (
 
 // fakePull is one pull request on GitHub, as the control plane watches it.
 type fakePull struct {
-	pr        ship.PullRequest
-	checks    []ship.Check
-	checkErr  error
-	merged    []string
-	mergeSHA  string
-	mergeErr  error
-	updateErr error
-	updated   int
-	looks     int
-	onChecks  func()
+	pr       ship.PullRequest
+	checks   []ship.Check
+	checkErr error
+	merged   []string
+	mergeSHA string
+	mergeErr error
+	updated  int
+	looks    int
+	onChecks func()
 }
 
 func (f *fakePull) PullRequest(context.Context) (ship.PullRequest, error) {
@@ -48,7 +47,7 @@ func (f *fakePull) Merge(_ context.Context, head string) (string, error) {
 }
 func (f *fakePull) UpdateBranch(context.Context) error {
 	f.updated++
-	return f.updateErr
+	return errors.New("unexpected branch update")
 }
 
 func reviewedShip(head string) *protocol.Ship {
@@ -269,11 +268,11 @@ func TestALookAfterANewPullRequestResultIsKept(t *testing.T) {
 	e, pull, ticket := handedOver(t, true, reviewedShip("sha1"))
 	e.FindPR = func(context.Context, string, string) (*PR, error) { return &PR{Number: 43}, nil }
 	e.PullRequests = func(string, int) ship.GitHub { return pull }
-	pull.pr.Number, pull.pr.MergeStateStatus = 43, "BEHIND"
+	pull.pr.Number, pull.pr.MergeStateStatus = 43, "UNKNOWN"
 	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 	checkPRs(t, e)
 	got := ticketOf(t, e, ticket.ID)
-	if got.PRNumber != 43 || !strings.Contains(got.Shipping, `"old_head":"sha1"`) || !strings.Contains(got.Shipping, `"updates":1`) {
+	if got.PRNumber != 43 || !strings.Contains(got.Shipping, `"unknown_since":`) || !strings.Contains(got.Shipping, `"review_head_sha":"sha1"`) {
 		t.Fatalf("ticket = %+v", got)
 	}
 }
@@ -306,8 +305,8 @@ func TestAJobStoppedWhileChecksAreFetchedIsNotMergedOrUpdated(t *testing.T) {
 			wantState: tickets.StateWorking,
 		},
 		{
-			name:      "cancelled before update branch",
-			mergeStat: "BEHIND",
+			name:      "cancelled while blocked",
+			mergeStat: "BLOCKED",
 			stop: func(e *Engine, id string) error {
 				_, err := e.Store.Cancel(context.Background(), id, "alice")
 				return err
@@ -357,21 +356,15 @@ func TestATransientMergeFailureKeepsShippingAndRetries(t *testing.T) {
 	}
 }
 
-func TestBranchUpdateRequiresFreshReview(t *testing.T) {
+func TestBehindBranchLeftForFreshReview(t *testing.T) {
 	e, pull, ticket := handedOver(t, true, reviewedShip("sha1"))
+	e.StewardRetries = 2
 	pull.pr.MergeStateStatus = "BEHIND"
 	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 	checkPRs(t, e)
-	if got := ticketOf(t, e, ticket.ID); !strings.Contains(got.Shipping, `"old_head":"sha1"`) {
-		t.Fatalf("expected old_head after branch update: %+v", got)
-	}
-
-	pull.pr.HeadRefOid = "sha2"
-	pull.pr.MergeStateStatus = "CLEAN"
-	checkPRs(t, e)
 	got := ticketOf(t, e, ticket.ID)
-	if got.State != tickets.StatePRReady || got.Shipping != "" || len(pull.merged) != 0 || !strings.Contains(lastMessage(t, e, ticket.ID), "fresh review") {
-		t.Fatalf("updated ticket = %+v, merged = %v", got, pull.merged)
+	if got.State != tickets.StatePRReady || got.Shipping != "" || got.StewardRetries != 0 || len(pull.merged) != 0 || pull.updated != 0 || !strings.Contains(lastMessage(t, e, ticket.ID), "fresh review") {
+		t.Fatalf("ticket=%+v, merged=%v, updates=%d", got, pull.merged, pull.updated)
 	}
 }
 
@@ -546,64 +539,42 @@ func TestPRStewardRequeuesFailedCheckAndMergesWithoutCountingHumanReruns(t *test
 }
 
 func TestPRStewardRequeuesMergeConflicts(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		mergeState string
-		checks     []ship.Check
-		updateErr  error
-	}{
-		{
-			name:       "DIRTY merge state",
-			mergeState: "DIRTY",
-			checks:     []ship.Check{{Name: "test", Bucket: "pending"}},
-		},
-		{
-			name:       "UpdateBranch conflict error",
-			mergeState: "BEHIND",
-			checks:     []ship.Check{{Name: "test", Bucket: "pass"}},
-			updateErr:  errors.New("merge conflict between base and head"),
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e, pull, ticket := handedOver(t, true, reviewedShip("sha1"))
-			log := &bytes.Buffer{}
-			e.Log = log
-			e.StewardRetries = 2
-			pull.pr.MergeStateStatus = tc.mergeState
-			pull.checks = tc.checks
-			pull.updateErr = tc.updateErr
+	e, pull, ticket := handedOver(t, true, reviewedShip("sha1"))
+	log := &bytes.Buffer{}
+	e.Log = log
+	e.StewardRetries = 2
+	pull.pr.MergeStateStatus = "DIRTY"
+	pull.checks = []ship.Check{{Name: "test", Bucket: "pending"}}
 
-			checkPRs(t, e)
+	checkPRs(t, e)
 
-			got := ticketOf(t, e, ticket.ID)
-			if got.State != tickets.StateWorking || got.Shipping != "" || got.StewardRetries != 1 {
-				t.Fatalf("ticket = %+v", got)
-			}
-			if !strings.Contains(log.String(), "steward attempt 1/2: merge conflict") {
-				t.Fatalf("log = %q", log.String())
-			}
-			run := assignRun(t, e)
-			if run.Branch != ticket.Branch() || !strings.Contains(run.Prompt, "PR Steward (attempt 1/2): merge conflict") || !strings.Contains(run.Prompt, "origin/HEAD") {
-				t.Fatalf("run = %+v", run)
-			}
+	got := ticketOf(t, e, ticket.ID)
+	if got.State != tickets.StateWorking || got.Shipping != "" || got.StewardRetries != 1 {
+		t.Fatalf("ticket = %+v", got)
+	}
+	if !strings.Contains(log.String(), "steward attempt 1/2: merge conflict") {
+		t.Fatalf("log = %q", log.String())
+	}
+	run := assignRun(t, e)
+	if run.Branch != ticket.Branch() || !strings.Contains(run.Prompt, "PR Steward (attempt 1/2): merge conflict") || !strings.Contains(run.Prompt, "origin/HEAD") {
+		t.Fatalf("run = %+v", run)
+	}
 
-			// Resolve conflict and merge cleanly.
-			pull.pr.HeadRefOid = "sha2"
-			pull.pr.MergeStateStatus = "CLEAN"
-			pull.updateErr = nil
-			pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
-			completion := succeed(protocol.OutcomeNoChange, "Resolved conflict")
-			completion.Ship = reviewedShip("sha2")
-			if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
-				t.Fatal(err)
-			}
-			checkPRs(t, e)
+	// Resolve conflict and merge cleanly.
+	pull.pr.HeadRefOid = "sha2"
+	pull.pr.MergeStateStatus = "CLEAN"
 
-			final := ticketOf(t, e, ticket.ID)
-			if final.State != tickets.StateDone || final.PRState != tickets.PRMerged || len(pull.merged) != 1 || pull.merged[0] != "sha2" {
-				t.Fatalf("final = %+v, merged = %v", final, pull.merged)
-			}
-		})
+	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
+	completion := succeed(protocol.OutcomeNoChange, "Resolved conflict")
+	completion.Ship = reviewedShip("sha2")
+	if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
+		t.Fatal(err)
+	}
+	checkPRs(t, e)
+
+	final := ticketOf(t, e, ticket.ID)
+	if final.State != tickets.StateDone || final.PRState != tickets.PRMerged || len(pull.merged) != 1 || pull.merged[0] != "sha2" {
+		t.Fatalf("final = %+v, merged = %v", final, pull.merged)
 	}
 }
 

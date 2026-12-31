@@ -67,6 +67,9 @@ func TestMergeHelpUsesPipelinesTerminology(t *testing.T) {
 		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
 	}
 	out := stdout.String()
+	if !strings.Contains(out, "observe CI and leave the pull request open") || strings.Contains(out, "merge when there is no review.json") {
+		t.Fatalf("merge --help does not explain observe-only behavior: %q", out)
+	}
 	if !strings.Contains(out, "for pipelines with no review step") {
 		t.Fatalf("merge --help = %q, want updated pipelines terminology", out)
 	}

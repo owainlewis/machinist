@@ -470,8 +470,7 @@ func TestFailedAndCancelledJobsWithOpenPRNeverRunShipOrSteward(t *testing.T) {
 
 			tc.setup(t, e, pull, ticket)
 
-			// Enable PR Steward and set up conditions that would trigger Merge,
-			// UpdateBranch, and Steward on a pr_ready job.
+			// A failed check would trigger PR Steward on an active, unheld job.
 			e.StewardRetries = 2
 			github.calls = 0
 			pull.looks = 0

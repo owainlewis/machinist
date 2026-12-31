@@ -607,13 +607,19 @@ must meet all of these conditions.
 - The review step wrote `review.json` with verdict `accepted` and the commits it reviewed
   in `review_head_sha` and `review_base_sha`. The merge step forwards those values unchanged.
   Both must match the live pull request. Older runners and reviews without both values
-  leave the pull request open. A push or branch update requires fresh review.
+  leave the pull request open. A push or a change to the base commit requires fresh
+  review. If the branch is behind, the control plane leaves it open for an update
+  and a new review.
 - Any supplied or required `merge-gate.json` approves the change as low risk.
-- GitHub reports a protected target branch with required checks and enforces up-to-date
-  checks or a merge queue. The control plane must be able to read active rules, classic
-  protection and token permissions. It holds the PR if the token may bypass protection.
-- Every required check passed. A missing or skipped required check blocks the merge.
-  If no checks appear within two and a half minutes, the pull request stays open.
+- GitHub enforces strict, up-to-date checks on the target branch. Branches that require
+  a merge queue stay open because joining a queue does not confirm a merge.
+  The control plane checks active rulesets and classic protection. If the GitHub App
+  lacks access to classic protection, a ruleset can supply the required checks and
+  strict enforcement. Temporary GitHub errors are retried. A token that may bypass
+  protection blocks auto-merge.
+- Every required check passed. The control plane allows two and a half minutes for
+  required checks to appear, even if other checks already passed. A skipped check
+  never satisfies a requirement.
 
 The control plane passes the reviewed head to `gh pr merge --match-head-commit`.
 It merges with the first of a merge commit, a squash and a rebase that the
@@ -624,9 +630,8 @@ GitHub App the control plane merges with the app's token, and otherwise with its
 ### PR Steward
 
 When a watched pull request fails a CI check (for example, a compile or test failure after a
-parallel pull request merged) or hits a merge conflict (`DIRTY` merge state or a conflicting
-branch update), **PR Steward** automatically shepherds the pull request back to green instead
-of immediately failing or abandoning it:
+parallel pull request merged) or hits a merge conflict (`DIRTY` merge state), **PR Steward**
+can start a follow-up run to fix it.
 
 - Up to `github.steward_retries` times per job (default `2`, `0` disables, max `5`, persisted
   in the database across control-plane restarts), the control plane clears the old check watch,

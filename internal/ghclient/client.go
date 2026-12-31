@@ -94,17 +94,22 @@ func (c *Client) WithToken(token func(ctx context.Context, repository string) (s
 }
 
 // environment is the process's own, with GH_TOKEN replaced by a token for
-// repository when the client has a token source.
-func (c *Client) environment(ctx context.Context, repository string) ([]string, error) {
+// repository when the client has a token source. Report whether this exact
+// command uses an installation token, even if auth reloads during the call.
+func (c *Client) environment(ctx context.Context, repository string) ([]string, bool, error) {
 	c.mu.RLock()
 	tokenFn := c.token
 	c.mu.RUnlock()
 	if tokenFn == nil || repository == "" {
-		return nil, nil
+		token := os.Getenv("GH_TOKEN")
+		if token == "" {
+			token = os.Getenv("GITHUB_TOKEN")
+		}
+		return nil, strings.HasPrefix(token, "ghs_"), nil
 	}
 	token, err := tokenFn(ctx, repository)
 	if err != nil {
-		return nil, &Error{Kind: ErrorAuth, Operation: "get a token for " + repository, Detail: sanitize([]byte(err.Error())), Err: err}
+		return nil, false, &Error{Kind: ErrorAuth, Operation: "get a token for " + repository, Detail: sanitize([]byte(err.Error())), Err: err}
 	}
 	environment := []string{}
 	for _, entry := range os.Environ() {
@@ -112,7 +117,7 @@ func (c *Client) environment(ctx context.Context, repository string) ([]string, 
 			environment = append(environment, entry)
 		}
 	}
-	return append(environment, "GH_TOKEN="+token), nil
+	return append(environment, "GH_TOKEN="+token), strings.HasPrefix(token, "ghs_"), nil
 }
 
 type limitedBuffer struct{ bytes.Buffer }
@@ -147,6 +152,11 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 func (b *cappedBuffer) Bytes() []byte { return b.buf.Bytes() }
 
 func (c *Client) run(ctx context.Context, repository, operation string, input []byte, args ...string) ([]byte, error) {
+	output, _, err := c.runWithAuth(ctx, repository, operation, input, args...)
+	return output, err
+}
+
+func (c *Client) runWithAuth(ctx context.Context, repository, operation string, input []byte, args ...string) ([]byte, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	sem := c.sem
@@ -157,11 +167,11 @@ func (c *Client) run(ctx context.Context, repository, operation string, input []
 	case sem <- struct{}{}:
 		defer func() { <-sem }()
 	case <-ctx.Done():
-		return nil, &Error{Kind: classify(ctx, nil, ctx.Err()), Operation: operation, Detail: sanitize([]byte(ctx.Err().Error())), Err: ctx.Err()}
+		return nil, false, &Error{Kind: classify(ctx, nil, ctx.Err()), Operation: operation, Detail: sanitize([]byte(ctx.Err().Error())), Err: ctx.Err()}
 	}
-	environment, err := c.environment(ctx, repository)
+	environment, installation, err := c.environment(ctx, repository)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	command := exec.CommandContext(ctx, c.executable, args...)
 	command.WaitDelay = commandWaitDelay
@@ -174,7 +184,7 @@ func (c *Client) run(ctx context.Context, repository, operation string, input []
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err = command.Run()
 	if err == nil {
-		return stdout.Bytes(), nil
+		return stdout.Bytes(), installation, nil
 	}
 	detail := sanitize(stderr.Bytes())
 	if detail == "" {
@@ -182,7 +192,7 @@ func (c *Client) run(ctx context.Context, repository, operation string, input []
 	}
 	// Some commands print their answer and still exit non-zero, such as gh pr
 	// checks while checks are pending, so stdout comes back with the error.
-	return stdout.Bytes(), &Error{Kind: classify(ctx, stderr.Bytes(), err), Operation: operation, Detail: detail, Err: err}
+	return stdout.Bytes(), installation, &Error{Kind: classify(ctx, stderr.Bytes(), err), Operation: operation, Detail: detail, Err: err}
 }
 
 func classify(ctx context.Context, stderr []byte, err error) ErrorKind {
@@ -524,6 +534,7 @@ func (c *Client) BranchProtection(ctx context.Context, repository, branch string
 		}
 	}
 
+	hasRulesetRules := result.Protected
 	output, err = c.run(ctx, repository, "read branch protection", nil, "api", "--method", "GET", repo+"/branches/"+target+"/protection")
 	var classic *struct {
 		EnforceAdmins struct {
@@ -552,7 +563,11 @@ func (c *Client) BranchProtection(ctx context.Context, repository, branch string
 			result.RequiredChecks = append(result.RequiredChecks, check.Context)
 		}
 	} else if !IsNotFound(err) {
-		return Protection{}, err
+		// Classic protection needs Administration read. Active rulesets
+		// remain verifiable with Metadata read alone.
+		if !hasRulesetRules || HTTPStatus(err) != http.StatusForbidden || IsTransient(err) {
+			return Protection{}, err
+		}
 	}
 	slices.Sort(result.RequiredChecks)
 	result.RequiredChecks = slices.Compact(result.RequiredChecks)
@@ -561,24 +576,35 @@ func (c *Client) BranchProtection(ctx context.Context, repository, branch string
 			return Protection{}, errors.New("empty required status check context")
 		}
 	}
-	output, err = c.run(ctx, repository, "read repository permissions", nil, "api", "--method", "GET", repo)
+	output, installation, err := c.runWithAuth(ctx, repository, "read repository permissions", nil, "api", "--method", "GET", repo)
 	if err != nil {
 		return Protection{}, err
 	}
-	var access struct {
-		Permissions struct {
-			Admin *bool `json:"admin"`
-		} `json:"permissions"`
+	var access *struct {
+		Permissions json.RawMessage `json:"permissions"`
 	}
 	if err := decode("read repository permissions", output, &access); err != nil {
 		return Protection{}, err
 	}
-	if access.Permissions.Admin == nil {
+	// Installation responses can omit user permissions. Machinist mints
+	// repository-scoped App tokens without administration access.
+	if installation && access != nil && access.Permissions == nil {
+		return result, nil
+	}
+	var permissions struct {
+		Admin *bool `json:"admin"`
+	}
+	if access != nil && access.Permissions != nil {
+		if err := decode("read repository permissions", access.Permissions, &permissions); err != nil {
+			return Protection{}, err
+		}
+	}
+	if permissions.Admin == nil {
 		return Protection{}, errors.New("missing repository admin permissions")
 	}
 	// The branch rules endpoint does not attest to a token's bypass grants.
-	// For admins require independent, enforced classic strict checks.
-	result.AdminBypass = *access.Permissions.Admin && !enforcedForAdmins
+	// Classic enforcement only proves that admins cannot bypass classic rules.
+	result.AdminBypass = *permissions.Admin && (!enforcedForAdmins || hasRulesetRules)
 	return result, nil
 }
 
