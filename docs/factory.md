@@ -604,12 +604,13 @@ watches CI and a failed check fails the job. To qualify for automatic merging, a
 must meet all of these conditions.
 
 - The control plane has `github.auto_merge` enabled and the run omitted `--without-review`.
-- The review step wrote `review.json` with verdict `accepted` and the commits it reviewed
-  in `review_head_sha` and `review_base_sha`. The merge step forwards those values unchanged.
-  Both must match the live pull request. Older runners and reviews without both values
-  leave the pull request open. A push or a change to the base commit requires fresh
-  review. If the branch is behind, the control plane leaves it open for an update
-  and a new review.
+- A separate Docker review step (`review`, `run: review.sh` or `agent: review`) wrote
+  `review.json` with verdict `accepted`. The host verifies a clean workspace and records
+  `review_head_sha` and `review_base_sha` itself. Both must match the live pull request.
+  Local and single-Pod Kubernetes runners leave the pull request open. After a revision
+  or checkpoint restore, run a separate review to qualify for automatic merging.
+  A push or a change to the base commit requires fresh review. If the branch is behind,
+  the control plane leaves it open for an update and a new review.
 - Any supplied or required `merge-gate.json` approves the change as low risk.
 - GitHub enforces strict, up-to-date checks on the target branch. Branches that require
   a merge queue stay open because joining a queue does not confirm a merge.

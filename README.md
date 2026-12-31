@@ -5,7 +5,11 @@
 Machinist is the execution engine for AI software delivery. Coding agents, issue trackers and
 scheduled jobs submit work to a shared queue. Your runners execute the pipeline you define
 and record what happened, through to a confirmed merge or a change that needs a person.
-It runs on your infrastructure and is early-access, open-source software.
+It is open source and runs on your infrastructure.
+
+**Machinist is in alpha.** As we harden the autonomous delivery contract, changes to
+the API, configuration, or workflows may break existing setups. We keep changes
+backward compatible when it’s straightforward.
 
 ```text
 Claude Code / Codex / other callers / issue trackers

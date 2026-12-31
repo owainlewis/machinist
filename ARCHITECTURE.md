@@ -53,7 +53,7 @@ flowchart LR
     Docker[Docker / gVisor runner] -->|poll, heartbeat, events, complete| Queue
     Kube[Kubernetes runner] -->|poll, heartbeat, events, complete| Queue
     Local --> Steps[Pipeline steps in an empty workspace]
-    Docker --> Container[Hardened container / runsc per run]
+    Docker --> Container[Hardened container / runsc per step]
     Kube --> Job[gVisor Job per run]
     Steps --> GitHub[GitHub: branch, PR, comments]
     Container --> GitHub
@@ -227,13 +227,19 @@ current step, start time, and latest action line so the Jobs board can show live
 | Runner | Where steps run | Limits |
 | --- | --- | --- |
 | Local | Processes with a private home and allowlisted env | OS user and GitHub login |
-| Docker | Ephemeral hardened container (`--cap-drop=ALL`, `no-new-privileges`, CPU/memory/PIDs caps, optional `runtime: runsc` gVisor) | Container sandbox, optional network/proxy, and GitHub login |
+| Docker | One hardened container per step (`--cap-drop=ALL`, `no-new-privileges`, CPU/memory/PIDs caps, optional `runtime: runsc` gVisor) | Container sandbox, optional network/proxy, and GitHub login |
 | Kubernetes | One gVisor Job per run, through an egress proxy | Job sandbox, proxy allowlist, and GitHub login |
 
 ## Credentials and the GitHub login
 
-Steps use `gh` and `git` directly with the bot's token. With a [GitHub App](docs/github-app.md),
-the control plane holds the private key and mints a 1-hour token scoped to that run's
+Docker passes the bot's token only to trusted checkout, publish and merge commands.
+It mounts factory assets read-only and gives review and merge-gate steps a read-only
+workspace. The host verifies the job branch, base commit and clean worktree before and
+after review and keeps the binding outside the containers. Local and single-Pod
+Kubernetes runs can open pull requests and watch checks but cannot attest a review.
+
+Steps with GitHub access use `gh` and `git` directly with the bot's token. With a
+[GitHub App](docs/github-app.md), the control plane holds the private key and mints a 1-hour token scoped to that run's
 repository alone. A local runner fetches a new token before each step; a Kubernetes pod keeps
 its first token for the whole run. The control plane uses cached tokens from the same app for
 its own GitHub calls. Runs commit as the app's bot account (`<app-slug>[bot]`). Model and

@@ -973,48 +973,20 @@ func TestExecutePassesGateStepAndReturnsWaitingResultUnchanged(t *testing.T) {
 		ControlFiles: map[string]string{"smoke.md": "all smoke tests passed\n"},
 	}
 	var gotRequest runner.RunRequest
-
-	c := Connector{
-		Config: fixtureConfig(),
-		getenv: func(k string) string { return map[string]string{"GH_TOKEN": "tok"}[k] },
-		startContainer: func(_ []string, args ...string) (containerProcess, error) {
-			var exchangeDir string
-			for i := 0; i < len(args)-1; i++ {
-				if args[i] == "-v" && strings.HasSuffix(args[i+1], ":/exchange:rw") {
-					exchangeDir = strings.TrimSuffix(args[i+1], ":/exchange:rw")
-				}
-			}
-			return &fakeProc{
-				waitFn: func() error {
-					body, err := os.ReadFile(filepath.Join(exchangeDir, "request.json"))
-					if err != nil {
-						return err
-					}
-					if err := json.Unmarshal(body, &gotRequest); err != nil {
-						return err
-					}
-					res, err := json.Marshal(runner.RunResult{
-						State:       runner.StateWaiting,
-						GateStep:    "approve-prod",
-						GateDetails: "all smoke tests passed",
-						Checkpoint:  wantCP,
-						Triggers: []protocol.TriggerRequest{
-							{Step: "notify", Preset: "audit", Vars: map[string]string{"env": "staging"}},
-						},
-						Stages: []protocol.StageResult{
-							{Name: "staging", Kind: "step", State: string(runner.StateSucceeded)},
-							{Name: "notify", Kind: "trigger", State: string(runner.StateSucceeded)},
-							{Name: "approve-prod", Kind: "gate", State: protocol.StageWaiting},
-							{Name: "prod", Kind: "step", State: protocol.StageSkipped},
-						},
-					})
-					if err != nil {
-						return err
-					}
-					return os.WriteFile(filepath.Join(exchangeDir, "result.json"), res, 0o600)
-				},
-			}, nil
-		},
+	c := Connector{Config: fixtureConfig(), getenv: func(string) string { return "tok" }}
+	c.startContainer = func(_ []string, args ...string) (containerProcess, error) {
+		exchange := mountSource(args, "/exchange", "rw")
+		req, err := readRequest(exchange)
+		if err != nil || len(req.Steps) != 1 {
+			t.Fatalf("request = %+v, err = %v", req, err)
+		}
+		gotRequest.ParentTicketID = req.ParentTicketID
+		gotRequest.Steps = append(gotRequest.Steps, req.Steps[0])
+		result := runner.RunResult{State: runner.StateSucceeded}
+		if req.Steps[0].Gate != nil {
+			result = runner.RunResult{State: runner.StateWaiting, GateStep: "approve-prod", GateDetails: "all smoke tests passed", Checkpoint: wantCP}
+		}
+		return fakeResult(exchange, result), nil
 	}
 
 	req := fixtureRequest()
@@ -1030,7 +1002,7 @@ func TestExecutePassesGateStepAndReturnsWaitingResultUnchanged(t *testing.T) {
 	if gotRequest.ParentTicketID != "t_parent_docker" {
 		t.Fatalf("sandbox received ParentTicketID = %q, want t_parent_docker", gotRequest.ParentTicketID)
 	}
-	if len(gotRequest.Steps) != 4 || gotRequest.Steps[1].Trigger == nil || gotRequest.Steps[1].Trigger.Preset != "audit" || gotRequest.Steps[1].Trigger.Vars["env"] != "staging" {
+	if len(gotRequest.Steps) != 3 || len(result.Stages) != 4 || result.Stages[3].State != protocol.StageSkipped || gotRequest.Steps[1].Trigger == nil || gotRequest.Steps[1].Trigger.Preset != "audit" || gotRequest.Steps[1].Trigger.Vars["env"] != "staging" {
 		t.Fatalf("sandbox received trigger step = %+v", gotRequest.Steps)
 	}
 	if gotRequest.Steps[2].Gate == nil || *gotRequest.Steps[2].Gate != *wantGate {
@@ -1321,4 +1293,23 @@ func TestWriteRequestFilePropagatesChownErrorWhenRoot(t *testing.T) {
 	if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "chown run request") {
 		t.Fatalf("writeRequestFile err = %v, want wrapped chown error", err)
 	}
+}
+
+func forwardEvents(exchangeRoot *os.Root, relSrc, dst string, offset, written *int64) {
+	forwardEventsWithLimit(exchangeRoot, relSrc, dst, offset, written, runner.MaxEventLogBytes, maxEventLineBytes)
+}
+
+func forwardEventsWithLimit(exchangeRoot *os.Root, relSrc, dst string, offset, written *int64, maxBytes, maxLine int64) {
+	drainEvents(exchangeRoot, relSrc, offset, written, maxBytes, maxLine, func(batch []byte) bool {
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return false
+		}
+		out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		if err != nil {
+			return false
+		}
+		n, writeErr := out.Write(batch)
+		closeErr := out.Close()
+		return writeErr == nil && closeErr == nil && n == len(batch)
+	})
 }

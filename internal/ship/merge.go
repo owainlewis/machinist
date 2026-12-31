@@ -28,6 +28,7 @@ type MergeOptions struct {
 	AutoMerge bool
 	// WithoutReview hands off a PR for observation only.
 	WithoutReview bool
+	Unisolated    bool
 	// RequireGate requires a valid merge-gate.json before auto-merging. When
 	// false, a missing merge-gate.json is ignored for presets without a gate,
 	// while a present merge-gate.json is always validated and enforced.
@@ -67,6 +68,9 @@ func Merge(ctx context.Context, options MergeOptions) error {
 	}
 	request, gate, hasGate := shipRequest(options)
 	request.Head = pr.HeadRefOid
+	if options.Unisolated {
+		request.DiscardUnverifiedReview()
+	}
 	request.Hold = Blocker(options.AutoMerge, request)
 	body, err := json.Marshal(request)
 	if err != nil {

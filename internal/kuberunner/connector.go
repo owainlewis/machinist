@@ -132,6 +132,8 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	if err := c.deleteJob(name); err != nil {
 		result.Error = strings.TrimSpace(result.Error + " " + err.Error())
 	}
+	// The entire Pod, including result.json, shares one trust boundary.
+	result.Ship.DiscardUnverifiedReview()
 	return result
 }
 
