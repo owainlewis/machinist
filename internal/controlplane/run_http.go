@@ -20,8 +20,28 @@ const (
 	JobCancelled = "cancelled"
 )
 
+// mergeReceipt exposes the same stored evidence in the run API and MCP.
+type mergeReceipt struct {
+	MergeSHA        string     `json:"merge_sha,omitempty"`
+	ReviewedHeadSHA string     `json:"reviewed_head_sha,omitempty"`
+	ReviewedBaseSHA string     `json:"reviewed_base_sha,omitempty"`
+	MainCIURL       string     `json:"main_ci_url,omitempty"`
+	MainVerifiedAt  *time.Time `json:"main_verified_at,omitempty"`
+}
+
+func receiptFor(ticket tickets.Ticket) mergeReceipt {
+	return mergeReceipt{
+		MergeSHA:        ticket.MergeSHA,
+		ReviewedHeadSHA: ticket.ReviewedHeadSHA,
+		ReviewedBaseSHA: ticket.ReviewedBaseSHA,
+		MainCIURL:       ticket.MainCIURL,
+		MainVerifiedAt:  ticket.MainVerifiedAt,
+	}
+}
+
 // job is what the run API returns. It hides the ticket model behind it.
 type job struct {
+	mergeReceipt
 	ID string `json:"id"`
 	// Key is the key the job was started with. A job from another source shows
 	// that source's key.
@@ -100,6 +120,7 @@ func (s *Server) buildJob(ticket tickets.Ticket, runs []tickets.Run, key, curren
 	maps.Copy(vars, ticket.Vars)
 	vars["repo"] = ticket.Repo
 	view := job{
+		mergeReceipt:      receiptFor(ticket),
 		ID:                ticket.ID,
 		Key:               key,
 		Source:            ticket.Origin,

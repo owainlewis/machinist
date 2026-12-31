@@ -2929,19 +2929,30 @@ const (
 
 // The scopes an operator token can be limited to. ScopeAll (empty) keeps full
 // operator access, including sign-in, settings and token management. ScopeRead
-// can read jobs, automations and output. ScopeRun can also start and cancel
-// jobs.
+// can read jobs, automations and output. ScopeSubmit adds job submission and
+// cancellation. ScopeRun also permits gate decisions, reruns and automation edits.
 const (
-	ScopeAll  = ""
-	ScopeRead = "read"
-	ScopeRun  = "run"
+	ScopeAll    = ""
+	ScopeRead   = "read"
+	ScopeSubmit = "submit"
+	ScopeRun    = "run"
 )
+
+// ValidTokenScope includes full operator access (the empty scope).
+func ValidTokenScope(scope string) bool {
+	switch scope {
+	case ScopeAll, ScopeRead, ScopeSubmit, ScopeRun:
+		return true
+	default:
+		return false
+	}
+}
 
 // Allows reports whether a token with this role may act as want.
 func Allows(role, want string) bool { return role == RoleAll || role == want }
 
 // AllowsScope reports whether a token with role and scope may perform an
-// operator action requiring wantScope (ScopeAll, ScopeRun or ScopeRead).
+// operator action requiring wantScope.
 func AllowsScope(role, scope, wantScope string) bool {
 	if !Allows(role, RoleOperator) {
 		return false
@@ -2951,7 +2962,9 @@ func AllowsScope(role, scope, wantScope string) bool {
 	}
 	switch wantScope {
 	case ScopeRead:
-		return scope == ScopeRead || scope == ScopeRun
+		return scope == ScopeRead || scope == ScopeSubmit || scope == ScopeRun
+	case ScopeSubmit:
+		return scope == ScopeSubmit || scope == ScopeRun
 	case ScopeRun:
 		return scope == ScopeRun
 	default:
@@ -2998,10 +3011,8 @@ func (s *Store) CreateScopedToken(ctx context.Context, name, role, scope string)
 	default:
 		return "", fmt.Errorf("unknown token role %q", role)
 	}
-	switch scope {
-	case ScopeAll, ScopeRead, ScopeRun:
-	default:
-		return "", fmt.Errorf("unknown token scope %q; must be read or run", scope)
+	if !ValidTokenScope(scope) {
+		return "", fmt.Errorf("unknown token scope %q; must be read, submit or run", scope)
 	}
 	if scope != ScopeAll && role != RoleOperator {
 		return "", fmt.Errorf("scope %q can only be set on an operator token", scope)

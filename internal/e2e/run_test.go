@@ -31,12 +31,13 @@ import (
 )
 
 type system struct {
-	store  *tickets.Store
-	remote string
-	output string
-	data   string
-	github *fakegh.GitHub
-	log    *lockedBuffer
+	factory *factory.Factory
+	store   *tickets.Store
+	remote  string
+	output  string
+	data    string
+	github  *fakegh.GitHub
+	log     *lockedBuffer
 	// address is where the control plane listens.
 	address string
 	// restart stops the control plane and starts a new one on the same database.
@@ -65,7 +66,8 @@ func (b *lockedBuffer) String() string {
 // options changes what start builds.
 type options struct {
 	// Isolated merge journeys exercise the Docker connector with a local CLI fake.
-	docker bool
+	docker       bool
+	wrapExecutor func(agentrunner.Executor) agentrunner.Executor
 	// claude is the fake claude command that the shipped presets run.
 	claude func(output string) string
 	// factory, when set, adds files to the factory before it is loaded.
@@ -308,7 +310,7 @@ func startWith(t *testing.T, chosen options) *system {
 	var executor agentrunner.Executor
 	if chosen.docker {
 		github.UseGitRefs()
-		installStepDocker(t, bin)
+		installStepDocker(t, bin, output)
 		runnerConfig.Docker = &config.Docker{Image: "fixture", Harnesses: []string{"codex", "claude"}}
 		executor, err = agentrunner.NewDocker(t.Context(), runnerConfig, io.Discard)
 	} else {
@@ -317,7 +319,10 @@ func startWith(t *testing.T, chosen options) *system {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &system{}
+	s := &system{factory: loaded}
+	if chosen.wrapExecutor != nil {
+		executor = chosen.wrapExecutor(executor)
+	}
 	daemon, err := agentrunner.NewDaemon(runnerConfig, executor, io.Discard)
 	if err != nil {
 		t.Fatal(err)

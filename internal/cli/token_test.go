@@ -140,6 +140,10 @@ func TestTokenCreateWithScopeAndRevokeIndividually(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("create run: code = %d, stderr = %q", code, stderr)
 	}
+	code, outSubmit, stderr := runToken(t, path, "create", "manager", "--scope", "submit")
+	if code != 0 {
+		t.Fatalf("create submit: code = %d, stderr = %q", code, stderr)
+	}
 	code, outRead, stderr := runToken(t, path, "create", "watcher", "--scope", "read")
 	if code != 0 {
 		t.Fatalf("create read: code = %d, stderr = %q", code, stderr)
@@ -174,6 +178,9 @@ func TestTokenCreateWithScopeAndRevokeIndividually(t *testing.T) {
 	defer store.Close()
 	if _, err := store.Authenticate(context.Background(), strings.TrimSpace(outRun)); err == nil {
 		t.Fatal("revoked grokbot token still authenticates")
+	}
+	if auth, err := store.Authenticate(t.Context(), strings.TrimSpace(outSubmit)); err != nil || auth.Scope != tickets.ScopeSubmit {
+		t.Fatalf("manager auth = %+v, err = %v", auth, err)
 	}
 	if auth, err := store.Authenticate(context.Background(), strings.TrimSpace(outRead)); err != nil || auth.Name != "watcher" || auth.Scope != tickets.ScopeRead {
 		t.Fatalf("watcher auth = %+v, err = %v", auth, err)

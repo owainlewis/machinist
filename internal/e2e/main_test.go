@@ -42,7 +42,7 @@ func TestMain(m *testing.M) {
 
 // installStepDocker maps the connector's bind mounts into the test binary.
 // It exercises the real sandbox and host receipt path, not kernel enforcement.
-func installStepDocker(t *testing.T, bin string) {
+func installStepDocker(t *testing.T, bin, output string) {
 	t.Helper()
 	binary, err := os.Executable()
 	if err != nil {
@@ -58,12 +58,12 @@ case "$1" in
 esac
 for arg in "$@"; do
     case "$arg" in
-        *:/work/workspace:*) workspace=${arg%%%%:*} ;;
+        *:/work/workspace:*) workspace=${arg%%%%:*}; echo "${arg##*:} ${GH_TOKEN:+github}" >> %q ;;
         *:/work/control:rw) control=${arg%%:/work/control:rw} ;;
         *:/work/control/*:ro) src=${arg%%%%:*}; ln -s "$src" "$control/${src##*/}" ;;
     esac
 done
 ln -s "$workspace" "$(dirname "$control")/workspace"
 exec env -i PATH="$PATH" GH_TOKEN="${GH_TOKEN:-}" ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" GORACE=atexit_sleep_ms=0 MACHINIST_E2E_DOCKER_ROOT="$(dirname "$control")" %q
-`, binary), 0700)
+`, filepath.Join(output, "mounts"), binary), 0700)
 }

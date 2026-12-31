@@ -151,8 +151,8 @@ The full state table is in the
 ## Intake
 
 Work comes from the web app (**New job** and **Automations**), the [run API](docs/run-api.md)
-(`POST /machinist/run`), [MCP](docs/mcp.md) (`POST /mcp`, using bearer tokens with `read` or
-`run` scope), automation schedules, linked child triggers (`trigger:` steps and `on_merge:`),
+(`POST /machinist/run`), [MCP](docs/mcp.md) (`POST /mcp`, using bearer tokens with `read`,
+`submit` or `run` scope), automation schedules, linked child triggers (`trigger:` steps and `on_merge:`),
 [GitHub Issues](docs/github-issues.md), and [Linear](docs/linear.md). Each job records its source (`web`, `api`, `mcp`, `schedule`,
 `trigger`, `github`, or `linear`) and a link to the original issue or parent job when there is one; see
 [job sources](docs/designs/issue-sources.md).

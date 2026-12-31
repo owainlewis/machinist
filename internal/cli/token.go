@@ -30,8 +30,8 @@ func newTokenCommand(options *commandOptions) *cobra.Command {
 		Use:   "create <name>",
 		Short: "Create a token and print it once",
 		Long: "Create a token and print it once. By default a token has full operator access, to sign in and use the API " +
-			"and MCP. Use --scope read or --scope run to limit it to reading or running jobs, or --runner for a runner's " +
-			"token, which can only take runs and report on them.",
+			"and MCP. Use --scope read to inspect jobs, --scope submit to also start and cancel them, or --scope run " +
+			"to also approve or deny gates, rerun jobs and manage automations. Use --runner to take runs and report on them.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			scope = strings.TrimSpace(scope)
@@ -56,7 +56,7 @@ func newTokenCommand(options *commandOptions) *cobra.Command {
 		},
 	}
 	create.Flags().BoolVar(&runner, "runner", false, "make a runner's token, which can only take runs and report on them")
-	create.Flags().StringVar(&scope, "scope", "", "limit an operator token's access: read or run")
+	create.Flags().StringVar(&scope, "scope", "", "limit an operator token's access: read, submit or run")
 	root.AddCommand(create)
 	root.AddCommand(&cobra.Command{
 		Use:   "list",

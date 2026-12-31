@@ -55,11 +55,11 @@ type jsonRPCRequest struct {
 }
 
 type jsonRPCResponse struct {
-	conflict bool
-	JSONRPC  string           `json:"jsonrpc"`
-	ID       *json.RawMessage `json:"id,omitempty"`
-	Result   any              `json:"result,omitempty"`
-	Error    *jsonRPCError    `json:"error,omitempty"`
+	httpStatus int
+	JSONRPC    string           `json:"jsonrpc"`
+	ID         *json.RawMessage `json:"id,omitempty"`
+	Result     any              `json:"result,omitempty"`
+	Error      *jsonRPCError    `json:"error,omitempty"`
 }
 
 type jsonRPCError struct {
@@ -139,7 +139,7 @@ var mcpTools = []mcpTool{
 			"additionalProperties": false,
 		},
 		Annotations: &mcpToolAnnotation{},
-		scope:       tickets.ScopeRun,
+		scope:       tickets.ScopeSubmit,
 	},
 	{
 		Name:        "get_job",
@@ -185,7 +185,7 @@ var mcpTools = []mcpTool{
 			"additionalProperties": false,
 		},
 		Annotations: &mcpToolAnnotation{DestructiveHint: true},
-		scope:       tickets.ScopeRun,
+		scope:       tickets.ScopeSubmit,
 	},
 	{
 		Name:        "approve_job",
@@ -330,9 +330,9 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	status := http.StatusOK
-	if response.conflict {
-		status = http.StatusConflict
+	status := response.httpStatus
+	if status == 0 {
+		status = http.StatusOK
 	}
 	writeJSON(w, status, response)
 }
@@ -411,10 +411,16 @@ func (s *Server) handleMCPToolCall(r *http.Request, auth tickets.TokenAuth, requ
 		return jsonRPCErrorResponse(request.ID, jsonRPCInvalidParams, fmt.Sprintf("unknown tool %q", params.Name))
 	}
 	if !tickets.AllowsScope(auth.Role, auth.Scope, tool.scope) {
+		// Preserve the HTTP 200 tool error contract for existing read tokens.
+		status := http.StatusOK
+		if auth.Scope == tickets.ScopeSubmit {
+			status = http.StatusForbidden
+		}
 		return jsonRPCResponse{
-			JSONRPC: "2.0",
-			ID:      request.ID,
-			Result:  mcpToolError(fmt.Errorf("token %q has scope %q and cannot call %q; scope %q is required", auth.Name, auth.Scope, tool.Name, tool.scope)),
+			httpStatus: status,
+			JSONRPC:    "2.0",
+			ID:         request.ID,
+			Result:     mcpToolError(fmt.Errorf("token %q has scope %q and cannot call %q; scope %q is required", auth.Name, auth.Scope, tool.Name, tool.scope)),
 		}
 	}
 
@@ -451,7 +457,11 @@ func (s *Server) handleMCPToolCall(r *http.Request, auth tickets.TokenAuth, requ
 		return jsonRPCErrorResponse(request.ID, jsonRPCInvalidParams, fmt.Sprintf("unknown tool %q", tool.Name))
 	}
 	if err != nil {
-		return jsonRPCResponse{JSONRPC: "2.0", ID: request.ID, conflict: errors.Is(err, tickets.ErrPayloadConflict), Result: mcpToolError(err)}
+		status := http.StatusOK
+		if errors.Is(err, tickets.ErrPayloadConflict) {
+			status = http.StatusConflict
+		}
+		return jsonRPCResponse{JSONRPC: "2.0", ID: request.ID, httpStatus: status, Result: mcpToolError(err)}
 	}
 	return jsonRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: mcpToolJSON(result)}
 }
@@ -558,6 +568,7 @@ type mcpJobStep struct {
 }
 
 type mcpJobDetail struct {
+	mergeReceipt
 	ID            string                      `json:"id"`
 	Title         string                      `json:"title"`
 	Repo          string                      `json:"repo"`
@@ -1070,6 +1081,7 @@ func (s *Server) mcpJobDetail(ctx context.Context, ticket tickets.Ticket) (mcpJo
 	}
 	state := jobState(ticket, runs)
 	detail := mcpJobDetail{
+		mergeReceipt:  receiptFor(ticket),
 		ID:            ticket.ID,
 		Title:         ticket.Title,
 		Repo:          ticket.Repo,

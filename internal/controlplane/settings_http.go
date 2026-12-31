@@ -331,8 +331,8 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request, tokenName s
 		return
 	}
 	scope := strings.TrimSpace(request.Scope)
-	if scope != tickets.ScopeAll && scope != tickets.ScopeRead && scope != tickets.ScopeRun {
-		writeError(w, http.StatusBadRequest, errors.New("token scope must be read or run"))
+	if !tickets.ValidTokenScope(scope) {
+		writeError(w, http.StatusBadRequest, errors.New("token scope must be read, submit or run"))
 		return
 	}
 	if scope != tickets.ScopeAll && request.Role != tickets.RoleOperator {

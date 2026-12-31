@@ -119,6 +119,7 @@ func TestScopedTokensLimitHTTPRoutes(t *testing.T) {
 	f := newFixture(t)
 	f.connect(t)
 	readToken := f.newScopedToken(t, "watcher", tickets.ScopeRead)
+	submitToken := f.newScopedToken(t, "manager", tickets.ScopeSubmit)
 	runToken := f.newScopedToken(t, "grokbot", tickets.ScopeRun)
 	operatorToken := f.newToken(t, "alice", tickets.RoleOperator)
 
@@ -133,6 +134,11 @@ func TestScopedTokensLimitHTTPRoutes(t *testing.T) {
 		{"read cannot cancel job", http.MethodPost, "/machinist/jobs/t_missing/cancel", readToken, nil, http.StatusForbidden},
 		{"read cannot list tokens", http.MethodGet, "/api/v1/tokens", readToken, nil, http.StatusForbidden},
 		{"read cannot sign in", http.MethodPost, "/api/v1/session", "", map[string]string{"token": readToken}, http.StatusForbidden},
+		{"submit cannot list tokens", http.MethodGet, "/api/v1/tokens", submitToken, nil, http.StatusForbidden},
+		{"submit cannot add project", http.MethodPost, "/api/v1/projects", submitToken, nil, http.StatusForbidden},
+		{"submit cannot edit automations", http.MethodPost, "/api/v1/automations", submitToken, nil, http.StatusForbidden},
+		{"submit cannot rerun", http.MethodPost, "/machinist/jobs/t_missing/rerun", submitToken, nil, http.StatusForbidden},
+		{"submit cannot sign in", http.MethodPost, "/api/v1/session", "", map[string]string{"token": submitToken}, http.StatusForbidden},
 		{"run lists jobs", http.MethodGet, "/machinist/jobs", runToken, nil, http.StatusOK},
 		{"run starts job", http.MethodPost, "/machinist/run", runToken, runRequest("k-run"), http.StatusCreated},
 		{"run cannot list tokens", http.MethodGet, "/api/v1/tokens", runToken, nil, http.StatusForbidden},
@@ -147,6 +153,23 @@ func TestScopedTokensLimitHTTPRoutes(t *testing.T) {
 				t.Fatalf("status = %d, want %d: %s", response.StatusCode, test.want, body)
 			}
 		})
+	}
+}
+
+func TestSubmitCancelsJobsThroughBothAPIs(t *testing.T) {
+	f := newFixture(t)
+	f.connect(t)
+	manager := f.newScopedToken(t, "manager", tickets.ScopeSubmit)
+	for _, prefix := range []string{"/machinist/jobs/", "/api/v1/tickets/"} {
+		resp, body := f.call(t, http.MethodPost, "/machinist/run", manager, runRequest(prefix))
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("submit: %d %s", resp.StatusCode, body)
+		}
+		id := decodeJob(t, body).ID
+		resp, body = f.call(t, http.MethodPost, prefix+id+"/cancel", manager, nil)
+		if resp.StatusCode != http.StatusOK || decodeJob(t, body).State != tickets.StateCancelled {
+			t.Fatalf("cancel via %s: %d %s", prefix, resp.StatusCode, body)
+		}
 	}
 }
 
