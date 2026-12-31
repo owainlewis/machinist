@@ -54,6 +54,8 @@ type RunDirs struct {
 	Home      string
 	Tmp       string
 	Exchange  string
+	Assets    string
+	ReadOnly  bool
 }
 
 type containerProcess interface {
@@ -78,7 +80,7 @@ func (p *execProcess) Kill() error {
 
 func (p *execProcess) Stderr() string { return strings.TrimSpace(p.stderr.String()) }
 
-// Connector runs each job in its own hardened, ephemeral Docker container.
+// Connector runs each step in its own hardened, ephemeral Docker container.
 type Connector struct {
 	Config config.Docker
 	// Env names the host environment variables forwarded to each container.
@@ -303,6 +305,21 @@ func ContainerName(runID string) string {
 	return containerNamePrefix + runID
 }
 
+func containerRunID(name string) string {
+	suffix, ok := strings.CutPrefix(name, containerNamePrefix)
+	if !ok {
+		return ""
+	}
+	id, step, hasStep := strings.Cut(suffix, "-step-")
+	if hasStep {
+		n, err := strconv.ParseUint(step, 10, 32)
+		if err != nil || strconv.FormatUint(n, 10) != step {
+			return ""
+		}
+	}
+	return id
+}
+
 // BuildRunArgs assembles the hardened docker run argument list and the process
 // environment for the docker CLI. Secret values (GH_TOKEN, configured env vars,
 // and proxy URLs with embedded credentials) are passed via process environment
@@ -314,7 +331,7 @@ func (c Connector) BuildRunArgs(containerName string, dirs RunDirs, token, user 
 		"--rm",
 		"--name", containerName,
 		"--label", managedByLabel,
-		"--label", "machinist.run-id=" + strings.TrimPrefix(containerName, containerNamePrefix),
+		"--label", "machinist.run-id=" + containerRunID(containerName),
 	}
 	if runnerID := strings.TrimSpace(c.RunnerID); runnerID != "" {
 		args = append(args, "--label", runnerIDLabel+"="+runnerID)
@@ -334,8 +351,12 @@ func (c Connector) BuildRunArgs(containerName string, dirs RunDirs, token, user 
 	if cfg.Network != "" {
 		args = append(args, "--network="+cfg.Network)
 	}
+	mode := "rw"
+	if dirs.ReadOnly {
+		mode = "ro"
+	}
 	args = append(args,
-		"-v", dirs.Workspace+":"+WorkDirectory+"/workspace:rw",
+		"-v", dirs.Workspace+":"+WorkDirectory+"/workspace:"+mode,
 		"-v", dirs.Control+":"+WorkDirectory+"/control:rw",
 		"-v", dirs.Home+":"+HomeDirectory+":rw",
 		"-v", dirs.Tmp+":/tmp:rw",
@@ -348,6 +369,10 @@ func (c Connector) BuildRunArgs(containerName string, dirs RunDirs, token, user 
 		"-e", "GIT_CONFIG_NOSYSTEM=1",
 		"-e", "GIT_TERMINAL_PROMPT=0",
 	)
+
+	for _, asset := range []string{"scripts", "agents", "prompts", "prompt.md"} {
+		args = append(args, "-v", filepath.Join(dirs.Assets, asset)+":"+WorkDirectory+"/control/"+asset+":ro")
+	}
 
 	overrides := map[string]string{}
 	if cfg.ProxyURL != "" {
@@ -375,7 +400,7 @@ func (c Connector) BuildRunArgs(containerName string, dirs RunDirs, token, user 
 		args = append(args, "-e", "GH_TOKEN")
 		overrides["GH_TOKEN"] = token
 	}
-	seenEnv := map[string]struct{}{"GH_TOKEN": {}, "GITHUB_TOKEN": {}}
+	seenEnv := map[string]struct{}{"GH_TOKEN": {}, "GITHUB_TOKEN": {}, "DOCKER_HOST": {}, "DOCKER_CONFIG": {}, "DOCKER_CERT_PATH": {}}
 	for _, name := range c.Env {
 		if _, dup := seenEnv[name]; dup {
 			continue
@@ -388,7 +413,10 @@ func (c Connector) BuildRunArgs(containerName string, dirs RunDirs, token, user 
 	}
 
 	args = append(args, "--entrypoint", "machinist", cfg.Image, "sandbox", "docker")
-	return args, mergeEnv(c.baseEnv(), overrides)
+	base := slices.DeleteFunc(slices.Clone(c.baseEnv()), func(entry string) bool {
+		return strings.HasPrefix(entry, "GH_TOKEN=") || strings.HasPrefix(entry, "GITHUB_TOKEN=")
+	})
+	return args, mergeEnv(base, overrides)
 }
 
 func mergeEnv(base []string, overrides map[string]string) []string {
@@ -421,9 +449,7 @@ func stateFor(ctx context.Context) runner.State {
 	return runner.StateFailed
 }
 
-// Execute runs one request in an ephemeral, hardened Docker container, streams
-// live events from the mounted exchange directory to dataDirectory/runs/<id>,
-// and cleans up both the container and isolated per-run host directories.
+// Execute owns the workspace, step order and review evidence for the whole run.
 func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataDirectory string) runner.RunResult {
 	failure := func(err error) runner.RunResult {
 		return runner.RunResult{State: stateFor(ctx), Error: err.Error()}
@@ -439,8 +465,7 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	if timeout <= 0 {
 		timeout = time.Hour
 	}
-	// A container cannot ask the control plane for a new GitHub App token
-	// between steps, so the token it starts with must last the whole run.
+	// The Docker connector uses one GitHub App token for the whole run.
 	if request.GitHubToken != "" && timeout > githubapp.TokenLifetime {
 		return failure(fmt.Errorf("the run timeout of %s is longer than the one GitHub App token a Docker run keeps, which lasts %s; set the preset's timeout or run_timeout to %s or less", timeout, githubapp.TokenLifetime, githubapp.TokenLifetime))
 	}
@@ -452,13 +477,20 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 		return failure(ctx.Err())
 	}
 
-	root := filepath.Join(dataDirectory, "work", request.RunID)
-	dirs, user, err := c.prepareRunDirs(root)
-	if err != nil {
-		return failure(err)
+	if strings.TrimSpace(c.RunnerID) == "" {
+		c.RunnerID = RunnerID(dataDirectory)
 	}
-	defer os.RemoveAll(root)
+	allowance := c.setupAllowance
+	if allowance <= 0 {
+		allowance = defaultSetupAllowance
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout+allowance)
+	defer cancel()
+	return c.runSteps(runCtx, request, dataDirectory, token, timeout)
+}
 
+func (c Connector) executeStep(runCtx context.Context, request runner.SandboxStep, dirs RunDirs, user, token, containerName string, events *eventStream) runner.RunResult {
+	failure := func(err error) runner.RunResult { return runner.RunResult{State: stateFor(runCtx), Error: err.Error()} }
 	exchangeRoot, err := os.OpenRoot(dirs.Exchange)
 	if err != nil {
 		return failure(fmt.Errorf("open exchange root: %w", err))
@@ -466,9 +498,8 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	defer exchangeRoot.Close()
 
 	// Strip GitHubToken before writing request.json so tokens never touch disk.
-	storedRequest := request
-	storedRequest.GitHubToken = ""
-	requestBody, err := json.Marshal(storedRequest)
+	request.GitHubToken = ""
+	requestBody, err := json.Marshal(request)
 	if err != nil {
 		return failure(fmt.Errorf("encode run request: %w", err))
 	}
@@ -476,27 +507,16 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 		return failure(err)
 	}
 
-	allowance := c.setupAllowance
-	if allowance <= 0 {
-		allowance = defaultSetupAllowance
-	}
 	cancelGrace := c.cancelGrace
 	if cancelGrace <= 0 {
 		cancelGrace = defaultCancelGrace
 	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout+allowance)
-	defer cancel()
-
-	containerName := ContainerName(request.RunID)
-	runConnector := c
-	if strings.TrimSpace(runConnector.RunnerID) == "" && dataDirectory != "" {
-		runConnector.RunnerID = RunnerID(dataDirectory)
+	if !remoteStep(request.Steps[0]) {
+		token = ""
 	}
-	args, cmdEnv := runConnector.BuildRunArgs(containerName, dirs, token, user)
-
+	args, cmdEnv := c.BuildRunArgs(containerName, dirs, token, user)
 	relEvents := path.Join("runtime", "runs", request.RunID, "events.jsonl")
-	dstEvents := filepath.Join(dataDirectory, "runs", request.RunID, "events.jsonl")
-	stopTail := c.startEventTailer(exchangeRoot, relEvents, dstEvents)
+	stopTail := c.startEventTailer(exchangeRoot, relEvents, events)
 
 	proc, err := c.startRun(cmdEnv, args...)
 	if err != nil {
@@ -534,7 +554,7 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 		if errors.Is(runCtx.Err(), context.Canceled) {
 			errText = "run cancelled"
 		} else if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			errText = fmt.Sprintf("docker container exceeded timeout %s", timeout+allowance)
+			errText = "docker container exceeded the run timeout"
 		}
 		if rmErr != nil {
 			errText = strings.TrimSpace(errText + " " + rmErr.Error())
@@ -545,7 +565,7 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	stopTail()
 
 	result, readErr := readResultFile(exchangeRoot, "result.json")
-	if readErr == nil {
+	if readErr == nil && waitErr == nil {
 		return result
 	}
 	// Container exited without producing result.json (e.g. OOM, image error,
@@ -566,17 +586,17 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	return runner.RunResult{State: stateFor(runCtx), Error: strings.Join(parts, ": ")}
 }
 
-func (c Connector) prepareRunDirs(root string) (RunDirs, string, error) {
+func (c Connector) prepareRunDirs(root, scratch string) (RunDirs, string, error) {
 	user, uid, gid := c.containerUser()
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return RunDirs{}, "", fmt.Errorf("create run root: %w", err)
+	if err := os.Mkdir(scratch, 0o700); err != nil {
+		return RunDirs{}, "", fmt.Errorf("create step output directory: %w", err)
 	}
 	dirs := RunDirs{
 		Workspace: filepath.Join(root, "workspace"),
-		Control:   filepath.Join(root, "control"),
-		Home:      filepath.Join(root, "home"),
-		Tmp:       filepath.Join(root, "tmp"),
-		Exchange:  filepath.Join(root, "exchange"),
+		Control:   filepath.Join(scratch, "control"),
+		Home:      filepath.Join(scratch, "home"),
+		Tmp:       filepath.Join(scratch, "tmp"),
+		Exchange:  filepath.Join(scratch, "exchange"),
 	}
 	for _, dir := range []string{dirs.Workspace, dirs.Control, dirs.Home, dirs.Tmp, dirs.Exchange} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -618,7 +638,7 @@ func (c Connector) SweepOrphans(ctx context.Context, log io.Writer) ([]string, e
 	var candidates []string
 	for _, line := range strings.Split(string(out), "\n") {
 		name := strings.TrimPrefix(strings.TrimSpace(line), "/")
-		if id, ok := strings.CutPrefix(name, containerNamePrefix); !ok || !runner.ValidRunID(id) {
+		if !runner.ValidRunID(containerRunID(name)) {
 			continue
 		}
 		if _, dup := seen[name]; dup {
@@ -628,6 +648,10 @@ func (c Connector) SweepOrphans(ctx context.Context, log io.Writer) ([]string, e
 		candidates = append(candidates, name)
 	}
 	var removed []string
+	pending := make(map[string]int)
+	for _, name := range candidates {
+		pending[containerRunID(name)]++
+	}
 	var errs []error
 	for _, name := range candidates {
 		if ctx.Err() != nil {
@@ -639,13 +663,19 @@ func (c Connector) SweepOrphans(ctx context.Context, log io.Writer) ([]string, e
 			errs = append(errs, rmErr)
 			continue
 		}
+		id := containerRunID(name)
+		pending[id]--
 		if didRemove {
-			removed = append(removed, strings.TrimPrefix(name, containerNamePrefix))
+			if !slices.Contains(removed, id) {
+				removed = append(removed, id)
+			}
 			if log != nil {
 				fmt.Fprintf(log, "machinist: removed orphaned docker container %s\n", name)
 			}
 		}
 	}
+	// A failed or interrupted removal for any sibling leaves the run unconfirmed.
+	removed = slices.DeleteFunc(removed, func(id string) bool { return pending[id] != 0 })
 	return removed, errors.Join(errs...)
 }
 
@@ -731,10 +761,10 @@ func readResultFile(exchangeRoot *os.Root, relPath string) (runner.RunResult, er
 }
 
 // startEventTailer tails complete JSONL lines from relSrc inside exchangeRoot
-// and appends them to dst while the container runs. Calling the returned stop
+// and appends them to the host log while the container runs. Calling the returned stop
 // function stops the background ticker and performs one final drain before
 // returning.
-func (c Connector) startEventTailer(exchangeRoot *os.Root, relSrc, dst string) func() {
+func (c Connector) startEventTailer(exchangeRoot *os.Root, relSrc string, events *eventStream) func() {
 	interval := c.tailInterval
 	if interval <= 0 {
 		interval = defaultTailInterval
@@ -743,7 +773,7 @@ func (c Connector) startEventTailer(exchangeRoot *os.Root, relSrc, dst string) f
 	doneCh := make(chan struct{})
 	var offset, written int64
 	drain := func() {
-		forwardEvents(exchangeRoot, relSrc, dst, &offset, &written)
+		drainEvents(exchangeRoot, relSrc, &offset, &written, runner.MaxEventLogBytes, maxEventLineBytes, events.append)
 	}
 	go func() {
 		defer close(doneCh)
@@ -768,11 +798,7 @@ func (c Connector) startEventTailer(exchangeRoot *os.Root, relSrc, dst string) f
 	}
 }
 
-func forwardEvents(exchangeRoot *os.Root, relSrc, dst string, offset, written *int64) {
-	forwardEventsWithLimit(exchangeRoot, relSrc, dst, offset, written, runner.MaxEventLogBytes, maxEventLineBytes)
-}
-
-func forwardEventsWithLimit(exchangeRoot *os.Root, relSrc, dst string, offset, written *int64, maxBytes, maxLine int64) {
+func drainEvents(exchangeRoot *os.Root, relSrc string, offset, written *int64, maxBytes, maxLine int64, appendBatch func([]byte) bool) {
 	if *written >= maxBytes {
 		return
 	}
@@ -835,16 +861,7 @@ func forwardEventsWithLimit(exchangeRoot *os.Root, relSrc, dst string, offset, w
 		}
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return
-	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		return
-	}
-	n, writeErr := out.Write(batch.Bytes())
-	closeErr := out.Close()
-	if writeErr == nil && closeErr == nil && n == batch.Len() {
+	if appendBatch(batch.Bytes()) {
 		*offset = nextOffset
 		if capped {
 			*written = maxBytes

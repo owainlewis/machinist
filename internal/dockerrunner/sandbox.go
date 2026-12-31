@@ -1,4 +1,4 @@
-// Package dockerrunner runs the steps of one job per ephemeral Docker container.
+// Package dockerrunner runs one step per ephemeral Docker container.
 package dockerrunner
 
 import (
@@ -28,8 +28,8 @@ const (
 	maxRequestBytes = 16 << 20
 )
 
-// Sandbox executes one run inside an ephemeral Docker container. It reads
-// request.json from exchange, runs all steps in root with isolated home, writes
+// Sandbox executes one step inside an ephemeral Docker container. It reads
+// request.json from exchange, runs one step in root with isolated home, writes
 // result.json atomically, and returns so the container exits cleanly.
 func Sandbox(ctx context.Context, exchange, root, home string) error {
 	request, err := readRequest(exchange)
@@ -44,27 +44,27 @@ func Sandbox(ctx context.Context, exchange, root, home string) error {
 	return writeResultAtomic(filepath.Join(exchange, "result.json"), body)
 }
 
-func readRequest(exchange string) (runner.RunRequest, error) {
+func readRequest(exchange string) (runner.SandboxStep, error) {
 	file, err := os.Open(filepath.Join(exchange, "request.json"))
 	if err != nil {
-		return runner.RunRequest{}, fmt.Errorf("read sandbox request: %w", err)
+		return runner.SandboxStep{}, fmt.Errorf("read sandbox request: %w", err)
 	}
 	defer file.Close()
 	body, err := io.ReadAll(io.LimitReader(file, maxRequestBytes+1))
 	if err != nil {
-		return runner.RunRequest{}, fmt.Errorf("read sandbox request: %w", err)
+		return runner.SandboxStep{}, fmt.Errorf("read sandbox request: %w", err)
 	}
 	if len(body) > maxRequestBytes {
-		return runner.RunRequest{}, errors.New("sandbox request exceeds size limit")
+		return runner.SandboxStep{}, errors.New("sandbox request exceeds size limit")
 	}
-	var request runner.RunRequest
+	var request runner.SandboxStep
 	if err := json.Unmarshal(body, &request); err != nil {
-		return runner.RunRequest{}, fmt.Errorf("decode sandbox request: %w", err)
+		return runner.SandboxStep{}, fmt.Errorf("decode sandbox request: %w", err)
 	}
 	return request, nil
 }
 
-func runRequest(ctx context.Context, request runner.RunRequest, exchange, root, home string) runner.RunResult {
+func runRequest(ctx context.Context, request runner.SandboxStep, exchange, root, home string) runner.RunResult {
 	failure := func(err error) runner.RunResult {
 		state := runner.StateFailed
 		if ctx.Err() != nil {
@@ -72,21 +72,28 @@ func runRequest(ctx context.Context, request runner.RunRequest, exchange, root, 
 		}
 		return runner.RunResult{State: state, Error: err.Error()}
 	}
-	token, err := runner.RunToken(request, os.Getenv("GH_TOKEN"))
-	if err != nil {
-		return failure(err)
+	if len(request.Steps) != 1 {
+		return failure(errors.New("expected exactly one Docker step"))
+	}
+	token := ""
+	if remoteStep(request.Steps[0]) && request.Repository != "" {
+		token = os.Getenv("GH_TOKEN")
+		if token == "" {
+			return failure(runner.ErrNoGitHubToken)
+		}
 	}
 	workspace, err := runner.PrepareWorkspace(runner.WorkspaceOptions{
-		Request:     request,
-		Root:        root,
-		GitHubToken: token,
-		Environment: stepEnvironment(os.Environ()),
-		Home:        home,
+		Request:       request.RunRequest,
+		MountedAssets: true,
+		Root:          root,
+		GitHubToken:   token,
+		Environment:   stepEnvironment(os.Environ()),
+		Home:          home,
 	})
 	if err != nil {
 		return failure(err)
 	}
-	return runner.RunSteps(ctx, request, workspace, filepath.Join(exchange, "runtime"))
+	return request.Run(ctx, workspace, filepath.Join(exchange, "runtime"))
 }
 
 // stepEnvironment keeps the container's environment except variables that

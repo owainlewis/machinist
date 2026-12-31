@@ -44,10 +44,12 @@ case "$1 $2" in
     state=$(sed -n 's/.*"number":'"$number"',"state":"\([A-Z]*\)".*/\1/p' "$file")
     merge_sha=$(sed -n 's/.*"mergeCommit":{"oid":"\([^"]*\)"}.*/\1/p' "$file")
     base=$(show "$dir/base-$number" main)
+    head_sha=$(show "$dir/head-sha-$number" fakehead)
+    base_sha=$(show "$dir/base-sha-$number" fakebase)
     if [ "$state" = MERGED ] && [ -n "$merge_sha" ]; then
-      printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"fakehead","baseRefName":"%%s","baseRefOid":"fakebase","mergeCommit":{"oid":"%%s"}}\n' "$number" "$number" "$state" "$base" "$merge_sha"
+      printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"%%s","baseRefName":"%%s","baseRefOid":"%%s","mergeCommit":{"oid":"%%s"}}\n' "$number" "$number" "$state" "$head_sha" "$base" "$base_sha" "$merge_sha"
     else
-      printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"fakehead","baseRefName":"%%s","baseRefOid":"fakebase","mergeCommit":null}\n' "$number" "$number" "$state" "$base"
+      printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"%%s","baseRefName":"%%s","baseRefOid":"%%s","mergeCommit":null}\n' "$number" "$number" "$state" "$head_sha" "$base" "$base_sha"
     fi;;
   *) echo "https://github.com/owner/repo/pull/$number";;
   esac
@@ -62,6 +64,10 @@ case "$1 $2" in
   echo $((number + 1)) > "$dir/next-pr"
   while [ $# -gt 0 ]; do if [ "$1" = --base ]; then echo "$2" > "$dir/base-$number"; fi; if [ "$1" = --body-file ]; then cp "$2" "$dir/pr-body-$number"; fi; shift; done
   branch=$(git branch --show-current)
+  if [ -f "$dir/use-git-refs" ]; then
+    git rev-parse HEAD > "$dir/head-sha-$number"
+    git rev-parse "${MACHINIST_BASE_REF:-origin/HEAD}" > "$dir/base-sha-$number"
+  fi
   printf '[{"number":%%s,"state":"OPEN","isCrossRepository":false}]' "$number" > "$dir/prlist-$(printf %%s "$branch" | tr / _)"
   cp "$dir/open-pr" "$dir/pr-$number"
   echo "https://github.com/owner/repo/pull/$number"
@@ -307,6 +313,9 @@ func (g *GitHub) Recover() {
 		}
 	}
 }
+
+// UseGitRefs records the actual checked-out head and target when a PR opens.
+func (g *GitHub) UseGitRefs() { g.writeText("use-git-refs", "1") }
 
 // SetRemote makes gh repo clone clone this Git remote.
 func (g *GitHub) SetRemote(remote string) {

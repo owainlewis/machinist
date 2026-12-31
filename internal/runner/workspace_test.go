@@ -418,8 +418,8 @@ func TestARunWithoutAPatchOrWithOneTooLargeCarriesNone(t *testing.T) {
 // The merge step hands the pull request to the control plane in ship.json, so
 // the run ends without waiting on CI.
 func TestARunCarriesThePullRequestTheMergeStepHandedOver(t *testing.T) {
-	result, _ := run(t, stepsRequest(Step{Name: "merge", Run: `printf '{"verdict":"accepted"}' > "$MACHINIST_DIR/ship.json"`}))
-	if result.State != StateSucceeded || result.Ship == nil || *result.Ship != (protocol.Ship{Verdict: "accepted"}) {
+	result, _ := run(t, stepsRequest(Step{Name: "merge", Run: `printf '{"verdict":"accepted","review_head_sha":"fake","review_base_sha":"fake"}' > "$MACHINIST_DIR/ship.json"`}))
+	if result.State != StateSucceeded || result.Ship == nil || *result.Ship != (protocol.Ship{Verdict: "accepted", Hold: protocol.UnisolatedReview}) {
 		t.Fatalf("result = %+v", result)
 	}
 	for _, script := range []string{

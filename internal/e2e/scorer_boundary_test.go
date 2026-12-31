@@ -597,7 +597,7 @@ func TestTrustedScorerBoundary_SuccessLeavesParentUnchanged(t *testing.T) {
 	installFakeCodex(t, codexBin, codexOut)
 	t.Setenv("PATH", codexBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	s := startWith(t, options{
+	s := startWith(t, options{docker: true,
 		claude: builderClaudeWithCodeChange,
 		factory: func(t *testing.T, directory string) {
 			installReviewPipeline(t, directory)

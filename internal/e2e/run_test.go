@@ -64,6 +64,8 @@ func (b *lockedBuffer) String() string {
 
 // options changes what start builds.
 type options struct {
+	// Isolated merge journeys exercise the Docker connector with a local CLI fake.
+	docker bool
 	// claude is the fake claude command that the shipped presets run.
 	claude func(output string) string
 	// factory, when set, adds files to the factory before it is loaded.
@@ -303,12 +305,20 @@ func startWith(t *testing.T, chosen options) *system {
 	if err != nil {
 		t.Fatal(err)
 	}
-	local, err := agentrunner.NewLocal(runnerConfig)
+	var executor agentrunner.Executor
+	if chosen.docker {
+		github.UseGitRefs()
+		installStepDocker(t, bin)
+		runnerConfig.Docker = &config.Docker{Image: "fixture", Harnesses: []string{"codex", "claude"}}
+		executor, err = agentrunner.NewDocker(t.Context(), runnerConfig, io.Discard)
+	} else {
+		executor, err = agentrunner.NewLocal(runnerConfig)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := &system{}
-	daemon, err := agentrunner.NewDaemon(runnerConfig, local, io.Discard)
+	daemon, err := agentrunner.NewDaemon(runnerConfig, executor, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,6 +587,7 @@ func TestPullRequestStaysOpenWithoutAutoMergeOrACleanReview(t *testing.T) {
 	}{
 		{"auto-merge off", "  auto_merge: false\n", "", "default"},
 		{"review needs a person", "", "human_decision_needed", "with-review"},
+		{"local review claims matching SHAs", "", "accepted", "with-review"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			opts := options{claude: claudeScript, github: test.github}
@@ -600,7 +611,59 @@ func TestPullRequestStaysOpenWithoutAutoMergeOrACleanReview(t *testing.T) {
 			if err != nil || len(runs) != 1 || !strings.HasPrefix(runs[0].Report.Summary, "Left open:") {
 				t.Fatalf("runs = %+v, err = %v", runs, err)
 			}
+			if test.verdict == "accepted" && !strings.Contains(runs[0].Report.Summary, protocol.UnisolatedReview) {
+				t.Fatalf("missing isolation hold: %s", runs[0].Report.Summary)
+			}
 		})
+	}
+}
+
+func TestDockerRSIObserveSkipsLabelAndRunsMergeGate(t *testing.T) {
+	s := startWith(t, options{
+		docker: true, claude: builderClaudeWithCodeChange, github: "  auto_merge: true\n",
+		factory: func(t *testing.T, directory string) {
+			recipe, err := os.ReadFile(filepath.Join("..", "..", "examples", "pipelines", "rsi-observe.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			setPipeline(t, directory, "rsi-observe", string(recipe))
+		},
+	})
+	ticket := s.createTicketWithPipeline(t, "rsi-observe")
+	held := s.waitForState(t, ticket.ID, tickets.StatePRReady)
+	if ahead := git(t, s.remote, "rev-list", "--count", "main.."+ticket.Branch()); ahead != "1" {
+		t.Fatalf("pushed %s commits, want one", ahead)
+	}
+	runs, err := s.store.Runs(t.Context(), ticket.ID)
+	if err != nil || len(runs) != 1 || runs[0].Status != tickets.RunSucceeded {
+		t.Fatalf("runs = %+v, err = %v", runs, err)
+	}
+	const want = "checkout=succeeded implement=succeeded review=succeeded revise=succeeded publish=succeeded label-rsi=succeeded merge-gate=succeeded merge=succeeded"
+	if got := stepStates(runs[0]); got != want {
+		t.Fatalf("steps = %s, want %s", got, want)
+	}
+	if held.MergeGateDecision != "approve" || len(s.github.Merged()) != 0 || runs[0].Report == nil || !strings.Contains(runs[0].Report.Summary, "auto-merge is off") {
+		t.Fatalf("expected approved PR held for observation, gate=%q report=%+v merged=%v", held.MergeGateDecision, runs[0].Report, s.github.Merged())
+	}
+	for _, call := range s.github.Calls() {
+		if strings.HasPrefix(call, "label create RSI") || strings.Contains(call, "--add-label RSI") {
+			t.Fatalf("label-rsi called gh without credentials: %s", call)
+		}
+	}
+	page, err := s.store.RunEvents(t.Context(), runs[0].ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	for _, raw := range page.Events {
+		var event struct{ Data []byte }
+		if err := json.Unmarshal(raw, &event); err != nil {
+			t.Fatal(err)
+		}
+		output.Write(event.Data)
+	}
+	if !strings.Contains(output.String(), "Skipping RSI label") {
+		t.Fatal("missing label-rsi skip message in run log")
 	}
 }
 
@@ -620,7 +683,29 @@ func TestARevisedChangeMergesOnlyAfterAFreshReview(t *testing.T) {
 		{"still needs changes", "revision_needed\nrevision_needed\n", 3, true, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			s := startWith(t, options{claude: claudeScript, factory: installReviewPipeline})
+			factory := installReviewPipeline
+			if test.wantRevised {
+				factory = func(t *testing.T, directory string) {
+					installReviewPipeline(t, directory)
+					// A second review must run in its own container.
+					setPipeline(t, directory, "with-review", `description: Isolated follow-up review.
+extends: default
+steps:
+  - name: review
+    after: implement
+    run: review.sh
+  - name: revise
+    after: implement
+    run: machinist agent revise
+  - name: re-review
+    after: implement
+    run: review.sh
+  - name: merge
+    run: machinist merge --require-gate
+`)
+				}
+			}
+			s := startWith(t, options{docker: true, claude: claudeScript, factory: factory})
 			writeFile(t, filepath.Join(s.output, "verdicts"), test.verdicts, 0o600)
 			ticket := s.createTicketWithPipeline(t, "with-review")
 			want := tickets.StatePRReady
@@ -632,7 +717,7 @@ func TestARevisedChangeMergesOnlyAfterAFreshReview(t *testing.T) {
 			if len(reviews) != test.wantReviews || (test.wantRevised && reviews[1] != "revised") {
 				t.Fatalf("reviews = %v, want %d entries (revised=%v)", reviews, test.wantReviews, test.wantRevised)
 			}
-			if test.merged && !strings.Contains(strings.Join(s.github.Calls(), " "), "--match-head-commit fakehead") {
+			if test.merged && !strings.Contains(strings.Join(s.github.Calls(), " "), "--match-head-commit "+git(t, s.remote, "rev-parse", ticket.Branch())) {
 				t.Fatal("missing expected-head guard")
 			}
 			if merged := len(s.github.Merged()) == 1; merged != test.merged {
@@ -664,7 +749,7 @@ func TestAFailedCheckFailsTheJob(t *testing.T) {
 // When a PR fails CI and PR Steward is enabled, Machinist automatically
 // requeues a follow-up run on the same branch and merges once checks turn green.
 func TestPRStewardRetriesAFailedCheckAndMerges(t *testing.T) {
-	s := startWith(t, options{claude: claudeScript, factory: installReviewPipeline})
+	s := startWith(t, options{docker: true, claude: claudeScript, factory: installReviewPipeline})
 	s.github.SetChecks([]map[string]string{{"name": "test", "bucket": "fail", "link": "https://ci.example.test/2"}})
 	ticket := s.createTicketWithPipeline(t, "with-review")
 	eventually(t, "steward requeue", func() bool {
@@ -698,7 +783,7 @@ func TestPRStewardRetriesAFailedCheckAndMerges(t *testing.T) {
 // runner slot is free while CI runs. The control plane merges the pull
 // request once its checks pass.
 func TestTheRunnerIsFreeWhileChecksRun(t *testing.T) {
-	s := startWith(t, options{claude: claudeScript, factory: installReviewPipeline})
+	s := startWith(t, options{docker: true, claude: claudeScript, factory: installReviewPipeline})
 	s.github.SetChecks([]map[string]string{{"name": "test", "bucket": "pending", "link": "https://ci.example.test/1"}})
 	ticket := s.createTicketWithPipeline(t, "with-review")
 	s.waitForState(t, ticket.ID, tickets.StatePRReady)

@@ -42,6 +42,8 @@ type WorkspaceOptions struct {
 	Environment []string
 	// Home is private to the run unless the runner shares the user's login.
 	Home string
+	// MountedAssets means the host supplied the prompt and factory as read-only mounts.
+	MountedAssets bool
 }
 
 // Workspace is an empty directory, the control directory beside it and the
@@ -83,11 +85,10 @@ func PrepareWorkspace(options WorkspaceOptions) (Workspace, error) {
 		Control:          paths[1],
 		githubRepository: request.Repository,
 	}
-	if err := os.WriteFile(filepath.Join(workspace.Control, "prompt.md"), []byte(request.Prompt), 0o600); err != nil {
-		return Workspace{}, err
-	}
-	if err := writeFiles(workspace.Control, request.Files); err != nil {
-		return Workspace{}, err
+	if !options.MountedAssets {
+		if err := WriteAssets(workspace.Control, request); err != nil {
+			return Workspace{}, err
+		}
 	}
 	environment, err := stepEnvironment(options, workspace.Control)
 	if err != nil {
@@ -95,6 +96,14 @@ func PrepareWorkspace(options WorkspaceOptions) (Workspace, error) {
 	}
 	workspace.Environment = environment
 	return workspace, nil
+}
+
+// WriteAssets materializes trusted factory files before any step runs.
+func WriteAssets(control string, request RunRequest) error {
+	if err := os.WriteFile(filepath.Join(control, "prompt.md"), []byte(request.Prompt), 0o600); err != nil {
+		return err
+	}
+	return writeFiles(control, request.Files)
 }
 
 // writeFiles writes the factory's agents, prompts and scripts. Scripts are executable.
@@ -178,7 +187,7 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 		}
 		environment = append(environment, "MACHINIST_INPUT_"+strings.ToUpper(name)+"="+value)
 	}
-	if request.Repository != "" {
+	if request.Repository != "" && (!options.MountedAssets || options.GitHubToken != "") {
 		github, err := githubauth.GitHubEnvironment(options.GitHubToken, request.Repository)
 		if err != nil {
 			return nil, err
@@ -193,12 +202,17 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 // the first step that exits non-zero or times out. No step can wait for a
 // person. The run timeout covers all steps together.
 func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, dataDirectory string) RunResult {
-	if !ValidRunID(request.RunID) {
-		return RunResult{State: StateFailed, Error: fmt.Sprintf("invalid run ID %q", request.RunID)}
+	plan, err := PlanSteps(request)
+	if err != nil {
+		return RunResult{State: StateFailed, Error: err.Error(), Stages: plan.Stages}
 	}
-	if len(request.Steps) == 0 {
-		return RunResult{State: StateFailed, Error: "the preset has no steps"}
-	}
+	workspace.Environment = append(workspace.Environment, "MACHINIST_UNISOLATED_REVIEW=1")
+	result := runSteps(ctx, request, workspace, dataDirectory, plan)
+	result.Ship.DiscardUnverifiedReview()
+	return result
+}
+
+func runSteps(ctx context.Context, request RunRequest, workspace Workspace, dataDirectory string, plan StepPlan) RunResult {
 	runDirectory := filepath.Join(dataDirectory, "runs", request.RunID)
 	if err := createDurableDirectory(runDirectory); err != nil {
 		return RunResult{State: StateFailed, Error: fmt.Sprintf("create run directory: %v", err)}
@@ -216,32 +230,12 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 	}
 
 	output := RunResult{State: StateSucceeded}
-	results := make([]protocol.StageResult, len(request.Steps))
-	for index, step := range request.Steps {
-		kind := "step"
-		switch {
-		case step.Gate != nil:
-			kind = "gate"
-		case step.Trigger != nil:
-			kind = "trigger"
-		}
-		results[index] = protocol.StageResult{Name: step.Name, Kind: kind, State: protocol.StageSkipped}
-	}
-	resumeIdx := -1
-	checkoutIdx := -1
-	if request.ResumeFromStep != "" {
-		resumeIdx = stepIndex(request.Steps, request.ResumeFromStep)
-		if resumeIdx < 0 {
-			_ = log.close()
-			return RunResult{State: StateFailed, Error: fmt.Sprintf("resume step %q is not in the preset", request.ResumeFromStep), Stages: results}
-		}
-		checkoutIdx = stepIndex(request.Steps, "checkout")
-	}
+	results := plan.Stages
+	resumeIdx, checkoutIdx := plan.Resume, plan.Checkout
 	restored := false
 	deadline := time.Now().Add(time.Duration(request.TimeoutMillis) * time.Millisecond)
 	for index, step := range request.Steps {
-		if resumeIdx >= 0 && index < resumeIdx && index != checkoutIdx {
-			results[index].Outcome = protocol.StageOutcomeResumed
+		if results[index].Outcome == protocol.StageOutcomeResumed {
 			continue
 		}
 		if resumeIdx >= 0 && index == resumeIdx && !restored {
@@ -375,7 +369,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 				if summary, readErr := readControlFile(workspace.Control, "result.md"); readErr == nil && summary != "" && summary != beforeResult {
 					output.Report = &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: summary, FailedStep: step.Name}
 				}
-				if canCheckpointStep(request.Steps, index) {
+				if plan.captureFailure || canCheckpointStep(request.Steps, index) {
 					if cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name); cpErr == nil {
 						output.Checkpoint = cp
 					}
@@ -383,10 +377,13 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			}
 			break
 		}
-		if resumeIdx >= 0 && index == checkoutIdx && index < resumeIdx && !restored {
+		if plan.restoreAfter != "" || (resumeIdx >= 0 && index == checkoutIdx && index < resumeIdx && !restored) {
 			if restoreErr := restoreCheckpoint(ctx, workspace, request.Checkpoint, log); restoreErr != nil {
 				output.State = StateFailed
-				output.FailedStep = request.Steps[resumeIdx].Name
+				output.FailedStep = plan.restoreAfter
+				if output.FailedStep == "" {
+					output.FailedStep = request.Steps[resumeIdx].Name
+				}
 				output.Error = fmt.Sprintf("restore checkpoint: %v", restoreErr)
 				break
 			}

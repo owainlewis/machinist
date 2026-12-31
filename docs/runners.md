@@ -83,8 +83,8 @@ named on the Runners page and on the job's page, with the harnesses or labels th
 
 ## Docker runner
 
-Run each job in an ephemeral, hardened container on a single Linux or macOS host, without
-Kubernetes. Add a `docker:` block to `runner.yaml` (leaving out `docker:` and `kubernetes:`
+Run each step in an ephemeral, hardened container on a Linux or macOS host with Git and Docker.
+Add a `docker:` block to `runner.yaml` (leaving out `docker:` and `kubernetes:`
 keeps the bare-metal local runner unchanged).
 
 ```yaml
@@ -107,21 +107,31 @@ docker:
 
 ### Hardened defaults
 
-Every Docker run starts a fresh container with:
+Each step starts a fresh Docker container with these safeguards.
 
-- `--rm` so containers are removed as soon as the run finishes
+- `--rm` so containers are removed as soon as the step finishes
 - non-root `--user` matching the runner user (or `1000:1000` if started as root)
 - `--read-only` root filesystem
 - `--cap-drop=ALL` and `--security-opt=no-new-privileges`
 - `--pids-limit` (default `512`), `--memory` (default `4g`), and `--cpus` (default `2`)
-- isolated per-run mounts for workspace, control directory, home, `/tmp`, and exchange (never
-  mounting the host user's home directory)
+- a per-run workspace, mounted read-only for review and merge-gate steps
+- read-only factory scripts, agents, prompts and `prompt.md`
+- private output, home, `/tmp` and exchange directories for each step
 - secret values (`GH_TOKEN` and `env` variables) passed through process environment (`-e NAME`),
   never on the command line or in `request.json`
 
-Step output and progress stream live to the control plane as `events.jsonl` is written inside
-the run's mounted exchange directory, just like the local runner. Cancelling a job or hitting
-the run timeout runs `docker rm -f` so no orphan container remains.
+The host forwards GitHub credentials to `checkout` (`checkout.sh` or a direct Git clone),
+`publish` (`publish.sh` or `machinist push`) and `merge` (`machinist merge` with the review
+and gate flags). Keep these commands in trusted factory steps. Other steps receive only
+the configured model environment and runner settings. Custom steps that call `gh` receive
+no `GH_TOKEN` or `GITHUB_TOKEN`. The RSI observe example skips labeling on Docker and
+continues to the merge gate.
+
+Use matching runner and sandbox versions and keep data needed across steps in the
+workspace or regular control files.
+
+The runner combines the steps' `events.jsonl` streams into one live run log.
+Cancellation and timeouts stop the active container with `docker rm -f`.
 
 Docker runners do not support `login: true`.
 

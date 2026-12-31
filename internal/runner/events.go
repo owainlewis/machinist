@@ -190,3 +190,39 @@ func (log *eventLog) close() error {
 	}
 	return nil
 }
+
+// StepEvents combines isolated step logs under one run's sequence and size limits.
+type StepEvents struct{ log *eventLog }
+
+func NewStepEvents(path string, steps int) (*StepEvents, error) {
+	log, err := newEventLogForSteps(path, steps)
+	if err != nil {
+		return nil, err
+	}
+	return &StepEvents{log}, nil
+}
+
+func (s *StepEvents) Close() error { return s.log.close() }
+
+func (s *StepEvents) Append(event Event) error {
+	if event.Type == "process.output" {
+		data, err := base64.StdEncoding.DecodeString(event.Data)
+		if err != nil {
+			return err
+		}
+		return s.log.appendOutput(event.Stream, data)
+	}
+	s.log.mu.Lock()
+	defer s.log.mu.Unlock()
+	// Unlike local lifecycle events these records come from a container-
+	// writable file. Bound them as well, including the rewritten sequence.
+	event.Sequence = s.log.sequence + 1
+	body, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	if s.log.fileBytes+int64(len(body))+1 > s.log.fileLimit {
+		return nil
+	}
+	return s.log.writeEncoded(append(body, '\n'))
+}

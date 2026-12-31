@@ -19,14 +19,15 @@ requires it.
 
 ## Trust model
 
-**A step can do whatever the GitHub login allows.** Issue text, PR comments and repository
+**A step with GitHub credentials can do whatever the login allows.** Issue text, PR comments and repository
 files can be written by outsiders, and that text can steer an agent in a step. Only signed-in users
 start work, but that limits who starts work, not what an issue says. The real limits are
 the login's permissions and branch protection. On a repository that accepts outside pull
 requests, automatic merging needs branch protection with human review.
 
-**Steps can read their credentials.** Every step can read `GH_TOKEN` and every variable
-in the runner's `env`. Use dedicated service accounts with narrow scopes and provider spend limits. Every
+**Steps can read their credentials.** Local and Kubernetes steps can read `GH_TOKEN`.
+All steps can read the variables you explicitly forward for model access. Use dedicated
+service accounts with narrow scopes and provider spend limits. Every
 `GH_TOKEN` should be fine-grained, limited to connected repositories, without admin rights,
 and belong to the bot.
 
@@ -57,6 +58,13 @@ See [Linear](docs/linear.md).
 **Local runners.** Concurrent runs under one OS user can read each other's files and
 environments, and the agent has open network access. Use a dedicated OS account. If a runner
 shares an OS user with the control plane, an agent can read and change its database.
+
+**Docker runners.** Use a trusted image and factory. The host passes GitHub credentials
+only to trusted checkout, publish and merge commands, including the agent invoked by
+the shipped publish script. Each step runs in a fresh container with read-only factory
+assets. Review and merge-gate steps also have a read-only worktree. Only a separate
+Docker review can authorize automatic merging. A review inside a writable revision
+step or an inherited checkpoint cannot supply that authorization.
 
 **Kubernetes runners.** Each run is a gVisor Job with no service account token. An init
 container with no credentials proves the network is locked down before the Secret or the

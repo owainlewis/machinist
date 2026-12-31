@@ -103,6 +103,21 @@ func (c *Checkpoint) SizeBytes() int {
 	return total
 }
 
+// UnisolatedReview explains why a shared execution environment cannot attest review.
+const UnisolatedReview = "human review required: this runner cannot isolate review from implementation"
+
+// DiscardUnverifiedReview prevents a process sharing its runner's trust boundary
+// from attesting the commits it claims to have reviewed.
+func (s *Ship) DiscardUnverifiedReview() {
+	if s == nil {
+		return
+	}
+	s.ReviewHeadSHA, s.ReviewBaseSHA = "", ""
+	if s.Hold == "" && !s.WithoutReview && s.Verdict == "accepted" {
+		s.Hold = UnisolatedReview
+	}
+}
+
 // ShipFile is where machinist merge leaves the Ship for the control plane, in
 // the control directory.
 const ShipFile = "ship.json"

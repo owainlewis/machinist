@@ -855,3 +855,20 @@ func TestSweepOrphansReportsOnlyConfirmedJobsInScope(t *testing.T) {
 		t.Fatalf("unscoped sweep = %v, %v", ids, err)
 	}
 }
+
+func TestSinglePodResultCannotAuthorizeMerge(t *testing.T) {
+	c := Connector{Config: configuration()}
+	deleted := false
+	fakeCluster(&c, &deleted, true, func(context.Context) error { return nil })
+	run := c.run
+	c.run = func(ctx context.Context, input io.Reader, limit int, args ...string) ([]byte, error) {
+		if strings.HasSuffix(strings.Join(args, " "), "cat /exchange/result.json") {
+			return []byte(`{"State":"succeeded","Ship":{"head":"same","verdict":"accepted","review_head_sha":"same","review_base_sha":"fake"}}`), nil
+		}
+		return run(ctx, input, limit, args...)
+	}
+	got := c.Execute(t.Context(), fixtureRequest(), t.TempDir())
+	if got.State != runner.StateSucceeded || got.Ship == nil || got.Ship.Hold != protocol.UnisolatedReview || got.Ship.ReviewBaseSHA != "" || got.Ship.ReviewHeadSHA != "" {
+		t.Fatalf("result=%+v ship=%+v", got, got.Ship)
+	}
+}

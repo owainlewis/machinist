@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -130,4 +131,74 @@ func RunToken(request RunRequest, fallback string) (string, error) {
 		return fallback, nil
 	}
 	return "", ErrNoGitHubToken
+}
+
+// StepPlan keeps resume and checkpoint decisions identical across executors.
+type StepPlan struct {
+	Stages           []protocol.StageResult
+	Resume, Checkout int
+	captureFailure   bool
+	restoreAfter     string
+}
+
+func PlanSteps(request RunRequest) (StepPlan, error) {
+	if !ValidRunID(request.RunID) {
+		return StepPlan{}, fmt.Errorf("invalid run ID %q", request.RunID)
+	}
+	if len(request.Steps) == 0 {
+		return StepPlan{}, errors.New("the preset has no steps")
+	}
+	plan := StepPlan{Stages: make([]protocol.StageResult, len(request.Steps)), Resume: -1, Checkout: stepIndex(request.Steps, "checkout")}
+	for i, step := range request.Steps {
+		kind := "step"
+		switch {
+		case step.Gate != nil:
+			kind = "gate"
+		case step.Trigger != nil:
+			kind = "trigger"
+		}
+		plan.Stages[i] = protocol.StageResult{Name: step.Name, Kind: kind, State: protocol.StageSkipped}
+	}
+	if request.ResumeFromStep != "" {
+		plan.Resume = stepIndex(request.Steps, request.ResumeFromStep)
+		if plan.Resume < 0 {
+			return plan, fmt.Errorf("resume step %q is not in the preset", request.ResumeFromStep)
+		}
+		for i := 0; i < plan.Resume; i++ {
+			if i != plan.Checkout {
+				plan.Stages[i].Outcome = protocol.StageOutcomeResumed
+			}
+		}
+	}
+	return plan, nil
+}
+
+// SandboxStep describes one command, gate or trigger selected by the host.
+// It never carries another command or a credential.
+type SandboxStep struct {
+	RunRequest
+	CaptureFailure bool   `json:"capture_failure,omitempty"`
+	RestoreAfter   string `json:"restore_after,omitempty"`
+}
+
+func (p StepPlan) Select(request RunRequest, i int) SandboxStep {
+	one := SandboxStep{RunRequest: request, CaptureFailure: canCheckpointStep(request.Steps, i)}
+	one.Steps = request.Steps[i : i+1]
+	one.Files, one.GitHubToken, one.RefreshToken = nil, "", nil
+	one.ResumeFromStep, one.Checkpoint = "", nil
+	if i == p.Checkout && i < p.Resume {
+		one.RestoreAfter, one.Checkpoint = request.ResumeFromStep, request.Checkpoint
+	} else if i == p.Resume && (p.Checkout < 0 || p.Checkout >= p.Resume) {
+		one.ResumeFromStep, one.Checkpoint = request.ResumeFromStep, request.Checkpoint
+	}
+	return one
+}
+
+func (one SandboxStep) Run(ctx context.Context, workspace Workspace, dataDirectory string) RunResult {
+	plan, err := PlanSteps(one.RunRequest)
+	if err != nil || len(one.Steps) != 1 {
+		return RunResult{State: StateFailed, Error: "expected one valid sandbox step"}
+	}
+	plan.captureFailure, plan.restoreAfter = one.CaptureFailure, one.RestoreAfter
+	return runSteps(ctx, one.RunRequest, workspace, dataDirectory, plan)
 }

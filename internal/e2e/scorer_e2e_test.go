@@ -33,7 +33,7 @@ Compare the original request with the completed diff and explain in one sentence
 `
 	rubric0 := strings.Replace(rubric100, "sampling_rate: 100", "sampling_rate: 0", 1)
 
-	s := startWith(t, options{
+	s := startWith(t, options{docker: true,
 		claude: builderClaudeWithCodeChange,
 		factory: func(t *testing.T, directory string) {
 			installReviewPipeline(t, directory)

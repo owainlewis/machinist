@@ -209,3 +209,21 @@ func TestBlockerNeedsAutoMergeAndAnAcceptedReview(t *testing.T) {
 		}
 	}
 }
+
+func TestUnisolatedReviewCannotPromiseAMerge(t *testing.T) {
+	for _, observe := range []bool{false, true} {
+		directory := control(t, acceptedAt("sha1"))
+		gh := &stepGH{state: "OPEN"}
+		if err := Merge(t.Context(), MergeOptions{Control: directory, Branch: "work", AutoMerge: true, WithoutReview: observe, Unisolated: true, GH: gh.run}); err != nil {
+			t.Fatal(err)
+		}
+		reason := protocol.UnisolatedReview
+		if observe {
+			reason = "--without-review"
+		}
+		got := handedOver(t, directory)
+		if got == nil || got.ReviewHeadSHA != "" || got.ReviewBaseSHA != "" || !strings.Contains(got.Hold, reason) || !strings.Contains(readFile(t, directory, "result.md"), reason) {
+			t.Fatalf("observe=%v ship=%+v", observe, got)
+		}
+	}
+}

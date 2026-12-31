@@ -415,10 +415,14 @@ func runFakeDocker(state string, args []string) int {
 	if err != nil {
 		return fail(err.Error())
 	}
+	root := filepath.Dir(mounts[dockerrunner.WorkDirectory+"/control"])
+	if err := os.Symlink(mounts[dockerrunner.WorkDirectory+"/workspace"], filepath.Join(root, "workspace")); err != nil {
+		return fail(err.Error())
+	}
 	env = append(env,
 		"MACHINIST_TEST_ROLE=docker-sandbox",
 		"FAKE_DOCKER_EXCHANGE="+mounts[dockerrunner.ExchangeDirectory],
-		"FAKE_DOCKER_WORK="+filepath.Dir(mounts[dockerrunner.WorkDirectory+"/workspace"]),
+		"FAKE_DOCKER_WORK="+root,
 		"FAKE_DOCKER_HOME="+mounts[dockerrunner.HomeDirectory],
 	)
 	proc := exec.Command(binary)
@@ -584,7 +588,14 @@ func TestConformance(t *testing.T) {
 			t.Fatalf("prompt = %q", prompt)
 		}
 		environment := readOutput(t, output, "env")
-		for _, want := range []string{"ANTHROPIC_API_KEY=fixture-anthropic", "GH_TOKEN=fixture-github", "MACHINIST_REPO=owner/repo"} {
+		if _, docker := executor.(*Docker); docker {
+			if strings.Contains(environment, "GH_TOKEN=") || strings.Contains(environment, "GITHUB_TOKEN=") {
+				t.Fatal("Docker work step inherited a GitHub token")
+			}
+		} else if !strings.Contains(environment, "GH_TOKEN=fixture-github") {
+			t.Fatal("missing GitHub credentials")
+		}
+		for _, want := range []string{"ANTHROPIC_API_KEY=fixture-anthropic", "MACHINIST_REPO=owner/repo"} {
 			if !strings.Contains(environment, want) {
 				t.Fatalf("missing %s in:\n%s", want, environment)
 			}

@@ -39,6 +39,7 @@ func newMergeCommand(options *commandOptions) *cobra.Command {
 				Branch:        os.Getenv("MACHINIST_BRANCH"),
 				AutoMerge:     os.Getenv("MACHINIST_AUTO_MERGE") == "true",
 				WithoutReview: withoutReview,
+				Unisolated:    os.Getenv("MACHINIST_UNISOLATED_REVIEW") == "1",
 				RequireGate:   requireGate,
 				GH:            runGH,
 				Log:           options.stdout,

@@ -81,11 +81,11 @@ func TestSandboxFailureModesAndStepEnvironment(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	cancelledRes := runRequest(ctx, runner.RunRequest{
+	cancelledRes := runRequest(ctx, runner.SandboxStep{RunRequest: runner.RunRequest{
 		RunID:       fixtureRun,
 		GitHubToken: "invalid-not-needed",
 		Repository:  "owner/repo",
-	}, t.TempDir(), notADir, t.TempDir())
+	}}, t.TempDir(), notADir, t.TempDir())
 	if cancelledRes.State != runner.StateCancelled {
 		t.Fatalf("cancelled runRequest state = %q, want cancelled (err=%q)", cancelledRes.State, cancelledRes.Error)
 	}
