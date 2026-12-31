@@ -167,6 +167,13 @@ then wait for background work, subject to Machinist's idle and execution timeout
 This setting does not apply to direct shell calls to `claude`. A successful exit alone
 cannot prove a change was made. Check required outputs in a shell step before publishing.
 
+A step can ask to be run again later instead of failing, for example when its agent hits a
+subscription usage limit that resets at a known time: it writes that Unix time to
+`$MACHINIST_DIR/retry-at` and exits with status 75. The runner keeps the run (and its
+slot), waits until then — at most 12 hours and never past the run's deadline — and runs the
+same step again with a fresh GitHub token. Exit 75 without a readable `retry-at` fails the
+step as usual.
+
 ### Extending pipelines and overriding harness or model
 
 To run the same steps on another harness or model without copying agent prompts or
