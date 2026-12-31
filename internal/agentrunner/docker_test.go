@@ -297,16 +297,27 @@ func TestDockerDaemonSweepsOwnOrphansBeforePollingAndLeavesSiblingsUntouched(t *
 	var (
 		mu                      sync.Mutex
 		ownOrphanGoneBeforePoll bool
+		reported                bool
 		pollObserved            bool
 	)
 	polled := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/complete") {
+			var completion protocol.Completion
+			if r.URL.Path != "/api/v1/runs/run_aaaaaaaaaaaaaaaaaaaaaaaa/complete" ||
+				json.NewDecoder(r.Body).Decode(&completion) != nil || completion.State != "cancelled" {
+				t.Errorf("unexpected report %s: %+v", r.URL.Path, completion)
+			}
+			mu.Lock()
+			reported = true
+			mu.Unlock()
+		}
 		if strings.HasSuffix(r.URL.Path, "/runners/poll") {
 			_, statErr := os.Stat(ownOrphan)
 			mu.Lock()
 			if !pollObserved {
 				pollObserved = true
-				ownOrphanGoneBeforePoll = os.IsNotExist(statErr)
+				ownOrphanGoneBeforePoll = os.IsNotExist(statErr) && reported
 			}
 			mu.Unlock()
 			select {
@@ -376,7 +387,7 @@ func TestDockerDaemonSweepsOwnOrphansBeforePollingAndLeavesSiblingsUntouched(t *
 	goneBeforePoll := ownOrphanGoneBeforePoll
 	mu.Unlock()
 	if !goneBeforePoll {
-		t.Fatal("expected Runner A's orphan container to be swept BEFORE the first poll request")
+		t.Fatal("expected Runner A's orphan container to be swept and reported BEFORE the first poll request")
 	}
 	if !strings.Contains(logBuf.String(), "removed orphaned docker container machinist-run_aaaaaaaaaaaaaaaaaaaaaaaa") {
 		t.Fatalf("expected daemon log to record removed orphan, got %q", logBuf.String())
@@ -402,8 +413,8 @@ func (f failingSweeperExecutor) Execute(context.Context, runner.RunRequest) runn
 	return runner.RunResult{State: runner.StateSucceeded}
 }
 
-func (f failingSweeperExecutor) SweepOrphans(context.Context, io.Writer) error {
-	return f.sweepErr
+func (f failingSweeperExecutor) SweepOrphans(context.Context, io.Writer) ([]string, error) {
+	return nil, f.sweepErr
 }
 
 func TestDaemonLogsWarningAndContinuesWhenOrphanSweepFails(t *testing.T) {
@@ -449,7 +460,7 @@ func TestDaemonLogsWarningAndContinuesWhenOrphanSweepFails(t *testing.T) {
 	cancel()
 	<-done
 
-	if !strings.Contains(logBuf.String(), "warning: could not sweep orphaned containers") {
+	if !strings.Contains(logBuf.String(), "warning: could not sweep orphaned sandboxes") {
 		t.Fatalf("expected warning in daemon log, got %q", logBuf.String())
 	}
 }

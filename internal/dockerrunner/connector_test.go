@@ -1191,7 +1191,7 @@ func TestSweepOrphansRemovesOnlyScopedManagedContainers(t *testing.T) {
 				calls = append(calls, append([]string(nil), args...))
 				if len(args) > 0 && args[0] == "ps" {
 					// Include a leading slash, duplicates, a non-machinist name, and two orphans.
-					return []byte("/machinist-run_111111111111111111111111\nunrelated-db\nmachinist-run_222222222222222222222222\nmachinist-run_111111111111111111111111\n"), nil
+					return []byte("/machinist-run_111111111111111111111111\nunrelated-db\nmachinist-invalid\nmachinist-run_222222222222222222222222\nmachinist-run_111111111111111111111111\n"), nil
 				}
 				if len(args) == 3 && args[0] == "rm" && args[1] == "-f" {
 					return []byte(args[2] + "\n"), nil
@@ -1205,8 +1205,8 @@ func TestSweepOrphansRemovesOnlyScopedManagedContainers(t *testing.T) {
 			t.Fatalf("SweepOrphans error = %v", err)
 		}
 		wantRemoved := []string{
-			"machinist-run_111111111111111111111111",
-			"machinist-run_222222222222222222222222",
+			"run_111111111111111111111111",
+			"run_222222222222222222222222",
 		}
 		if !slices.Equal(removed, wantRemoved) {
 			t.Fatalf("removed = %v, want %v", removed, wantRemoved)
@@ -1230,7 +1230,7 @@ func TestSweepOrphansRemovesOnlyScopedManagedContainers(t *testing.T) {
 			t.Fatalf("rm calls = %v", calls[1:])
 		}
 		for _, name := range wantRemoved {
-			if !strings.Contains(log.String(), "removed orphaned docker container "+name) {
+			if !strings.Contains(log.String(), "removed orphaned docker container "+ContainerName(name)) {
 				t.Fatalf("log missing removal of %s: %q", name, log.String())
 			}
 		}
@@ -1243,9 +1243,9 @@ func TestSweepOrphansRemovesOnlyScopedManagedContainers(t *testing.T) {
 			RunnerID: "runner-scope-a",
 			runCmd: func(_ context.Context, _ []string, _ int, args ...string) ([]byte, error) {
 				if args[0] == "ps" {
-					return []byte("machinist-run_gone\n"), nil
+					return []byte("machinist-run_333333333333333333333333\n"), nil
 				}
-				return nil, errors.New("Error response from daemon: No such container: machinist-run_gone")
+				return nil, errors.New("Error response from daemon: No such container: machinist-run_333333333333333333333333")
 			},
 		}
 		removed, err := c.SweepOrphans(t.Context(), &log)
@@ -1264,20 +1264,20 @@ func TestSweepOrphansRemovesOnlyScopedManagedContainers(t *testing.T) {
 			RunnerID: "runner-scope-a",
 			runCmd: func(_ context.Context, _ []string, _ int, args ...string) ([]byte, error) {
 				if args[0] == "ps" {
-					return []byte("machinist-run_fail\nmachinist-run_ok\n"), nil
+					return []byte("machinist-run_444444444444444444444444\nmachinist-run_555555555555555555555555\n"), nil
 				}
-				if args[2] == "machinist-run_fail" {
+				if args[2] == "machinist-run_444444444444444444444444" {
 					return nil, errors.New("permission denied")
 				}
 				return nil, nil
 			},
 		}
 		removed, err := c.SweepOrphans(t.Context(), &log)
-		if err == nil || !strings.Contains(err.Error(), "machinist-run_fail") {
-			t.Fatalf("expected error for machinist-run_fail, got %v", err)
+		if err == nil || !strings.Contains(err.Error(), "machinist-run_444444444444444444444444") {
+			t.Fatalf("expected error for machinist-run_444444444444444444444444, got %v", err)
 		}
-		if !slices.Equal(removed, []string{"machinist-run_ok"}) {
-			t.Fatalf("removed = %v, want [machinist-run_ok]", removed)
+		if !slices.Equal(removed, []string{"run_555555555555555555555555"}) {
+			t.Fatalf("removed = %v, want [run_555555555555555555555555]", removed)
 		}
 	})
 

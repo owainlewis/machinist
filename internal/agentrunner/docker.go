@@ -59,7 +59,6 @@ func (d *Docker) ProbeHarnesses(ctx context.Context) ([]string, error) {
 
 // SweepOrphans removes Docker containers left behind by a prior crashed daemon
 // sharing this runner's data directory.
-func (d *Docker) SweepOrphans(ctx context.Context, log io.Writer) error {
-	_, err := d.connector.SweepOrphans(ctx, log)
-	return err
+func (d *Docker) SweepOrphans(ctx context.Context, log io.Writer) ([]string, error) {
+	return d.connector.SweepOrphans(ctx, log)
 }

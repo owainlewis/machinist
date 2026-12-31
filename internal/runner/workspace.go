@@ -335,7 +335,15 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			entry.State = string(StateSucceeded)
 			continue
 		}
-		workspace.Environment = freshToken(ctx, request, workspace.Environment)
+		workspace.Environment, err = freshToken(ctx, request, workspace.Environment)
+		if err != nil {
+			output.State = StateCancelled
+			output.FailedStep = step.Name
+			results[index].State = string(output.State)
+			results[index].Error = err.Error()
+			output.Error = fmt.Sprintf("step %s: %s", step.Name, err)
+			break
+		}
 		beforeResult, _ := readControlFile(workspace.Control, "result.md")
 		stderr := &lastLine{}
 		result, err := runStep(ctx, request, step, workspace, dataDirectory, log, time.Until(deadline), stderr)
@@ -489,18 +497,27 @@ func readControlFile(directory, name string) (string, error) {
 	return strings.TrimSpace(string(body)), nil
 }
 
-// runStep starts one step with sh -c and waits for it. The step gets the
-// prompt on stdin too, so a command such as claude -p can read it there.
-// freshToken swaps a new GitHub token into the step environment, when the
-// run's token came from the control plane and it can make another. If it
-// cannot, the step keeps the token it had, which may still be valid.
-func freshToken(ctx context.Context, request RunRequest, environment []string) []string {
-	if request.GitHubToken == "" || request.RefreshToken == nil {
-		return environment
+// ErrRunStopped means the control plane refused to authorize another step.
+var ErrRunStopped = errors.New("run stopped by the control plane")
+
+// A transient refresh failure may reuse the last token only while the lease
+// keeper still authorizes execution through ctx.
+func freshToken(ctx context.Context, request RunRequest, environment []string) ([]string, error) {
+	if request.GitHubToken == "" || request.RefreshToken == nil || ctx.Err() != nil {
+		return environment, ctx.Err()
 	}
 	token, err := request.RefreshToken(ctx)
-	if err != nil || token == "" || strings.ContainsAny(token, "\r\n\x00") {
-		return environment
+	if errors.Is(err, ErrRunStopped) || errors.Is(err, context.Canceled) {
+		return nil, err
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return environment, nil
+	}
+	if token == "" || strings.ContainsAny(token, "\r\n\x00") {
+		return nil, errors.New("the control plane returned an invalid GitHub token")
 	}
 	fresh := make([]string, len(environment))
 	for index, entry := range environment {
@@ -512,7 +529,7 @@ func freshToken(ctx context.Context, request RunRequest, environment []string) [
 		}
 		fresh[index] = entry
 	}
-	return fresh
+	return fresh, ctx.Err()
 }
 
 // stepOverrideEnvironment builds a step's environment from the workspace base,
@@ -535,6 +552,8 @@ func stepOverrideEnvironment(base []string, step Step) []string {
 	return env
 }
 
+// runStep starts one step with sh -c and waits for it. The step gets the
+// prompt on stdin too, so a command such as claude -p can read it there.
 func runStep(ctx context.Context, request RunRequest, step Step, workspace Workspace, dataDirectory string, log *eventLog, remaining time.Duration, stderr io.Writer) (Result, error) {
 	if remaining <= 0 {
 		return Result{State: StateTimedOut}, errors.New("the run timed out before this step started")

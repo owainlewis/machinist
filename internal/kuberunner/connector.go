@@ -22,6 +22,10 @@ import (
 )
 
 const (
+	managedByLabel = "app.kubernetes.io/managed-by"
+	runnerIDLabel  = "machinist.dev/runner-id"
+	runIDLabel     = "machinist.dev/run-id"
+
 	// setupAllowance is the time a Job may take beyond the run's own deadline.
 	setupAllowance    = 10 * time.Minute
 	cleanupTimeout    = 45 * time.Second
@@ -31,8 +35,9 @@ const (
 
 // Connector runs one agent per gVisor Job through kubectl.
 type Connector struct {
-	Config config.Kubernetes
-	run    func(context.Context, io.Reader, int, ...string) ([]byte, error)
+	Config   config.Kubernetes
+	RunnerID string
+	run      func(context.Context, io.Reader, int, ...string) ([]byte, error)
 }
 
 func (c Connector) command(ctx context.Context, input io.Reader, limit int, args ...string) ([]byte, error) {
@@ -133,7 +138,7 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 func (c Connector) runJob(ctx context.Context, name string, request runner.RunRequest, timeout time.Duration, dataDirectory string) (runner.RunResult, error) {
 	var result runner.RunResult
 	deadline := int64((timeout + setupAllowance).Seconds())
-	if err := c.json(ctx, "create", c.manifest(name, deadline)); err != nil {
+	if err := c.json(ctx, "create", c.manifest(name, request.RunID, deadline)); err != nil {
 		// A lost response can still have created the Job.
 		if _, getErr := c.get(ctx, "job", name); getErr != nil {
 			return result, err
@@ -248,6 +253,53 @@ func (c Connector) prepareLog(ctx context.Context, pod string) string {
 	return ": " + strings.TrimSpace(string(logs))
 }
 
+// SweepOrphans returns only runs whose Jobs and Pods have been removed.
+// The kubectl context and namespace are set by command for every operation.
+func (c Connector) SweepOrphans(ctx context.Context, log io.Writer) ([]string, error) {
+	if c.RunnerID == "" {
+		return nil, nil
+	}
+	selector := managedByLabel + "=machinist," + runnerIDLabel + "=" + c.RunnerID
+	body, err := c.command(ctx, nil, 1<<20, "get", "jobs", "-l", selector, "-o", "json")
+	if err != nil {
+		return nil, fmt.Errorf("list orphaned Kubernetes Jobs: %w", err)
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name   string
+				Labels map[string]string
+			}
+		}
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		return nil, fmt.Errorf("read orphaned Kubernetes Jobs: %w", err)
+	}
+	var removed []string
+	var errs []error
+	for _, job := range list.Items {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		name, labels := job.Metadata.Name, job.Metadata.Labels
+		runID := labels[runIDLabel]
+		if labels[managedByLabel] != "machinist" || labels[runnerIDLabel] != c.RunnerID ||
+			!runner.ValidRunID(runID) || name != objectName("run-", runID) {
+			continue
+		}
+		if err := c.deleteJob(name); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		removed = append(removed, runID)
+		if log != nil {
+			fmt.Fprintf(log, "machinist: removed orphaned Kubernetes Job %s for run %s\n", name, runID)
+		}
+	}
+	return removed, errors.Join(errs...)
+}
+
 // deleteJob reports success only once no Pod remains.
 func (c Connector) deleteJob(name string) error {
 	cleanup, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
@@ -260,7 +312,7 @@ func (c Connector) deleteJob(name string) error {
 	var list struct {
 		Items []json.RawMessage `json:"items"`
 	}
-	if err != nil || json.Unmarshal(body, &list) != nil || len(list.Items) != 0 {
+	if err != nil || json.Unmarshal(body, &list) != nil || list.Items == nil || len(list.Items) != 0 {
 		return unconfirmed
 	}
 	return nil
@@ -403,7 +455,7 @@ func (c Connector) podStopped(ctx context.Context, pod string) error {
 
 // manifest gives the credential Secret to the agent container only. The init
 // container checks the network before anything secret enters the Pod.
-func (c Connector) manifest(name string, deadline int64) map[string]any {
+func (c Connector) manifest(name, runID string, deadline int64) map[string]any {
 	security := map[string]any{"runAsNonRoot": true, "runAsUser": 1000, "runAsGroup": 1000, "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": map[string]any{"drop": []string{"ALL"}}, "seccompProfile": map[string]string{"type": "RuntimeDefault"}}
 	resources := map[string]any{"requests": map[string]string{"cpu": "1", "memory": "4Gi", "ephemeral-storage": "8Gi"}, "limits": map[string]string{"cpu": "2", "memory": "4Gi", "ephemeral-storage": "8Gi"}}
 	env := []any{map[string]string{"name": "HTTPS_PROXY", "value": c.Config.ProxyURL}, map[string]string{"name": "HTTP_PROXY", "value": c.Config.ProxyURL}, map[string]string{"name": "HOME", "value": "/home/agent"}, map[string]string{"name": "CODEX_HOME", "value": "/home/agent/.codex"}, map[string]string{"name": "GIT_CONFIG_GLOBAL", "value": "/dev/null"}, map[string]string{"name": "GIT_CONFIG_NOSYSTEM", "value": "1"},
@@ -421,5 +473,24 @@ func (c Connector) manifest(name string, deadline int64) map[string]any {
 	for _, volume := range []string{"exchange", "source", "home", "tmp"} {
 		volumes = append(volumes, map[string]any{"name": volume, "emptyDir": map[string]string{"sizeLimit": "2Gi"}})
 	}
-	return map[string]any{"apiVersion": "batch/v1", "kind": "Job", "metadata": map[string]any{"name": name, "labels": map[string]string{"app.kubernetes.io/managed-by": "machinist"}}, "spec": map[string]any{"backoffLimit": 0, "podReplacementPolicy": "Failed", "activeDeadlineSeconds": deadline, "ttlSecondsAfterFinished": 86400, "template": map[string]any{"metadata": map[string]any{"labels": map[string]string{"app": "machinist-agent"}}, "spec": map[string]any{"runtimeClassName": "gvisor", "automountServiceAccountToken": false, "restartPolicy": "Never", "securityContext": map[string]any{"fsGroup": 1000}, "initContainers": []any{prepare}, "containers": []any{agent}, "volumes": volumes}}}}
+	labels := map[string]string{managedByLabel: "machinist", runIDLabel: runID}
+	if c.RunnerID != "" {
+		labels[runnerIDLabel] = c.RunnerID
+	}
+	return map[string]any{
+		"apiVersion": "batch/v1", "kind": "Job",
+		"metadata": map[string]any{"name": name, "labels": labels},
+		"spec": map[string]any{
+			"backoffLimit": 0, "podReplacementPolicy": "Failed", "activeDeadlineSeconds": deadline, "ttlSecondsAfterFinished": 86400,
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]string{"app": "machinist-agent"}},
+				"spec": map[string]any{
+					"runtimeClassName": "gvisor", "automountServiceAccountToken": false,
+					"restartPolicy": "Never", "terminationGracePeriodSeconds": 10,
+					"securityContext": map[string]any{"fsGroup": 1000},
+					"initContainers":  []any{prepare}, "containers": []any{agent}, "volumes": volumes,
+				},
+			},
+		},
+	}
 }

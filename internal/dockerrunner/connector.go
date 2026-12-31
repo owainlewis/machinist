@@ -592,10 +592,9 @@ func (c Connector) prepareRunDirs(root string) (RunDirs, string, error) {
 }
 
 // SweepOrphans removes Docker containers left behind by a previous crashed
-// instance of this runner. Containers are matched by both the Machinist
-// management label and this connector's RunnerID label (plus the machinist-
-// name prefix) so unrelated containers and sibling runners' containers are
-// never touched. When RunnerID is empty, SweepOrphans is a no-op.
+// instance of this runner and returns their run IDs. Both labels and a
+// valid Machinist container name must match. An empty RunnerID disables
+// the sweep so it cannot affect sibling runners.
 func (c Connector) SweepOrphans(ctx context.Context, log io.Writer) ([]string, error) {
 	runnerID := strings.TrimSpace(c.RunnerID)
 	if runnerID == "" {
@@ -619,7 +618,7 @@ func (c Connector) SweepOrphans(ctx context.Context, log io.Writer) ([]string, e
 	var candidates []string
 	for _, line := range strings.Split(string(out), "\n") {
 		name := strings.TrimPrefix(strings.TrimSpace(line), "/")
-		if !strings.HasPrefix(name, containerNamePrefix) || strings.ContainsAny(name, " \t\r\n") {
+		if id, ok := strings.CutPrefix(name, containerNamePrefix); !ok || !runner.ValidRunID(id) {
 			continue
 		}
 		if _, dup := seen[name]; dup {
@@ -641,7 +640,7 @@ func (c Connector) SweepOrphans(ctx context.Context, log io.Writer) ([]string, e
 			continue
 		}
 		if didRemove {
-			removed = append(removed, name)
+			removed = append(removed, strings.TrimPrefix(name, containerNamePrefix))
 			if log != nil {
 				fmt.Fprintf(log, "machinist: removed orphaned docker container %s\n", name)
 			}

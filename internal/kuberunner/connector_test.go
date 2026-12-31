@@ -105,7 +105,11 @@ func TestReceiveAllowsLargeCheckpointAndRejectsOversize(t *testing.T) {
 }
 
 func TestJobGivesTheSecretOnlyToTheAgentContainer(t *testing.T) {
-	object := (Connector{Config: configuration()}).manifest("test-job", 300)
+	object := (Connector{Config: configuration(), RunnerID: "runner-a"}).manifest("test-job", fixtureRun, 300)
+	labels := object["metadata"].(map[string]any)["labels"].(map[string]string)
+	if labels["machinist.dev/run-id"] != fixtureRun || labels["machinist.dev/runner-id"] != "runner-a" {
+		t.Fatalf("Job labels = %v", labels)
+	}
 	text := string(mustJSON(object))
 	for _, forbidden := range []string{"hostPath", "privileged", "hostNetwork", "control_plane", "codex-auth", "/credentials", "readOnly\":true,\"name\":\"source"} {
 		if strings.Contains(text, forbidden) {
@@ -114,7 +118,7 @@ func TestJobGivesTheSecretOnlyToTheAgentContainer(t *testing.T) {
 	}
 	spec := object["spec"].(map[string]any)
 	pod := spec["template"].(map[string]any)["spec"].(map[string]any)
-	if pod["runtimeClassName"] != "gvisor" || pod["automountServiceAccountToken"] != false || spec["backoffLimit"] != 0 || pod["restartPolicy"] != "Never" || spec["activeDeadlineSeconds"] != int64(300) {
+	if pod["terminationGracePeriodSeconds"] != 10 || pod["runtimeClassName"] != "gvisor" || pod["automountServiceAccountToken"] != false || spec["backoffLimit"] != 0 || pod["restartPolicy"] != "Never" || spec["activeDeadlineSeconds"] != int64(300) {
 		t.Fatal("unsafe lifecycle")
 	}
 	agent := pod["containers"].([]any)[0].(map[string]any)
@@ -793,5 +797,55 @@ func TestServeProxyReturnsOnCancel(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("ServeProxy did not exit after context cancellation")
+	}
+}
+
+func TestSweepOrphansReportsOnlyConfirmedJobsInScope(t *testing.T) {
+	const remaining = "run_111111111111111111111111"
+	const sibling = "run_222222222222222222222222"
+	c := Connector{Config: configuration(), RunnerID: "runner-a"}
+	job := func(id, owner string) map[string]any {
+		return map[string]any{"metadata": map[string]any{
+			"name": objectName("run-", id),
+			"labels": map[string]string{
+				"app.kubernetes.io/managed-by": "machinist",
+				"machinist.dev/run-id":         id,
+				"machinist.dev/runner-id":      owner,
+			},
+		}}
+	}
+	mismatch := job(sibling, c.RunnerID)
+	mismatch["metadata"].(map[string]any)["name"] = "different-job"
+	list := mustJSON(map[string]any{"items": []any{
+		job(sibling, "runner-b"), job(sibling, ""), job("../invalid", c.RunnerID), mismatch,
+		job(remaining, c.RunnerID), job(fixtureRun, c.RunnerID),
+	}})
+	var deleted []string
+	c.run = func(_ context.Context, _ io.Reader, _ int, args ...string) ([]byte, error) {
+		switch line := strings.Join(args, " "); {
+		case line == "get jobs -l app.kubernetes.io/managed-by=machinist,machinist.dev/runner-id=runner-a -o json":
+			return list, nil
+		case strings.HasPrefix(line, "delete job "):
+			deleted = append(deleted, args[2])
+			return nil, nil
+		case line == "get pods -l job-name="+objectName("run-", remaining)+" -o json":
+			return []byte(`{"items":[{}]}`), nil
+		case line == "get pods -l job-name="+objectName("run-", fixtureRun)+" -o json":
+			return []byte(`{"items":[]}`), nil
+		default:
+			t.Fatalf("unexpected kubectl call: %s", line)
+			return nil, nil
+		}
+	}
+	ids, err := c.SweepOrphans(t.Context(), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "may still be running") || len(ids) != 1 || ids[0] != fixtureRun {
+		t.Fatalf("swept %v, err = %v", ids, err)
+	}
+	if len(deleted) != 2 || deleted[0] != objectName("run-", remaining) || deleted[1] != objectName("run-", fixtureRun) {
+		t.Fatalf("deleted %v", deleted)
+	}
+	c.RunnerID = ""
+	if ids, err := c.SweepOrphans(t.Context(), io.Discard); err != nil || len(ids) != 0 {
+		t.Fatalf("unscoped sweep = %v, %v", ids, err)
 	}
 }
