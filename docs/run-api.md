@@ -18,14 +18,21 @@ curl -sS -X POST "$MACHINIST_URL/machinist/run" \
 
 | Field | Meaning |
 | --- | --- |
-| `key` | Your ID for the request, at most 200 bytes. The same key returns the same job, so retries are safe |
+| `key` | Your ID for the request, at most 200 bytes. Retry the same payload with the same key to get the original job |
 | `pipeline` | Optional (legacy alias: `preset`). A pipeline in the factory. Without one, the job uses `default_pipeline`, which clones the repository, implements the change, opens one pull request, runs `merge-gate`, and merges when `github.auto_merge` is `true` |
 | `base_branch` | Optional. Target base branch (for example `develop`, `staging`, or `release/1.2`) to fork `machinist/<job-id>` from and target with the pull request. Omit or leave empty to target the repository's default branch (`origin/HEAD`). Invalid git branch names, leading `-`, `..`, control characters, or whitespace return `400` |
 | `vars` | String key-value map. `vars.repo` is always required and must be a connected repository (in `github.repositories` or added on Settings → Projects). Pass any [pipeline inputs](factory.md#pipeline-inputs) declared by `pipeline` alongside `repo` (missing required inputs, undeclared names, or values over 1024 bytes return `400`) |
 | `runs_on` | Optional. List of runner labels (e.g. `["macos", "arm64"]`) a runner must advertise to claim the job. Overrides the pipeline's `runs_on` when set |
 | `prompt` | The work. Its first line is the job's title |
 
-The reply is the job, with `201` when it was created and `200` when the key already had one.
+The reply is the job, with `201` for a new job and `200` for a retry. Keys of the form
+`linear:<issue ID>`, `linear:ENG-142` or `github:owner/name#42` also identify active work
+across the run API, MCP, tracker polling and `/api/v1/tickets`. A Linear assignment links
+its identifier to its immutable issue ID. Using a key alone never grants tracker write access.
+
+A different payload for an existing request key or active issue returns `409 Conflict`.
+The comparison includes the repository, base branch, resolved pipeline and inputs, prompt,
+harness, model and runner labels. Jobs created before payload digests keep the old retry behavior.
 
 ## Follow and decide a job
 
@@ -102,16 +109,21 @@ A job looks like this:
 | `queued` | Waiting for a runner |
 | `running` | A runner holds it |
 | `waiting` | Paused at a human approval gate (`gate` describes what it is waiting on). Approve it to resume from the next step, or deny/cancel it |
-| `done` | It finished. `pr_number` is set when it opened a pull request, and `pr_state` says whether that pull request is `open`, `merged` or `closed` |
+| `waiting_for_ci` | An open pull request is waiting for checks before auto-merge |
+| `needs_you` | A person needs to review or merge the open pull request |
+| `verifying` | The pull request merged. Machinist is checking the landed commit on its target branch |
+| `done` | The job finished without a pull request, the pull request closed, or required checks passed on the merge commit |
 | `failed` | It could not finish |
 | `cancelled` | Someone cancelled or denied it, or a gate timed out |
 
-Machinist checks each open pull request on the job's branch every minute, so `pr_state`
-changes within about a minute of a merge or close. It stops checking once the pull request
-has merged or closed.
+**Alpha API change.** Clients that treated an open pull request as `done` should handle
+`waiting_for_ci` and `needs_you`. Keep polling through `verifying` even when `pr_state` is
+`merged`. Machinist checks the exact merge commit every minute. Pending checks wait.
+A missing required check after 150 seconds, a failed, cancelled or skipped required check,
+a missing merge SHA or a branch without required checks fails the job.
 
 Steps run headless without mid-step Q&A; a job pauses only at an explicit `gate:` step in its
 pipeline. Calling `approve` or `deny` on a job that is not `waiting` returns `409`, cancelling a
 job that has ended returns `409`, and running a job again while it is `queued`, `running`, or
-`waiting` returns `409`. Calling a write route (`run`, `approve`, `deny`, `cancel`, `rerun`)
+`waiting` or `verifying` returns `409`. Calling a write route (`run`, `approve`, `deny`, `cancel`, `rerun`)
 with a `read`-scoped token or `viewer` session returns `403`. A missing job returns `404`.

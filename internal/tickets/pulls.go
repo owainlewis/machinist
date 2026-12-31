@@ -38,6 +38,7 @@ func openPRState(prState string) bool {
 
 // PRUpdate is what GitHub says about a job's pull request.
 type PRUpdate struct {
+	MergeEvidence
 	Number int
 	State  string
 	// At is when the pull request merged or closed, or now while it is open.
@@ -53,10 +54,9 @@ type PRUpdate struct {
 }
 
 // SetPRState records what GitHub says about a job's pull request. listed is
-// the job as TicketsWithOpenPRs returned it. For a pr_ready job, a merged or
-// closed pull request ends the job as done. For a failed job, a merged pull
-// request transitions the job to done, while a closed pull request keeps it
-// failed and marks pr_state closed. For a cancelled job, a merged or closed
+// the job as TicketsWithOpenPRs returned it. Merges start verification.
+// Closing a PR ends a pr_ready job and leaves failed jobs failed.
+// For a cancelled job, a merged or closed
 // pull request updates pr_state (and merged_at/reviews if merged) while
 // keeping the job cancelled. A job that has changed since it was listed, such
 // as one cancelled or run again meanwhile, is left alone: every new pull
@@ -95,14 +95,17 @@ func (s *Store) SetPRState(ctx context.Context, listed Ticket, update PRUpdate) 
 		} else {
 			nextState := ticket.State
 			switch {
+			case update.State == PRMerged && ticket.State != StateCancelled:
+				nextState = StateVerifying
 			case ticket.State == StatePRReady:
-				nextState = StateDone
-			case ticket.State == StateFailed && update.State == PRMerged:
 				nextState = StateDone
 			}
 			var merged any
 			if update.State == PRMerged {
 				merged = stamp(update.At)
+				if err = saveMerge(ctx, tx, ticketID, update.MergeEvidence); err != nil {
+					return err
+				}
 			}
 			if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_number=?,pr_state=?,pr_state_at=?,merged_at=COALESCE(?,merged_at),shipping=NULL,updated_at=? WHERE id=?`,
 				nextState, update.Number, update.State, stamp(update.At), merged, stamp(s.now()), ticketID); err != nil {
@@ -111,7 +114,7 @@ func (s *Store) SetPRState(ctx context.Context, listed Ticket, update PRUpdate) 
 			if err = setReviews(ctx, tx, ticketID, update.Reviews); err != nil {
 				return err
 			}
-			if nextState == StateDone {
+			if nextState == StateDone || nextState == StateVerifying {
 				if err = deleteTicketCheckpoints(ctx, tx, ticketID, ""); err != nil {
 					return err
 				}
@@ -133,10 +136,11 @@ func (s *Store) SetPRState(ctx context.Context, listed Ticket, update PRUpdate) 
 
 // Shipped is what one look at a job's waiting pull request changed.
 type Shipped struct {
+	MergeEvidence
 	// Shipping is what to keep for the next look, or empty when the wait is
 	// over.
 	Shipping string
-	// Merged ends the job done, with its pull request merged at At.
+	// Merged starts verification, with its pull request merged at At.
 	Merged bool
 	// Failed ends the job failed, because a check failed.
 	Failed bool
@@ -166,7 +170,10 @@ func (s *Store) SetShipping(ctx context.Context, listed Ticket, shipped Shipped)
 		switch {
 		case shipped.Merged:
 			_, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=?,pr_state_at=?,merged_at=COALESCE(merged_at,?),shipping=NULL,updated_at=? WHERE id=?`,
-				StateDone, PRMerged, stamp(shipped.At), stamp(shipped.At), stamp(now), ticket.ID)
+				StateVerifying, PRMerged, stamp(shipped.At), stamp(shipped.At), stamp(now), ticket.ID)
+			if err == nil {
+				err = saveMerge(ctx, tx, ticket.ID, shipped.MergeEvidence)
+			}
 			if err == nil {
 				err = setReviews(ctx, tx, ticket.ID, shipped.Reviews)
 			}
@@ -316,4 +323,70 @@ func sameTime(a, b *time.Time) bool {
 		return a == nil && b == nil
 	}
 	return a.Equal(*b)
+}
+
+// MergeEvidence keeps the reviewed pair separate from the landed commit.
+// A manual merge may have no Machinist review.
+type MergeEvidence struct {
+	MergeSHA, ReviewedHeadSHA, ReviewedBaseSHA, BaseBranch string
+}
+
+func saveMerge(ctx context.Context, q querier, id string, m MergeEvidence) error {
+	_, err := q.ExecContext(ctx, `UPDATE tickets SET merge_sha=?,base_branch=COALESCE(NULLIF(?,''),base_branch),
+ reviewed_head_sha=COALESCE(NULLIF(?,''),reviewed_head_sha),
+ reviewed_base_sha=COALESCE(NULLIF(?,''),reviewed_base_sha),
+ main_ci_url='',main_verified_at=NULL WHERE id=?`, m.MergeSHA, m.BaseBranch, m.ReviewedHeadSHA, m.ReviewedBaseSHA, id)
+	return err
+}
+
+func (s *Store) VerifyingTickets(ctx context.Context) ([]Ticket, error) {
+	rows, err := s.q().QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE state=? ORDER BY created_at`, StateVerifying)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanTickets(rows)
+}
+
+// FinishVerification applies a result only to the same merged PR generation.
+// The tracker must never see Done without the verification receipt.
+func (s *Store) FinishVerification(ctx context.Context, listed Ticket, url, failure string) (Ticket, bool, error) {
+	var updated Ticket
+	var changed bool
+	err := s.inTx(ctx, func(tx querier) error {
+		ticket, err := s.loadTicketForUpdate(ctx, tx, listed.ID)
+		if err != nil {
+			return err
+		}
+		if ticket.State != StateVerifying || ticket.PRState != PRMerged || ticket.PRNumber != listed.PRNumber || ticket.MergeSHA != listed.MergeSHA || !sameTime(ticket.PRStateAt, listed.PRStateAt) {
+			return nil
+		}
+		now := s.now()
+		state := StateDone
+		var verified any = stamp(now)
+		if s.dialect == dialectPostgres {
+			verified = now.UTC()
+		}
+		if failure != "" {
+			// A previously failed open PR can be merged by a person. Report the
+			// new failure even if the tracker already heard about the earlier one.
+			if _, err = tx.ExecContext(ctx, `DELETE FROM tracker_reports WHERE ticket_id=? AND kind=?`, ticket.ID, ReportFailed); err != nil {
+				return err
+			}
+			state = StateFailed
+			verified = nil
+			if err = insertMessage(ctx, tx, ticket, failure, nil, now); err != nil {
+				return err
+			}
+		} else if ticket.MergeSHA == "" || url == "" {
+			return errors.New("missing merge commit or CI URL")
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,main_ci_url=?,main_verified_at=?,updated_at=? WHERE id=?`, state, url, verified, stamp(now), ticket.ID); err != nil {
+			return err
+		}
+		updated, err = loadTicket(ctx, tx, ticket.ID)
+		changed = err == nil
+		return err
+	})
+	return updated, changed, err
 }

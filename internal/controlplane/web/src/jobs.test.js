@@ -15,6 +15,7 @@ test("ticket states read as the UI's job states, keeping waiting and pr_ready di
   assert.equal(jobState({ state: "pr_ready", shipping: "not-json" }), "needs_you");
   assert.equal(jobState({ state: "pr_ready", shipping: "null" }), "needs_you");
   assert.equal(jobState({ state: "pr_ready", shipping: "[]" }), "needs_you");
+  assert.equal(jobState({ state: "verifying" }), "waiting_for_ci");
   assert.equal(jobState({ state: "done" }), "done");
   assert.equal(jobState({ state: "cancelled" }), "cancelled");
   assert.equal(jobState({ state: "failed" }), "failed");

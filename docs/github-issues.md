@@ -145,7 +145,7 @@ comments for human follow-up replies — even when `GH_TOKEN` belongs to an allo
   Machinist (when `server.public_url` is set) so someone can approve or deny it there. Gate
   `details` files are never posted to GitHub.
 - **Pull request.** Comments the pull request link on the issue.
-- **Merge.** When the pull request merges, removes the trigger label (and `in_progress_label`
+- **Merge.** After required checks pass on the merge commit, removes the trigger label (and `in_progress_label`
   if configured), closes the issue as `completed`, and posts a closing comment.
 - **Closed.** When the pull request closes without merging, comments on the issue with the pull
   request link and leaves the issue open.

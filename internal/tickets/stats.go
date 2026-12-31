@@ -215,7 +215,7 @@ type Stats struct {
 func countJob(counts *JobCounts, state string) {
 	counts.Total++
 	switch state {
-	case StateWorking:
+	case StateWorking, StateVerifying:
 		counts.Active++
 	case StateWaiting:
 		counts.Waiting++

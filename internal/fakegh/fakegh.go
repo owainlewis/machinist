@@ -85,7 +85,7 @@ case "$1 $2" in
   if [ -f "$dir/merge-refused-$number" ]; then cat "$dir/merge-refused-$number" >&2; exit 1; fi
   echo "$number" >> "$dir/merged"
   merge_sha=$(cat "$dir/merge-sha-$number" 2>/dev/null || true)
-  if [ -z "$merge_sha" ]; then merge_sha="fakemergesha"; fi
+  if [ -z "$merge_sha" ]; then merge_sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; fi
   for list in "$dir"/prlist-*; do
     [ -f "$list" ] && sed -i.bak "s/\"number\":$number,\"state\":\"OPEN\"/\"number\":$number,\"state\":\"MERGED\",\"mergedAt\":\"2026-01-02T03:04:05Z\",\"mergeCommit\":{\"oid\":\"$merge_sha\"}/" "$list" && rm -f "$list.bak"
   done
@@ -137,6 +137,8 @@ case "$method $endpoint" in
 "GET repos/"*"/rules/branches/"*) show "$dir/rules" '[[]]';;
 "GET repos/"*"/branches/"*"/protection") show "$dir/protection" '{"required_status_checks":{"strict":true,"contexts":["test"]},"enforce_admins":{"enabled":true}}';;
 "GET repos/"*"/branches/"*) show "$dir/branch" '{"protected":true}';;
+"GET repos/"*"/commits/"*"/check-runs?"*) show "$dir/commit-checks" '[{"check_runs":[{"name":"test","status":"completed","conclusion":"success"}]}]';;
+"GET repos/"*"/commits/"*"/statuses?"*) show "$dir/commit-statuses" '[[]]';;
 "GET repos/"*"/commits/"*)
   sha=${endpoint##*/}
   if [ "$(cat "$dir/commit-$sha" 2>/dev/null)" = missing ]; then echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi
@@ -351,6 +353,13 @@ func (g *GitHub) Posted() []Post {
 func (g *GitHub) SetChecks(checks []map[string]string) {
 	g.t.Helper()
 	g.write("checks", checks)
+}
+
+// SetCommitChecks sets the paginated responses on a landed commit.
+func (g *GitHub) SetCommitChecks(runs, statuses string) {
+	g.t.Helper()
+	g.writeText("commit-checks", runs)
+	g.writeText("commit-statuses", statuses)
 }
 
 // SetNoChecks makes gh pr checks say no checks were reported.

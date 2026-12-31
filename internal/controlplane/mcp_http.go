@@ -55,10 +55,11 @@ type jsonRPCRequest struct {
 }
 
 type jsonRPCResponse struct {
-	JSONRPC string           `json:"jsonrpc"`
-	ID      *json.RawMessage `json:"id,omitempty"`
-	Result  any              `json:"result,omitempty"`
-	Error   *jsonRPCError    `json:"error,omitempty"`
+	conflict bool
+	JSONRPC  string           `json:"jsonrpc"`
+	ID       *json.RawMessage `json:"id,omitempty"`
+	Result   any              `json:"result,omitempty"`
+	Error    *jsonRPCError    `json:"error,omitempty"`
 }
 
 type jsonRPCError struct {
@@ -98,7 +99,7 @@ var mcpTools = []mcpTool{
 			"type": "object",
 			"properties": map[string]any{
 				"repo":   map[string]any{"type": "string", "description": "Filter by repository in owner/name format."},
-				"state":  map[string]any{"type": "string", "description": "Filter by job state: queued, running, waiting, waiting_for_ci, needs_you, done, failed, or cancelled."},
+				"state":  map[string]any{"type": "string", "description": "Filter by job state: queued, running, waiting, waiting_for_ci, needs_you, verifying, done, failed, or cancelled."},
 				"source": map[string]any{"type": "string", "description": "Filter by job source (e.g. web, api, mcp, schedule, trigger, linear)."},
 				"limit":  map[string]any{"type": "integer", "description": "Maximum number of jobs to return (1-200, default 50).", "minimum": 1, "maximum": tickets.MaxTicketLimit},
 			},
@@ -329,7 +330,11 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	writeJSON(w, http.StatusOK, response)
+	status := http.StatusOK
+	if response.conflict {
+		status = http.StatusConflict
+	}
+	writeJSON(w, status, response)
 }
 
 func jsonRPCErrorResponse(id *json.RawMessage, code int, message string) jsonRPCResponse {
@@ -446,7 +451,7 @@ func (s *Server) handleMCPToolCall(r *http.Request, auth tickets.TokenAuth, requ
 		return jsonRPCErrorResponse(request.ID, jsonRPCInvalidParams, fmt.Sprintf("unknown tool %q", tool.Name))
 	}
 	if err != nil {
-		return jsonRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: mcpToolError(err)}
+		return jsonRPCResponse{JSONRPC: "2.0", ID: request.ID, conflict: errors.Is(err, tickets.ErrPayloadConflict), Result: mcpToolError(err)}
 	}
 	return jsonRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: mcpToolJSON(result)}
 }
@@ -519,19 +524,6 @@ func isWaitingForCI(ticket tickets.Ticket) bool {
 		return false
 	}
 	return watch.Hold == ""
-}
-
-// mcpJobState maps a ticket to its MCP job state, distinguishing pr_ready jobs
-// waiting on CI auto-merge ("waiting_for_ci") and held/unshipped PRs
-// ("needs_you") from merged/finished jobs ("done").
-func mcpJobState(ticket tickets.Ticket, runs []tickets.Run) string {
-	if ticket.State == tickets.StatePRReady {
-		if isWaitingForCI(ticket) {
-			return mcpJobWaitingForCI
-		}
-		return mcpJobNeedsYou
-	}
-	return jobState(ticket, runs)
 }
 
 type mcpJobSummary struct {
@@ -671,13 +663,13 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 	var prReadySubstate string
 	if state := strings.TrimSpace(args.State); state != "" {
 		switch state {
-		case JobQueued, JobRunning, JobWaiting, JobDone, JobFailed, JobCancelled, tickets.StateWorking, tickets.StatePRReady:
+		case JobQueued, JobRunning, JobWaiting, JobDone, JobFailed, JobCancelled, tickets.StateWorking, tickets.StatePRReady, tickets.StateVerifying:
 			filter.States = []string{state}
 		case mcpJobWaitingForCI, mcpJobNeedsYou:
 			filter.States = []string{tickets.StatePRReady}
 			prReadySubstate = state
 		default:
-			return nil, fmt.Errorf("unknown state %q; must be queued, running, waiting, waiting_for_ci, needs_you, done, failed, or cancelled", state)
+			return nil, fmt.Errorf("unknown state %q; must be queued, running, waiting, waiting_for_ci, needs_you, verifying, done, failed, or cancelled", state)
 		}
 	}
 
@@ -729,7 +721,7 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 	}
 	var runningIDs []string
 	for _, ticket := range matched {
-		if mcpJobState(ticket, runsByTicket[ticket.ID]) == JobRunning {
+		if jobState(ticket, runsByTicket[ticket.ID]) == JobRunning {
 			runningIDs = append(runningIDs, ticket.ID)
 		}
 	}
@@ -741,7 +733,7 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 	jobs := make([]mcpJobSummary, 0, len(matched))
 	for _, ticket := range matched {
 		runs := runsByTicket[ticket.ID]
-		state := mcpJobState(ticket, runs)
+		state := jobState(ticket, runs)
 		var currentStep string
 		if state == JobRunning {
 			currentStep = stepsByTicket[ticket.ID]
@@ -807,7 +799,7 @@ func (s *Server) mcpListAutomations(ctx context.Context, raw []byte) (any, error
 			}
 			item.LastJob = &mcpAutomationJob{
 				ID:        status.LastTicket.ID,
-				State:     mcpJobState(status.LastTicket.Ticket, runs),
+				State:     jobState(status.LastTicket.Ticket, runs),
 				PRNumber:  status.LastTicket.PRNumber,
 				PRState:   status.LastTicket.PRState,
 				PRURL:     githubPRURL(status.LastTicket.Repo, status.LastTicket.PRNumber),
@@ -1072,11 +1064,11 @@ func (s *Server) mcpJobDetail(ctx context.Context, ticket tickets.Ticket) (mcpJo
 	if err != nil {
 		return mcpJobDetail{}, err
 	}
-	children, err := s.childJobViews(ctx, ticket.ID, mcpJobState)
+	children, err := s.childJobViews(ctx, ticket.ID, jobState)
 	if err != nil {
 		return mcpJobDetail{}, err
 	}
-	state := mcpJobState(ticket, runs)
+	state := jobState(ticket, runs)
 	detail := mcpJobDetail{
 		ID:            ticket.ID,
 		Title:         ticket.Title,
@@ -1252,7 +1244,7 @@ func (s *Server) mcpGetJobOutput(ctx context.Context, raw []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := mcpJobState(ticket, runs)
+	state := jobState(ticket, runs)
 	if len(runs) == 0 {
 		return mcpJobOutput{JobID: ticket.ID, State: state, Cursor: args.After}, nil
 	}

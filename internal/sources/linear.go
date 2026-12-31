@@ -52,6 +52,9 @@ var _ Tracker = (*Linear)(nil)
 func (l *Linear) Name() string { return "linear" }
 
 type linearIssue struct {
+	State struct {
+		Type string `json:"type"`
+	} `json:"state"`
 	ID          string    `json:"id"`
 	Identifier  string    `json:"identifier"`
 	Title       string    `json:"title"`
@@ -103,8 +106,8 @@ func (l *Linear) givenToApp() string {
 // to no repository can be told why it starts no job.
 func (l *Linear) Assignments(ctx context.Context, since time.Time) ([]Assignment, error) {
 	query := fmt.Sprintf(`query Assigned($after: String) {
-  issues(first: %d, after: $after, orderBy: updatedAt, filter: {%s, updatedAt: {gt: %s}}) {
-    nodes { id identifier title description url createdAt updatedAt creator { id } team { key } project { id name } labels { nodes { name } }
+  issues(first: %d, after: $after, orderBy: updatedAt, filter: {%s, state: {type: {nin: ["completed", "canceled"]}}, updatedAt: {gt: %s}}) {
+    nodes { id identifier state { type } title description url createdAt updatedAt creator { id } team { key } project { id name } labels { nodes { name } }
       history(first: %d) { nodes { createdAt actorId toAssigneeId toDelegate { id } } pageInfo { hasNextPage } } }
     pageInfo { hasNextPage endCursor }
   }
@@ -125,7 +128,9 @@ func (l *Linear) Assignments(ctx context.Context, since time.Time) ([]Assignment
 			return nil, err
 		}
 		for _, issue := range answer.Issues.Nodes {
-			assignments = append(assignments, l.assignment(issue))
+			if issue.State.Type != "completed" && issue.State.Type != "canceled" {
+				assignments = append(assignments, l.assignment(issue))
+			}
 		}
 		if !answer.Issues.PageInfo.HasNextPage {
 			break

@@ -102,7 +102,7 @@ type Tracker interface {
 	Comment(ctx context.Context, issue, body string) error
 	// Fail moves an issue back out of In Progress and says why.
 	Fail(ctx context.Context, issue, reason string) error
-	// Finish moves an issue to Done, because its pull request merged.
+	// Finish moves an issue to Done after CI passes on its merge commit.
 	Finish(ctx context.Context, issue string) error
 	// States reads issues by ID. An issue missing from the answer is gone.
 	States(ctx context.Context, issues []string) (map[string]IssueState, error)
@@ -506,7 +506,7 @@ func (p *Poller) replies(ctx context.Context) error {
 			// Discussion from before Machinist had the issue.
 		case !p.Rules.isAllowed(reply.Author):
 			fmt.Fprintf(p.log(), "machinist: %s reply on job %s ignored: user %q may not start jobs\n", name, ticket.ID, reply.Author)
-		case ticket.State == tickets.StateWorking || ticket.State == tickets.StateWaiting:
+		case ticket.State == tickets.StateWorking || ticket.State == tickets.StateWaiting || ticket.State == tickets.StateVerifying:
 			cursor = minTime(cursor, reply.CreatedAt.Add(-time.Nanosecond))
 			return p.runReplies(ctx, order, batches, first, cursor)
 		default:
@@ -616,20 +616,21 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 	// A tracker's jobs take its name as their source, so a new tracker shows
 	// in the jobs list, its filter and the dashboard with no other change.
 	job := start{
-		source:       name,
-		origin:       name,
-		by:           name,
-		key:          assignment.Key,
-		link:         assignment.URL,
-		preset:       resolvedPreset,
-		repo:         repository,
-		baseBranch:   baseBranch,
-		prompt:       trackerPrompt(assignment),
-		preResolved:  true,
-		resolvedVars: resolvedVars,
+		source:           name,
+		origin:           name,
+		by:               name,
+		key:              assignment.Key,
+		linearIdentifier: assignment.Identifier,
+		link:             assignment.URL,
+		preset:           resolvedPreset,
+		repo:             repository,
+		baseBranch:       baseBranch,
+		prompt:           trackerPrompt(assignment),
+		preResolved:      true,
+		resolvedVars:     resolvedVars,
 	}
 	ticket, created, err := p.Intake.start(ctx, job)
-	if errors.Is(err, ErrInvalidRequest) {
+	if errors.Is(err, ErrInvalidRequest) || errors.Is(err, tickets.ErrPayloadConflict) {
 		p.unallow()
 		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %v\n", name, assignment.Identifier, err)
 		return handledSkipped, nil
@@ -832,7 +833,7 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 		}
 		return p.Store.MarkReported(ctx, job.TicketID, kind)
 	}
-	if job.State == tickets.StateWorking || job.State == tickets.StateWaiting {
+	if job.State == tickets.StateWorking || job.State == tickets.StateWaiting || job.State == tickets.StateVerifying {
 		if err := report(tickets.ReportStarted, func() error { return p.Tracker.Start(ctx, issue) }); err != nil {
 			return fmt.Errorf("move to In Progress: %w", err)
 		}
@@ -851,8 +852,21 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 	}
 	switch job.PRState {
 	case tickets.PRMerged:
-		if err := report(tickets.ReportMerged, func() error { return p.Tracker.Finish(ctx, issue) }); err != nil {
-			return fmt.Errorf("move to Done: %w", err)
+		if job.State == tickets.StateVerifying || job.Verified || job.State == tickets.StateFailed {
+			if err := report(tickets.ReportVerifying, func() error {
+				link := fmt.Sprintf("https://github.com/%s/pull/%d", job.Repo, job.PRNumber)
+				if job.MergeSHA == "" {
+					return p.Tracker.Comment(ctx, issue, "GitHub reported a merge without a commit SHA for "+link+". Machinist could not verify CI.")
+				}
+				return p.Tracker.Comment(ctx, issue, fmt.Sprintf("GitHub merged %s at %s. The job requires CI on the merge commit.", link, job.MergeSHA))
+			}); err != nil {
+				return fmt.Errorf("comment the merge: %w", err)
+			}
+		}
+		if job.State == tickets.StateDone && job.Verified {
+			if err := report(tickets.ReportMerged, func() error { return p.Tracker.Finish(ctx, issue) }); err != nil {
+				return fmt.Errorf("move to Done: %w", err)
+			}
 		}
 	case tickets.PRClosed:
 		link := fmt.Sprintf("https://github.com/%s/pull/%d", job.Repo, job.PRNumber)

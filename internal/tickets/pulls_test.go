@@ -3,6 +3,7 @@ package tickets
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -87,7 +88,7 @@ func TestALookAtChecksFromBeforeARerunIsIgnored(t *testing.T) {
 	if _, _, err := store.Apply(ctx, ticket.ID, StateWorking, Transition{State: StatePRReady, PRNumber: 8}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := store.SetShipping(ctx, listed[0], Shipped{Merged: true, At: now, Message: "Merged"}); err != nil {
+	if _, _, err := store.SetShipping(ctx, listed[0], Shipped{Merged: true, MergeEvidence: MergeEvidence{MergeSHA: "landed"}, At: now, Message: "Merged"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.Ticket(ctx, ticket.ID)
@@ -105,7 +106,7 @@ func TestSetShippingKeepsTheWatchOrEndsTheJob(t *testing.T) {
 	}{
 		"waiting": {Shipped{Shipping: `{"updates":1}`}, StatePRReady, `{"updates":1}`},
 		"left":    {Shipped{Message: "Left open"}, StatePRReady, ""},
-		"merged":  {Shipped{Merged: true, At: time.Now(), Message: "Merged"}, StateDone, ""},
+		"merged":  {Shipped{Merged: true, MergeEvidence: MergeEvidence{MergeSHA: "landed"}, At: time.Now(), Message: "Merged"}, StateVerifying, ""},
 		"failed":  {Shipped{Failed: true, Message: "Failed"}, StateFailed, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -189,7 +190,7 @@ VALUES ('t_legacy','api','owner/repo','Legacy PR','pr_ready','default',12,'alice
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.ID != "t_legacy" || got.PRNumber != 12 || got.MergeGateDecision != "" || got.MergeGateRisk != "" || got.MergeGateReason != "" {
+		if got.WorkKey != "" || got.PayloadDigest != "" || got.ReviewedHeadSHA != "" || got.ReviewedBaseSHA != "" || got.MainCIURL != "" || got.MainVerifiedAt != nil || got.ID != "t_legacy" || got.PRNumber != 12 || got.MergeGateDecision != "" || got.MergeGateRisk != "" || got.MergeGateReason != "" {
 			t.Fatalf("legacy ticket = %+v", got)
 		}
 	}
@@ -260,17 +261,18 @@ func TestMergeGateVerdictsPersistAcrossLevelsAndClearOnRerun(t *testing.T) {
 			}
 
 			// Merging the PR keeps the recorded merge-gate verdict.
-			if _, _, err := store.SetShipping(ctx, got, Shipped{Merged: true, At: now.Add(time.Minute), Message: "Merged"}); err != nil {
+			if _, _, err := store.SetShipping(ctx, got, Shipped{Merged: true, MergeEvidence: MergeEvidence{MergeSHA: "landed"}, At: now.Add(time.Minute), Message: "Merged"}); err != nil {
 				t.Fatal(err)
 			}
 			merged, err := store.Ticket(ctx, ticket.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if merged.State != StateDone || merged.MergeGateDecision != tc.decision || merged.MergeGateRisk != tc.risk || merged.MergeGateReason != tc.reason {
+			if merged.State != StateVerifying || merged.MergeGateDecision != tc.decision || merged.MergeGateRisk != tc.risk || merged.MergeGateReason != tc.reason {
 				t.Fatalf("merged ticket lost merge-gate verdict: %+v", merged)
 			}
 
+			verifyTicket(t, store, ticket.ID)
 			// Rerunning clears the stale merge-gate verdict.
 			rerun, err := store.Rerun(ctx, ticket.ID, "alice")
 			if err != nil {
@@ -397,7 +399,7 @@ func TestStewardRequeuePersistsCountAcrossRestartsAndSkipsHumanTouches(t *testin
 
 	// Merging records 0 human rerun touches.
 	now = now.Add(time.Minute)
-	if _, _, err := store.SetShipping(ctx, listed, Shipped{Merged: true, At: now, Message: "Merged"}); err != nil {
+	if _, _, err := store.SetShipping(ctx, listed, Shipped{Merged: true, MergeEvidence: MergeEvidence{MergeSHA: "landed"}, At: now, Message: "Merged"}); err != nil {
 		t.Fatal(err)
 	}
 	stats, err := store.Stats(ctx, 7, "")
@@ -408,6 +410,7 @@ func TestStewardRequeuePersistsCountAcrossRestartsAndSkipsHumanTouches(t *testin
 		t.Fatalf("human touches inflated by steward: %+v", stats.Touches)
 	}
 
+	verifyTicket(t, store, ticket.ID)
 	// A human rerun resets steward_retries to 0.
 	rerun, err := store.Rerun(ctx, ticket.ID, "alice")
 	if err != nil || rerun.StewardRetries != 0 {
@@ -614,7 +617,7 @@ func TestTicketsWithOpenPRsIncludesFailedAndCancelledOpenPRs(t *testing.T) {
 func TestSetPRStateReconcilesFailedAndCancelledJobs(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("failed merged transitions to done with reviews and leaves open list", func(t *testing.T) {
+	t.Run("failed merged transitions to verifying with reviews and leaves open list", func(t *testing.T) {
 		store := openStore(t)
 		now := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
 		store.SetClock(func() time.Time { return now })
@@ -649,7 +652,7 @@ func TestSetPRStateReconcilesFailedAndCancelledJobs(t *testing.T) {
 		if err != nil || !same {
 			t.Fatalf("SetPRState: same = %v, err = %v", same, err)
 		}
-		if updated.State != StateDone || updated.PRState != PRMerged || updated.PRStateAt == nil || !updated.PRStateAt.Equal(merged) || updated.MergedAt == nil || !updated.MergedAt.Equal(merged) || updated.Shipping != "" {
+		if updated.State != StateVerifying || updated.PRState != PRMerged || updated.PRStateAt == nil || !updated.PRStateAt.Equal(merged) || updated.MergedAt == nil || !updated.MergedAt.Equal(merged) || updated.Shipping != "" {
 			t.Fatalf("updated = %+v", updated)
 		}
 		stats, err := store.Stats(ctx, 7, "")
@@ -767,4 +770,42 @@ func TestSetPRStateReconcilesFailedAndCancelledJobs(t *testing.T) {
 			t.Fatalf("got = %+v, same = %v, err = %v", got, same, err)
 		}
 	})
+}
+
+func verifyTicket(t *testing.T, store *Store, id string) {
+	t.Helper()
+	job, err := store.Ticket(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := store.FinishVerification(t.Context(), job, "https://ci.test/pass", ""); err != nil || !changed {
+		t.Fatalf("verification: %v, %v", changed, err)
+	}
+}
+
+func TestStaleVerificationCannotFinishCancelledJob(t *testing.T) {
+	store := openStore(t)
+	ctx := t.Context()
+	job := createTicket(t, store, "api:linear:eng-474")
+	open, _, err := store.Apply(ctx, job.ID, StateWorking, Transition{State: StatePRReady, PRNumber: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifying, _, err := store.SetPRState(ctx, open, PRUpdate{Number: 7, State: PRMerged, At: time.Now(), MergeEvidence: MergeEvidence{MergeSHA: "landed"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Rerun(ctx, job.ID, "alice"); !errors.Is(err, ErrStillWorking) {
+		t.Fatalf("rerun during verification: %v", err)
+	}
+	if _, err := store.Cancel(ctx, job.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := store.FinishVerification(ctx, verifying, "https://ci.test/pass", ""); err != nil || changed {
+		t.Fatalf("stale verification: %v %v", changed, err)
+	}
+	got, err := store.Ticket(ctx, job.ID)
+	if err != nil || got.State != StateCancelled || got.MainVerifiedAt != nil {
+		t.Fatalf("cancelled job: %+v %v", got, err)
+	}
 }

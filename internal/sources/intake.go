@@ -68,10 +68,6 @@ func invalid(format string, arguments ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalidRequest, fmt.Sprintf(format, arguments...))
 }
 
-func issueText(issue ghclient.Issue, author, request string) string {
-	return fmt.Sprintf("%s\n\n%s\n\nRequest from %s:\n%s", issue.Title, issue.Body, author, request)
-}
-
 // repository finds a connected repository by name, in any case: one listed in
 // config.yaml, or one added in the web app.
 func (i *Intake) repository(ctx context.Context, name string) (string, bool, error) {
@@ -155,8 +151,14 @@ func (i *Intake) Assign(ctx context.Context, request AssignRequest, by string) (
 	}
 	ticket := tickets.NewTicket{Source: "api", Origin: tickets.OriginAPI, Repo: repository, BaseBranch: request.BaseBranch, Title: request.Title, Body: request.Body, Agent: selected, Vars: resolvedVars, CreatedBy: by, SourceKey: key}
 	if request.IssueNumber > 0 {
-		if existing, found, err := i.existing(ctx, key, repository, request.IssueNumber); err != nil || found {
-			return existing, false, err
+		ticket.IssueNumber = request.IssueNumber
+		ticket.SourceURL = tickets.GitHubIssueURL(repository, request.IssueNumber)
+		ticket.Title, ticket.Body, err = i.Store.IssueSnapshot(ctx, ticket)
+		if err == nil {
+			return i.Store.CreateTicket(ctx, ticket)
+		}
+		if !errors.Is(err, tickets.ErrNotFound) {
+			return tickets.Ticket{}, false, err
 		}
 		issue, err := i.Client.Issue(ctx, repository, request.IssueNumber)
 		if ghclient.IsNotFound(err) {
@@ -168,25 +170,8 @@ func (i *Intake) Assign(ctx context.Context, request AssignRequest, by string) (
 		if issue.IsPR() {
 			return tickets.Ticket{}, false, invalid("%d is a pull request, not an issue", request.IssueNumber)
 		}
-		ticket.IssueNumber, ticket.Title = request.IssueNumber, issue.Title
-		ticket.SourceURL = tickets.GitHubIssueURL(repository, request.IssueNumber)
-		ticket.Body = issueText(issue, by, "Work on this issue.")
+		ticket.Title = issue.Title
+		ticket.Body = trackerPrompt(Assignment{Title: issue.Title, Body: issue.Body, Identifier: formatGitHubIssue(repository, request.IssueNumber), URL: ticket.SourceURL})
 	}
 	return i.Store.CreateTicket(ctx, ticket)
-}
-
-// existing finds a ticket before reading GitHub, so a retry costs no GitHub call.
-func (i *Intake) existing(ctx context.Context, key, repository string, issue int) (tickets.Ticket, bool, error) {
-	ticket, err := i.Store.TicketBySourceKey(ctx, key)
-	if err == nil {
-		return ticket, true, nil
-	}
-	if !errors.Is(err, tickets.ErrNotFound) {
-		return tickets.Ticket{}, false, err
-	}
-	ticket, err = i.Store.ActiveTicketFor(ctx, repository, issue)
-	if errors.Is(err, tickets.ErrNotFound) {
-		return tickets.Ticket{}, false, nil
-	}
-	return ticket, err == nil, err
 }

@@ -115,14 +115,27 @@ func (e *Engine) wait(ctx context.Context, d time.Duration) bool {
 // repositories keep being tracked; a rate-limit error stops the round early so
 // the rate limit is not made worse.
 func (e *Engine) CheckPRs(ctx context.Context) error {
+	// Snapshot first so each merge remains observable until the next poll.
+	verifying, err := e.Store.VerifyingTickets(ctx)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, job := range verifying {
+		if err := e.verifyMerge(ctx, job); err != nil {
+			failures = append(failures, fmt.Errorf("job %s (%s): verify merge: %w", job.ID, job.Repo, err))
+			if ghclient.IsRateLimit(err) || ctx.Err() != nil {
+				return errors.Join(failures...)
+			}
+		}
+	}
 	if e.FindPR == nil {
-		return nil
+		return errors.Join(failures...)
 	}
 	open, err := e.Store.TicketsWithOpenPRs(ctx)
 	if err != nil {
 		return err
 	}
-	var failures []error
 	for _, listed := range open {
 		if err := e.checkPR(ctx, listed); err != nil {
 			failures = append(failures, err)
@@ -154,6 +167,15 @@ func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
 		at = e.now()
 	}
 	update := tickets.PRUpdate{Number: pr.Number, State: state, At: at, OpenedAt: pr.OpenedAt}
+	if state == tickets.PRMerged {
+		update.MergeSHA = pr.MergeSHA
+		update.BaseBranch = pr.BaseBranch
+		var watch ship.Watch
+		if json.Unmarshal([]byte(listed.Shipping), &watch) == nil {
+			update.ReviewedHeadSHA = watch.ReviewHeadSHA
+			update.ReviewedBaseSHA = watch.ReviewBaseSHA
+		}
+	}
 	if state == tickets.PRMerged && e.Reviews != nil {
 		reviews, err := e.Reviews(ctx, listed.Repo, pr.Number, at)
 		if err != nil {
@@ -178,7 +200,7 @@ func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
 		if state == tickets.PRMerged && ticket.State != tickets.StateCancelled && len(update.Triggers) > 0 {
 			e.deliverTriggersBestEffort(ctx, ticket.ID)
 		}
-		if state == tickets.PRMerged && ticket.State == tickets.StateDone && ticket.PRState == tickets.PRMerged && ticket.MergedAt != nil {
+		if state == tickets.PRMerged && ticket.State == tickets.StateVerifying && ticket.PRState == tickets.PRMerged && ticket.MergedAt != nil {
 			e.enqueueScorerAfterMerge(ctx, ticket, pr.MergeSHA)
 		}
 		return nil
@@ -296,8 +318,8 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	case ship.Merged:
 		shipped.Merged = true
 		mergeSHA = look.MergeSHA
-		if mergeSHA == "" && e.FindPR != nil && e.hasOnMerge(ticket.Agent) {
-			if found, findErr := e.FindPR(ctx, ticket.Repo, ticket.Branch()); findErr == nil && found != nil && found.Merged {
+		if mergeSHA == "" && e.FindPR != nil {
+			if found, findErr := e.FindPR(ctx, ticket.Repo, ticket.Branch()); findErr == nil && found != nil && found.Merged && found.Number == number {
 				mergeSHA = found.MergeSHA
 			}
 		}
@@ -308,6 +330,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 				shipped.Reviews = &reviews
 			}
 		}
+		shipped.MergeEvidence = tickets.MergeEvidence{MergeSHA: mergeSHA, ReviewedHeadSHA: watch.ReviewHeadSHA, ReviewedBaseSHA: watch.ReviewBaseSHA, BaseBranch: look.BaseBranch}
 		shipped.Triggers = e.resolveOnMerge(ctx, e.currentFactory(), ticket, mergeSHA)
 	case ship.CheckFailed:
 		shipped.Failed = true
@@ -319,7 +342,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	if changed && shipped.Merged && updated.State != tickets.StateCancelled && len(shipped.Triggers) > 0 {
 		e.deliverTriggersBestEffort(ctx, updated.ID)
 	}
-	if changed && shipped.Merged && updated.State == tickets.StateDone && updated.PRState == tickets.PRMerged && updated.MergedAt != nil {
+	if changed && shipped.Merged && updated.State == tickets.StateVerifying && updated.PRState == tickets.PRMerged && updated.MergedAt != nil {
 		e.enqueueScorerAfterMerge(ctx, updated, mergeSHA)
 	}
 	return nil
@@ -432,4 +455,78 @@ func stewardPrompt(repo string, number, attempt, maxRetries int, baseBranch stri
 		fmt.Fprintf(&b, "Fetch `origin`, merge `%s`, fix the issue, run the repository's checks locally, and commit your fixes on this branch.", baseRef)
 	}
 	return b.String()
+}
+
+func (e *Engine) verifyMerge(ctx context.Context, job tickets.Ticket) error {
+	branch := job.BaseBranch
+	if branch == "" {
+		branch = "main"
+	}
+	link := fmt.Sprintf("https://github.com/%s/commit/%s/checks", job.Repo, job.MergeSHA)
+	finish := func(reason string) error {
+		if reason != "" {
+			commit := job.MergeSHA
+			if strings.TrimSpace(commit) == "" {
+				commit = "(unknown)"
+			}
+			reason = fmt.Sprintf("%s CI failed for merge commit %s. %s. %s", branch, commit, reason, link)
+		}
+		updated, changed, err := e.Store.FinishVerification(ctx, job, link, reason)
+		if err == nil && changed {
+			e.notifyIfNeeded(updated)
+		}
+		return err
+	}
+	if strings.TrimSpace(job.MergeSHA) == "" {
+		link = fmt.Sprintf("https://github.com/%s/pull/%d", job.Repo, job.PRNumber)
+		return finish("GitHub did not report a merge SHA")
+	}
+	if e.PullRequests == nil || e.CommitChecks == nil {
+		return errors.New("GitHub verification unavailable")
+	}
+	protection, err := e.PullRequests(job.Repo, job.PRNumber).BranchProtection(ctx, branch)
+	if err != nil {
+		return err
+	}
+	if !protection.Protected || len(protection.RequiredChecks) == 0 {
+		return finish("no required checks on the target branch")
+	}
+	checks, err := e.CommitChecks(ctx, job.Repo, job.MergeSHA)
+	if err != nil {
+		return err
+	}
+	pending := false
+	var missing string
+	for _, name := range protection.RequiredChecks {
+		found := false
+		for _, check := range checks {
+			if check.Name != name {
+				continue
+			}
+			found = true
+			switch check.Bucket {
+			case "pass":
+			case "pending":
+				pending = true
+			default:
+				if target := tickets.SourceURL(check.Link); target != "" {
+					link = target
+				}
+				return finish(fmt.Sprintf("required check %q ended with %s", name, check.Bucket))
+			}
+		}
+		if !found {
+			missing = name
+		}
+	}
+	if missing != "" {
+		if job.MergedAt != nil && e.now().Sub(*job.MergedAt) < ship.StartGrace {
+			return nil
+		}
+		return finish(fmt.Sprintf("required check %q did not start", missing))
+	}
+	if pending {
+		return nil
+	}
+	return finish("")
 }

@@ -106,7 +106,7 @@ func TestAHandedOverPullRequestMergesOnceItsChecksPass(t *testing.T) {
 	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 	checkPRs(t, e)
 	got := ticketOf(t, e, ticket.ID)
-	if got.State != tickets.StateDone || got.PRState != tickets.PRMerged || got.MergedAt == nil || got.Shipping != "" || len(pull.merged) != 1 || pull.merged[0] != "sha1" {
+	if got.State != tickets.StateVerifying || got.PRState != tickets.PRMerged || got.MergedAt == nil || got.Shipping != "" || len(pull.merged) != 1 || pull.merged[0] != "sha1" {
 		t.Fatalf("ticket = %+v, merged %v", got, pull.merged)
 	}
 	if message := lastMessage(t, e, ticket.ID); message != "Merged: https://github.com/owner/repo/pull/42" {
@@ -351,7 +351,7 @@ func TestATransientMergeFailureKeepsShippingAndRetries(t *testing.T) {
 	pull.mergeErr = nil
 	checkPRs(t, e)
 	got = ticketOf(t, e, ticket.ID)
-	if got.State != tickets.StateDone || got.PRState != tickets.PRMerged || got.Shipping != "" || len(pull.merged) != 2 {
+	if got.State != tickets.StateVerifying || got.PRState != tickets.PRMerged || got.Shipping != "" || len(pull.merged) != 2 {
 		t.Fatalf("after retry: ticket = %+v, merged = %v", got, pull.merged)
 	}
 }
@@ -461,8 +461,8 @@ func TestMergeGateVerdictPersistsOnTicketFromShipRequest(t *testing.T) {
 			pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 			checkPRs(t, e)
 			after := ticketOf(t, e, ticket.ID)
-			if tc.merges && after.State != tickets.StateDone {
-				t.Fatalf("expected merged done state, got %+v", after)
+			if tc.merges && after.State != tickets.StateVerifying {
+				t.Fatalf("expected merged verifying state, got %+v", after)
 			}
 			if !tc.merges && after.State != tickets.StatePRReady {
 				t.Fatalf("expected held pr_ready state, got %+v", after)
@@ -526,7 +526,7 @@ func TestPRStewardRequeuesFailedCheckAndMergesWithoutCountingHumanReruns(t *test
 	checkPRs(t, e)
 
 	final := ticketOf(t, e, ticket.ID)
-	if final.State != tickets.StateDone || final.PRState != tickets.PRMerged || len(pull.merged) != 1 || pull.merged[0] != "sha2" {
+	if final.State != tickets.StateVerifying || final.PRState != tickets.PRMerged || len(pull.merged) != 1 || pull.merged[0] != "sha2" {
 		t.Fatalf("final = %+v, merged = %v", final, pull.merged)
 	}
 	stats, err := e.Store.Stats(t.Context(), 7, "")
@@ -573,7 +573,7 @@ func TestPRStewardRequeuesMergeConflicts(t *testing.T) {
 	checkPRs(t, e)
 
 	final := ticketOf(t, e, ticket.ID)
-	if final.State != tickets.StateDone || final.PRState != tickets.PRMerged || len(pull.merged) != 1 || pull.merged[0] != "sha2" {
+	if final.State != tickets.StateVerifying || final.PRState != tickets.PRMerged || len(pull.merged) != 1 || pull.merged[0] != "sha2" {
 		t.Fatalf("final = %+v, merged = %v", final, pull.merged)
 	}
 }

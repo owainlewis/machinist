@@ -141,6 +141,9 @@ func newOnMergeTestEnv(t *testing.T) *onMergeTestEnv {
 			copied := *env.pr
 			return &copied, nil
 		},
+		CommitChecks: func(context.Context, string, string) ([]ship.Check, error) {
+			return []ship.Check{{Name: "test", Bucket: "pass"}}, nil
+		},
 		PullRequests: func(string, int) ship.GitHub {
 			return env.pull
 		},
@@ -255,8 +258,8 @@ func TestOnMergeAutoMergeFiresOnceAndInjectsMergeSHA(t *testing.T) {
 		Key:            "on_merge:" + parent.ID + ":0:deploy",
 		Preset:         "deploy",
 		Repo:           "owner/repo",
-		Prompt:         "Ship billing v2",
-		Vars:           map[string]string{"environment": "staging"},
+		Prompt:         "Ship billing v2\n\nFull prompt details.",
+		Vars:           wantVars,
 		ParentTicketID: parent.ID,
 		MergeSHA:       env.pull.mergeSHA,
 	})

@@ -1950,3 +1950,32 @@ func TestDeleteScheduleHistoryPreservesCursorMonotonically(t *testing.T) {
 		t.Fatalf("cursor = %v, found %v, err %v, want %v", cursor, found, err, second.CreatedAt)
 	}
 }
+
+func TestCanonicalIssueDigestAndLegacyRetry(t *testing.T) {
+	store := openStore(t)
+	ctx := t.Context()
+	r := request("api:issue")
+	r.IssueNumber = 14
+	r.Vars = map[string]string{"b": "2", "a": "1"}
+	first, _, err := store.CreateTicket(ctx, r)
+	if err != nil || first.WorkKey != "github:owner/repo#14" || len(first.PayloadDigest) != 64 {
+		t.Fatalf("initial: %+v, %v", first, err)
+	}
+	r.Source = "run"
+	r.SourceKey = "run:GITHUB:OWNER/Repo#014"
+	r.IssueNumber = 0
+	r.Vars = map[string]string{"a": "1", "b": "2"}
+	if got, created, err := store.CreateTicket(ctx, r); err != nil || created || got.ID != first.ID {
+		t.Fatalf("retry: %+v, %v", got, err)
+	}
+	r.Vars["a"] = "3"
+	if _, _, err := store.CreateTicket(ctx, r); !errors.Is(err, ErrPayloadConflict) {
+		t.Fatalf("mismatched input: %v", err)
+	}
+	if _, err := store.q().ExecContext(ctx, `UPDATE tickets SET payload_digest='' WHERE id=?`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, created, err := store.CreateTicket(ctx, r); err != nil || created || got.ID != first.ID {
+		t.Fatalf("legacy retry: %+v, %v", got, err)
+	}
+}

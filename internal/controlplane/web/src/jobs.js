@@ -32,6 +32,7 @@ export function jobState(ticket, running = false) {
   switch (ticket?.state) {
     case "working": return running ? "running" : "queued";
     case "waiting": return "waiting";
+    case "verifying": return "waiting_for_ci";
     case "pr_ready": return isWaitingForCI(ticket) ? "waiting_for_ci" : "needs_you";
     case "done": return "done";
     case "cancelled": return "cancelled";

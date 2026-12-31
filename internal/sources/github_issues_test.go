@@ -516,7 +516,7 @@ func TestGitHubIssuesAssignmentsSecurityAndFiltering(t *testing.T) {
 		t.Fatalf("started %d jobs, want 1: %+v\nlog:\n%s", len(listed), listed, p.log.String())
 	}
 	job := listed[0]
-	if job.Source != "github" || job.Origin != "github" || job.Repo != "owner/repo" {
+	if job.WorkKey != "github:owner/repo#2" || job.Source != "github" || job.Origin != "github" || job.Repo != "owner/repo" {
 		t.Fatalf("job metadata = %+v", job)
 	}
 	if job.SourceURL != "https://github.com/owner/repo/issues/2" {
@@ -573,9 +573,10 @@ func TestGitHubIssuesInProgressLabelAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.store.SetPRState(t.Context(), listed, tickets.PRUpdate{Number: 99, State: tickets.PRMerged, At: p.now}); err != nil {
+	if _, _, err := p.store.SetPRState(t.Context(), listed, tickets.PRUpdate{Number: 99, MergeEvidence: tickets.MergeEvidence{MergeSHA: "landed"}, State: tickets.PRMerged, At: p.now}); err != nil {
 		t.Fatal(err)
 	}
+	verifyTrackerMerge(t, p.store, listed.ID)
 	p.poll(t)
 	closesAfterFirst := p.fake.closeCalls
 	p.poll(t)
@@ -586,7 +587,7 @@ func TestGitHubIssuesInProgressLabelAndLifecycle(t *testing.T) {
 	if slices.Contains(iss.labels, "machinist") || slices.Contains(iss.labels, "in-progress") {
 		t.Fatalf("expected trigger and in-progress labels removed on Finish, got %v", iss.labels)
 	}
-	if p.fake.closeCalls != closesAfterFirst || len(p.fake.issueComments("owner/repo", 10)) != 3 {
+	if p.fake.closeCalls != closesAfterFirst || len(p.fake.issueComments("owner/repo", 10)) != 4 {
 		t.Fatalf("Finish repeated on second poll: closeCalls=%d comments=%v", p.fake.closeCalls, p.fake.issueComments("owner/repo", 10))
 	}
 }
@@ -800,9 +801,10 @@ func TestGitHubIssuesRepliesIgnoreClosedUnlabeledAndPRComments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.store.SetPRState(t.Context(), listed, tickets.PRUpdate{Number: 77, State: tickets.PRMerged, At: p.now}); err != nil {
+	if _, _, err := p.store.SetPRState(t.Context(), listed, tickets.PRUpdate{Number: 77, MergeEvidence: tickets.MergeEvidence{MergeSHA: "landed"}, State: tickets.PRMerged, At: p.now}); err != nil {
 		t.Fatal(err)
 	}
+	verifyTrackerMerge(t, p.store, listed.ID)
 	p.poll(t)
 
 	iss40 := p.fake.issues["owner/repo#40"]
@@ -999,9 +1001,10 @@ func TestGitHubIssuesRerunFinishedJobReopensIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.store.SetPRState(t.Context(), listed, tickets.PRUpdate{Number: 101, State: tickets.PRMerged, At: p.now}); err != nil {
+	if _, _, err := p.store.SetPRState(t.Context(), listed, tickets.PRUpdate{Number: 101, MergeEvidence: tickets.MergeEvidence{MergeSHA: "landed"}, State: tickets.PRMerged, At: p.now}); err != nil {
 		t.Fatal(err)
 	}
+	verifyTrackerMerge(t, p.store, listed.ID)
 	p.poll(t)
 
 	iss := p.fake.issues["owner/repo#60"]

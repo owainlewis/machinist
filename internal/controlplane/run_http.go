@@ -64,8 +64,7 @@ type job struct {
 	UpdatedAt time.Time                   `json:"updated_at"`
 }
 
-// jobState maps a ticket to a job state. A ticket with an open pull request and
-// nothing running is done. Its pull request's own state is pr_state.
+// jobState is shared by the alpha run API and MCP.
 func jobState(ticket tickets.Ticket, runs []tickets.Run) string {
 	switch ticket.State {
 	case tickets.StateWorking:
@@ -77,7 +76,14 @@ func jobState(ticket tickets.Ticket, runs []tickets.Run) string {
 		return JobQueued
 	case tickets.StateWaiting:
 		return JobWaiting
-	case tickets.StatePRReady, tickets.StateDone:
+	case tickets.StatePRReady:
+		if isWaitingForCI(ticket) {
+			return mcpJobWaitingForCI
+		}
+		return mcpJobNeedsYou
+	case tickets.StateVerifying:
+		return tickets.StateVerifying
+	case tickets.StateDone:
 		return JobDone
 	case tickets.StateCancelled:
 		return JobCancelled

@@ -116,7 +116,7 @@ func (e *Engine) freezeScorerSnapshot(ctx context.Context, runID, ticketID, chec
 // storage or lookup failure is logged and swallowed so parent job and merge
 // outcomes are never affected.
 func (e *Engine) enqueueScorerAfterMerge(ctx context.Context, ticket tickets.Ticket, mergeSHA string) {
-	if ticket.State != tickets.StateDone || ticket.PRState != tickets.PRMerged || ticket.MergedAt == nil || ticket.PRNumber <= 0 {
+	if ticket.State != tickets.StateVerifying || ticket.PRState != tickets.PRMerged || ticket.MergedAt == nil || ticket.PRNumber <= 0 {
 		return
 	}
 	runs, err := e.Store.Runs(ctx, ticket.ID)

@@ -104,7 +104,7 @@ graph after `extends` expansion.
 The runner turns the steps' outcome into one report. If any step fails, the run fails. If a gate
 is reached, the job enters `waiting`. Otherwise the report is `no_change`, with `result.md` as
 its summary. After a completed run, the control plane checks the branch for a pull request: an
-open pull request puts the job in `pr_ready`, and a merged one puts it in `done` (and fires any
+open pull request puts the job in `pr_ready`, and a merged one puts it in `verifying` (and fires any
 `on_merge` triggers).
 
 `github.auto_merge` reaches every step as `MACHINIST_AUTO_MERGE`. The default pipeline ends with
@@ -160,19 +160,22 @@ Work comes from the web app (**New job** and **Automations**), the [run API](doc
 A tracker such as Linear implements `sources.Tracker`. `sources.Poller` polls every minute,
 starts jobs through the same intake, and reports each milestone back once (In Progress with a
 comment, an approval-gate comment with the static gate message and job link, the pull request
-link, Done on merge, a comment on close, the result when there is no pull request, or the
+link, merge commit, Done after verification, a comment on close, the result when there is no pull request, or the
 failure). A reply on the issue from an allowed user after a job ends runs that job again with
 the reply in its log; replies left while a job is `working` or `waiting` at a gate are deferred
 until it ends. Removing Machinist or moving the issue out of started states cancels a `working`
 or `waiting` job, or a `pr_ready` job still watching CI. Sent updates live in `tracker_reports`.
 The poller saves its read position as a cursor.
 
-Each request has a unique source key, so sending it twice has no effect. Machinist does not
+The request source key identifies retries. An active work key also deduplicates intake
+for the same issue across sources. A changed payload digest rejects conflicting requests. Machinist does not
 read GitHub pull request comments (when [GitHub Issues](docs/github-issues.md) intake is enabled,
 it does read follow-up comments from `allowed_users` on labeled issues). Every minute `engine.CheckPRs` checks GitHub for the pull request on each
-`pr_ready` job's branch. A merge or close moves the job to `done` with `pr_state` and
-`pr_state_at` set, fires any `on_merge` triggers on merge (passing `MACHINIST_MERGE_SHA`), and
-the tracker reports it on the next poll.
+`pr_ready` job's branch. Closing a pull request ends the job. A merge fires any
+`on_merge` triggers (passing `MACHINIST_MERGE_SHA`) and starts `verifying`. The control
+plane reads live branch protection and checks the landed SHA. A pass records the CI URL
+and verification time atomically with `done`. A failure records the URL and reason with
+`failed`. The tracker reports these changes on its next poll.
 
 Dashboard time-to-merge stats come only from stored timestamps (`pr_opened_at`,
 `first_review_at`, `human_reviews`, and `human_touches`). Bot reviews are skipped. Each human

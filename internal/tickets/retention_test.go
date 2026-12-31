@@ -254,7 +254,7 @@ func TestSupersededCheckpointsCleanedUpImmediately(t *testing.T) {
 				t.Fatalf("TicketsWithOpenPRs = (%d, %v)", len(openTickets), err)
 			}
 			updated, same, err := store.SetPRState(ctx, openTickets[0], PRUpdate{Number: 77, State: PRMerged, At: now.Add(time.Minute)})
-			if err != nil || !same || updated.State != StateDone {
+			if err != nil || !same || updated.State != StateVerifying {
 				t.Fatalf("SetPRState = (%+v, %v, %v)", updated, same, err)
 			}
 			assertCheckpointExists(t, store, claim.Run.ID, false)
@@ -342,6 +342,7 @@ func TestPruneRunBlobsRetentionAndProtections(t *testing.T) {
 
 	// 5. Active pr_ready ticket (>30d at day 31) - MUST NEVER BE PRUNED.
 	_, oldPRReadyRun := populateRunBlobs(t, "old-pr-ready", RunSucceeded, StatePRReady, false, nil)
+	_, oldVerifyingRun := populateRunBlobs(t, "old-verifying", RunSucceeded, StateVerifying, false, nil)
 
 	// 6. Active working ticket with an old finished run + active queued run (>30d) - MUST NEVER BE PRUNED.
 	oldWorking, oldWorkingRun := populateRunBlobs(t, "old-working", RunInterrupted, StateWorking, true, nil)
@@ -425,7 +426,7 @@ func TestPruneRunBlobsRetentionAndProtections(t *testing.T) {
 		t.Fatalf("recentFailedRun events = %d, want 2", n)
 	}
 
-	// Active tickets (waiting, pr_ready, working) >30d: EVERYTHING preserved.
+	// Active tickets (waiting, pr_ready, verifying, working) >30d: EVERYTHING preserved.
 	for _, tc := range []struct {
 		name           string
 		runID          string
@@ -433,6 +434,7 @@ func TestPruneRunBlobsRetentionAndProtections(t *testing.T) {
 	}{
 		{"waiting", oldWaitingRun, 1},
 		{"pr_ready", oldPRReadyRun, 0},
+		{"verifying", oldVerifyingRun, 0},
 		{"working", oldWorkingRun, 1},
 	} {
 		if n := countRow("run_activity_events", tc.runID); n != 2 {
@@ -467,7 +469,7 @@ func TestPruneRunBlobsRetentionAndProtections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stats: %v", err)
 	}
-	if stats.Jobs.Total != 8 || stats.Runs.Total < 7 {
+	if stats.Jobs.Total != 9 || stats.Jobs.Active != 2 || stats.Runs.Total < 8 {
 		t.Fatalf("Stats after prune = (jobs=%+v, runs=%+v), expected historical counts intact", stats.Jobs, stats.Runs)
 	}
 

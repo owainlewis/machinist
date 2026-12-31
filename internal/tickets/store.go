@@ -25,6 +25,7 @@ const (
 	StateWorking   = "working"
 	StateWaiting   = "waiting"
 	StatePRReady   = "pr_ready"
+	StateVerifying = "verifying"
 	StateDone      = "done"
 	StateFailed    = "failed"
 	StateCancelled = "cancelled"
@@ -88,9 +89,10 @@ CREATE TABLE IF NOT EXISTS tickets (
   gate_waiting_since TEXT, gate_timeout_at TEXT, gate_decided_by TEXT NOT NULL DEFAULT '', gate_decided_at TEXT,
   gate_decision TEXT NOT NULL DEFAULT '', gate_reason TEXT NOT NULL DEFAULT '', remaining_timeout_ms BIGINT,
   parent_ticket_id TEXT NOT NULL DEFAULT '', merge_sha TEXT NOT NULL DEFAULT '',
+  work_key TEXT NOT NULL DEFAULT '', payload_digest TEXT NOT NULL DEFAULT '', reviewed_head_sha TEXT NOT NULL DEFAULT '', reviewed_base_sha TEXT NOT NULL DEFAULT '', main_ci_url TEXT NOT NULL DEFAULT '', main_verified_at TEXT,
   seq INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_ticket_per_issue ON tickets(repo, issue_number)
-  WHERE issue_number IS NOT NULL AND state IN ('working','waiting','needs_you','pr_ready');
+  WHERE issue_number IS NOT NULL AND state IN ('working','waiting','needs_you','pr_ready','verifying');
 CREATE INDEX IF NOT EXISTS tickets_created_at ON tickets(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS tickets_updated_at ON tickets(updated_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS ticket_entries (
@@ -337,8 +339,14 @@ type Ticket struct {
 	// gate pause, excluding time spent waiting. Nil means the full timeout applies.
 	RemainingTimeoutMillis *int64 `json:"-"`
 	// ParentTicketID is the parent ticket that triggered this child job, if any.
-	ParentTicketID string `json:"parent_ticket_id,omitempty"`
-	// MergeSHA is the merge commit SHA passed to a child job triggered on_merge.
+	ParentTicketID  string     `json:"parent_ticket_id,omitempty"`
+	WorkKey         string     `json:"work_key,omitempty"`
+	PayloadDigest   string     `json:"-"`
+	ReviewedHeadSHA string     `json:"reviewed_head_sha,omitempty"`
+	ReviewedBaseSHA string     `json:"reviewed_base_sha,omitempty"`
+	MainCIURL       string     `json:"main_ci_url,omitempty"`
+	MainVerifiedAt  *time.Time `json:"main_verified_at,omitempty"`
+	// MergeSHA identifies the landed commit or the parent commit supplied to an on_merge child.
 	MergeSHA string `json:"merge_sha,omitempty"`
 }
 
@@ -421,7 +429,9 @@ type Run struct {
 
 // NewTicket is one piece of intake. SourceKey makes it idempotent.
 type NewTicket struct {
-	Source string
+	// LinearIdentifier is supplied only by the authorized assignment poller.
+	LinearIdentifier string
+	Source           string
 	// Origin is where the job came from, such as web or linear. Empty works
 	// it out from Source and SourceKey.
 	Origin string
@@ -459,6 +469,7 @@ type FirstPR struct {
 
 // Transition is the result of one row of the ticket state table.
 type Transition struct {
+	MergeEvidence
 	State    string
 	Message  string
 	Report   string
@@ -663,6 +674,12 @@ func openSQLite(path string) (*Store, error) {
 	if err = addColumns(db, "tickets",
 		"parent_ticket_id TEXT NOT NULL DEFAULT ''",
 		"merge_sha TEXT NOT NULL DEFAULT ''",
+		"work_key TEXT NOT NULL DEFAULT ''",
+		"payload_digest TEXT NOT NULL DEFAULT ''",
+		"reviewed_head_sha TEXT NOT NULL DEFAULT ''",
+		"reviewed_base_sha TEXT NOT NULL DEFAULT ''",
+		"main_ci_url TEXT NOT NULL DEFAULT ''",
+		"main_verified_at TEXT",
 	); err != nil {
 		db.Close()
 		return nil, err
@@ -715,8 +732,9 @@ func openSQLite(path string) (*Store, error) {
 			SELECT 1 FROM tickets newer
 			WHERE newer.source = tickets.source AND newer.state='working' AND newer.seq > tickets.seq
 		   )`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS one_active_ticket_per_work ON tickets(work_key) WHERE work_key <> '' AND state IN ('working','waiting','needs_you','pr_ready','verifying')`,
 		`DROP INDEX IF EXISTS one_active_ticket_per_issue`,
-		`CREATE UNIQUE INDEX one_active_ticket_per_issue ON tickets(repo, issue_number) WHERE issue_number IS NOT NULL AND state IN ('working','waiting','needs_you','pr_ready')`,
+		`CREATE UNIQUE INDEX one_active_ticket_per_issue ON tickets(repo, issue_number) WHERE issue_number IS NOT NULL AND state IN ('working','waiting','needs_you','pr_ready','verifying')`,
 		`DROP INDEX IF EXISTS one_active_ticket_per_schedule`,
 		`CREATE UNIQUE INDEX one_active_ticket_per_schedule ON tickets(source) WHERE source LIKE 'schedule:%' AND state IN ('working','waiting')`,
 		`UPDATE runs SET status='cancelled' WHERE status='queued' AND kind<>'agent'`,
@@ -826,21 +844,21 @@ func decodeVars(raw string) (map[string]string, error) {
 	return vars, nil
 }
 
-const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,'')`
+const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),work_key,payload_digest,reviewed_head_sha,reviewed_base_sha,main_ci_url,main_verified_at`
 
-const ticketColumnsT = `t.id,t.source,t.origin,t.source_url,t.repo,COALESCE(t.base_branch,''),t.issue_number,t.title,t.state,t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(t.vars,''),t.pr_number,COALESCE(t.previous_pr_number,0),t.created_by,t.human_commits,t.merged_at,t.created_at,t.updated_at,COALESCE(t.pr_state,''),t.pr_state_at,COALESCE(t.shipping,''),COALESCE(t.merge_gate_decision,''),COALESCE(t.merge_gate_risk,''),COALESCE(t.merge_gate_reason,''),COALESCE(t.steward_retries,0),COALESCE(t.gate_step,''),COALESCE(t.gate_message,''),COALESCE(t.gate_details,''),t.gate_waiting_since,t.gate_timeout_at,COALESCE(t.gate_decided_by,''),t.gate_decided_at,COALESCE(t.gate_decision,''),COALESCE(t.gate_reason,''),t.remaining_timeout_ms,COALESCE(t.parent_ticket_id,''),COALESCE(t.merge_sha,'')`
+const ticketColumnsT = `t.id,t.source,t.origin,t.source_url,t.repo,COALESCE(t.base_branch,''),t.issue_number,t.title,t.state,t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(t.vars,''),t.pr_number,COALESCE(t.previous_pr_number,0),t.created_by,t.human_commits,t.merged_at,t.created_at,t.updated_at,COALESCE(t.pr_state,''),t.pr_state_at,COALESCE(t.shipping,''),COALESCE(t.merge_gate_decision,''),COALESCE(t.merge_gate_risk,''),COALESCE(t.merge_gate_reason,''),COALESCE(t.steward_retries,0),COALESCE(t.gate_step,''),COALESCE(t.gate_message,''),COALESCE(t.gate_details,''),t.gate_waiting_since,t.gate_timeout_at,COALESCE(t.gate_decided_by,''),t.gate_decided_at,COALESCE(t.gate_decision,''),COALESCE(t.gate_reason,''),t.remaining_timeout_ms,COALESCE(t.parent_ticket_id,''),COALESCE(t.merge_sha,''),t.work_key,t.payload_digest,t.reviewed_head_sha,t.reviewed_base_sha,t.main_ci_url,t.main_verified_at`
 
 type scanner interface{ Scan(...any) error }
 
 func scanTicketWithPrefix(row scanner, prefix ...any) (Ticket, error) {
 	var ticket Ticket
 	var issue, pr, commits, remainingTimeout sql.NullInt64
-	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
+	var verified, merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
 	var runsOn, rawVars, created, updated string
 	var gate Gate
-	dest := make([]any, 0, len(prefix)+40)
+	dest := make([]any, 0, len(prefix)+46)
 	dest = append(dest, prefix...)
-	dest = append(dest, &ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA)
+	dest = append(dest, &ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.WorkKey, &ticket.PayloadDigest, &ticket.ReviewedHeadSHA, &ticket.ReviewedBaseSHA, &ticket.MainCIURL, &verified)
 	if err := row.Scan(dest...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Ticket{}, ErrNotFound
@@ -857,6 +875,7 @@ func scanTicketWithPrefix(row scanner, prefix ...any) (Ticket, error) {
 		count := int(commits.Int64)
 		ticket.HumanCommits = &count
 	}
+	ticket.MainVerifiedAt = parseTime(verified)
 	ticket.MergedAt = parseTime(merged)
 	ticket.PRStateAt = parseTime(prStateAt)
 	ticket.CreatedAt = parseTimeOrZero(created)
@@ -1089,7 +1108,7 @@ func (s *Store) Runs(ctx context.Context, ticketID string) ([]Run, error) {
 }
 
 func loadEntries(ctx context.Context, q querier, ticketID string) ([]Entry, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id,ticket_id,kind,author,body,created_at,consumed_by_run,posted_at FROM ticket_entries WHERE ticket_id=? ORDER BY id`, ticketID)
+	rows, err := q.QueryContext(ctx, `SELECT id,ticket_id,kind,author,body,created_at,consumed_by_run,posted_at FROM ticket_entries WHERE ticket_id=? AND kind<>'alias' ORDER BY id`, ticketID)
 	if err != nil {
 		return nil, err
 	}
@@ -1143,20 +1162,51 @@ func ticketForSourceKey(ctx context.Context, q querier, key string) (Ticket, err
 	return loadTicket(ctx, q, id)
 }
 
-func (s *Store) findExistingTicket(ctx context.Context, q querier, request NewTicket) (Ticket, error) {
+func (s *Store) findExistingTicket(ctx context.Context, q querier, request NewTicket, id intakeIdentity) (Ticket, error) {
 	existing, err := ticketForSourceKey(ctx, q, request.SourceKey)
-	if err == nil || !errors.Is(err, ErrNotFound) {
-		return existing, err
+	if err == nil {
+		return id.match(existing)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return Ticket{}, err
+	}
+	if id.key != "" {
+		existing, err = scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE work_key <> '' AND work_key IN (?,?) AND state IN ('working','waiting','needs_you','pr_ready','verifying')`, id.key, id.alias))
+		if err == nil {
+			return id.match(existing)
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return Ticket{}, err
+		}
+		// Before v15, a tracker request had only its source key.
+		existing, err = ticketForSourceKey(ctx, q, id.key)
+		if err == nil && activeState(existing.State) && existing.WorkKey == "" {
+			return id.match(existing)
+		}
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return Ticket{}, err
+		}
+		if strings.HasPrefix(id.key, "linear:") {
+			existing, err = ticketForSourceKey(ctx, q, "identifier:"+id.key)
+			if err == nil && activeState(existing.State) {
+				return id.match(existing)
+			}
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return Ticket{}, err
+			}
+		}
 	}
 	if request.IssueNumber != 0 {
-		existing, err = scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE repo=? AND issue_number=? AND state IN ('working','waiting','pr_ready')`, request.Repo, request.IssueNumber))
-		if err == nil || !errors.Is(err, ErrNotFound) {
+		existing, err = scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE repo=? AND issue_number=? AND state IN ('working','waiting','needs_you','pr_ready','verifying')`, request.Repo, request.IssueNumber))
+		if err == nil {
+			return id.match(existing)
+		}
+		if !errors.Is(err, ErrNotFound) {
 			return existing, err
 		}
 	}
 	if strings.HasPrefix(request.Source, sourceSchedulePrefix) {
-		// An automation runs one ticket at a time. Machinist no longer
-		// follows pull requests, so an open one does not hold the schedule.
+		// Only a working or gated run holds its schedule.
 		existing, err = scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE source=? AND state IN (?,?) LIMIT 1`, request.Source, StateWorking, StateWaiting))
 		if err == nil || !errors.Is(err, ErrNotFound) {
 			return existing, err
@@ -1189,11 +1239,21 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 	id = "t_" + id
 	var ticket Ticket
 	created := false
-	err = s.inTx(ctx, func(tx querier) error {
-		existing, err := s.findExistingTicket(ctx, tx, request)
+	identity := identityFor(request, encodedVars, runsOn)
+	create := func(tx querier) error {
+		if err := s.lockLinearKeys(ctx, tx, identity); err != nil {
+			return err
+		}
+		existing, err := s.findExistingTicket(ctx, tx, request, identity)
 		if err == nil {
 			ticket = existing
-			return nil
+			if identity.alias != "" && existing.WorkKey == identity.alias && identity.key != identity.alias {
+				if _, err = tx.ExecContext(ctx, `UPDATE tickets SET work_key=? WHERE id=?`, identity.key, existing.ID); err != nil {
+					return err
+				}
+				ticket.WorkKey = identity.key
+			}
+			return s.recordAliases(ctx, tx, request, identity, ticket.ID, false)
 		}
 		if !errors.Is(err, ErrNotFound) {
 			return err
@@ -1203,11 +1263,11 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 		if origin == "" {
 			origin = originOf(request.Source, request.SourceKey)
 		}
-		insertQuery := `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,created_by,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tickets))`
+		insertQuery := `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,work_key,payload_digest,created_by,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tickets))`
 		if s.dialect == dialectPostgres {
-			insertQuery = `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+			insertQuery = `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,work_key,payload_digest,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 		}
-		if _, err = tx.ExecContext(ctx, insertQuery, id, request.Source, origin, SourceURL(request.SourceURL), request.Repo, request.BaseBranch, nullableInt(request.IssueNumber), request.Title, StateWorking, request.Agent, request.Harness, request.Model, strings.Join(runsOn, ","), encodedVars, request.ParentTicketID, request.MergeSHA, request.CreatedBy, stamp(now), stamp(now)); err != nil {
+		if _, err = tx.ExecContext(ctx, insertQuery, id, request.Source, origin, SourceURL(request.SourceURL), request.Repo, request.BaseBranch, nullableInt(request.IssueNumber), request.Title, StateWorking, request.Agent, request.Harness, request.Model, strings.Join(runsOn, ","), encodedVars, request.ParentTicketID, request.MergeSHA, identity.key, identity.digest, request.CreatedBy, stamp(now), stamp(now)); err != nil {
 			return err
 		}
 		if err = insertEntry(ctx, tx, id, EntryRequest, request.CreatedBy, request.Body, request.SourceKey, now); err != nil {
@@ -1218,14 +1278,19 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 				return err
 			}
 		}
+		if err = s.recordAliases(ctx, tx, request, identity, id, true); err != nil {
+			return err
+		}
 		created = true
 		ticket, err = loadTicket(ctx, tx, id)
 		return err
-	})
-	if err != nil && isUniqueViolation(err) {
-		if existing, lookupErr := s.findExistingTicket(ctx, s.q(), request); lookupErr == nil {
-			return existing, false, nil
-		}
+	}
+	err = s.inTx(ctx, create)
+	if isUniqueViolation(err) {
+		// Another transaction won the source or work key. Re-read and compare
+		// its digest inside a fresh transaction after the failed insert rolled back.
+		created = false
+		err = s.inTx(ctx, create)
 	}
 	return ticket, created, err
 }
@@ -1246,7 +1311,7 @@ func hasOtherActiveIssueTicket(ctx context.Context, q querier, ticket Ticket) (b
 		return false, nil
 	}
 	var otherActive int
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE repo=? AND issue_number=? AND state IN (?,?,?) AND id<>?`, ticket.Repo, ticket.IssueNumber, StateWorking, StateWaiting, StatePRReady, ticket.ID).Scan(&otherActive); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE repo=? AND issue_number=? AND state IN ('working','waiting','needs_you','pr_ready','verifying') AND id<>?`, ticket.Repo, ticket.IssueNumber, ticket.ID).Scan(&otherActive); err != nil {
 		return false, err
 	}
 	return otherActive > 0, nil
@@ -1264,7 +1329,7 @@ func (s *Store) AddInput(ctx context.Context, ticketID string, input Input) (Tic
 		if ticket, err = s.loadTicketForUpdate(ctx, tx, ticketID); err != nil {
 			return err
 		}
-		if !activeState(ticket.State) {
+		if !activeState(ticket.State) || ticket.State == StateVerifying {
 			return nil
 		}
 		if input.SourceKey != "" {
@@ -1490,6 +1555,8 @@ func ticketSummary(ctx context.Context, q querier, repos []string, source string
 		case StateWaiting:
 			counts.Waiting += n
 			counts.NeedsPerson += n
+		case StateVerifying:
+			counts.Running += n
 		case StatePRReady:
 			counts.Done += n
 			counts.NeedsPerson += n
@@ -1598,7 +1665,7 @@ func (s *Store) ListTicketsPage(ctx context.Context, filter TicketFilter) (Ticke
 	return page, nil
 }
 
-// ListBoardTickets returns every matching active (queued, running, waiting, or
+// ListBoardTickets returns every matching active (queued, running, waiting, verifying, or
 // in-review) ticket uncapped, plus at most doneLimit of the most recently
 // updated finished tickets.
 func (s *Store) ListBoardTickets(ctx context.Context, filter TicketFilter, doneLimit int) (TicketPage, error) {
@@ -1612,7 +1679,7 @@ func (s *Store) ListBoardTickets(ctx context.Context, filter TicketFilter, doneL
 	where, args := ticketWhere(filter)
 	var page TicketPage
 	err := s.inTxReadOnly(ctx, func(tx querier) error {
-		activeRows, err := tx.QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE state IN ('working','waiting','pr_ready') AND (`+where+`) ORDER BY created_at ASC, id ASC`, args...)
+		activeRows, err := tx.QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE state IN ('working','waiting','needs_you','pr_ready','verifying') AND (`+where+`) ORDER BY created_at ASC, id ASC`, args...)
 		if err != nil {
 			return err
 		}
@@ -1623,12 +1690,12 @@ func (s *Store) ListBoardTickets(ctx context.Context, filter TicketFilter, doneL
 		}
 
 		var doneTotal int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE state NOT IN ('working','waiting','pr_ready') AND (`+where+`)`, args...).Scan(&doneTotal); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE state NOT IN ('working','waiting','needs_you','pr_ready','verifying') AND (`+where+`)`, args...).Scan(&doneTotal); err != nil {
 			return err
 		}
 
 		doneArgs := append(append([]any{}, args...), doneLimit)
-		doneRows, err := tx.QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE state NOT IN ('working','waiting','pr_ready') AND (`+where+`) ORDER BY updated_at DESC, id DESC LIMIT ?`, doneArgs...)
+		doneRows, err := tx.QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE state NOT IN ('working','waiting','needs_you','pr_ready','verifying') AND (`+where+`) ORDER BY updated_at DESC, id DESC LIMIT ?`, doneArgs...)
 		if err != nil {
 			return err
 		}
@@ -1691,7 +1758,7 @@ func (s *Store) LatestTicketBySource(ctx context.Context, source string) (Ticket
 }
 
 func activeState(state string) bool {
-	return state == StateWorking || state == StateWaiting || state == StatePRReady
+	return state == StateWorking || state == StateWaiting || state == StatePRReady || state == StateVerifying
 }
 
 // ApproveGate approves a ticket waiting at a human approval gate, records the
@@ -1929,7 +1996,7 @@ func (s *Store) DeleteTicket(ctx context.Context, ticketID string) error {
 		if err != nil {
 			return err
 		}
-		if ticket.State == StateWorking || ticket.State == StateWaiting {
+		if ticket.State == StateWorking || ticket.State == StateWaiting || ticket.State == StateVerifying {
 			return ErrStillWorking
 		}
 		var active int
@@ -2017,7 +2084,7 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		if ticket, err = s.loadTicketForUpdate(ctx, tx, ticketID); err != nil {
 			return err
 		}
-		if ticket.State == StateWorking || ticket.State == StateWaiting {
+		if ticket.State == StateWorking || ticket.State == StateWaiting || ticket.State == StateVerifying {
 			return ErrStillWorking
 		}
 		otherWorking, err := hasOtherWorkingScheduleTicket(ctx, tx, ticket)
@@ -2067,7 +2134,9 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		}
 		if ticket.MergedAt != nil || ticket.PRState == PRMerged || ticket.PRState == PRClosed {
 			previousPR := max(ticket.PreviousPRNumber, ticket.PRNumber)
-			if _, err = tx.ExecContext(ctx, `UPDATE tickets SET previous_pr_number=?,pr_number=NULL,merged_at=NULL,pr_opened_at=NULL,first_review_at=NULL,human_reviews=NULL WHERE id=?`, previousPR, ticketID); err != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE tickets SET previous_pr_number=?,pr_number=NULL,merged_at=NULL,
+ merge_sha=COALESCE((SELECT p.merge_sha FROM pending_triggers p JOIN ticket_entries e ON e.source_key=p.source_key WHERE e.ticket_id=tickets.id AND e.kind='request'),''),
+ main_verified_at=NULL,main_ci_url='',reviewed_head_sha='',reviewed_base_sha='',pr_opened_at=NULL,first_review_at=NULL,human_reviews=NULL WHERE id=?`, previousPR, ticketID); err != nil {
 				return err
 			}
 			// Drop touches from the finished pull request so the next pull
@@ -2084,7 +2153,7 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		if _, err = tx.ExecContext(ctx, `INSERT INTO human_touches(ticket_id,kind,author,at) VALUES(?,?,?,?)`, ticketID, kind, by, stamp(now)); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM tracker_reports WHERE ticket_id=? AND kind IN (?,?,?,?,?,?)`, ticketID, ReportStarted, ReportGate, ReportFailed, ReportMerged, ReportClosed, ReportFinished); err != nil {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM tracker_reports WHERE ticket_id=? AND kind IN (?,?,?,?,?,?,?)`, ticketID, ReportVerifying, ReportStarted, ReportGate, ReportFailed, ReportMerged, ReportClosed, ReportFinished); err != nil {
 			return err
 		}
 		ticket, err = loadTicket(ctx, tx, ticketID)
@@ -2181,7 +2250,7 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 	// A job that ends with an open pull request is watched until it merges or
 	// closes.
 	if transition.State == StatePRReady {
-		if _, err := q.ExecContext(ctx, `UPDATE tickets SET pr_state=?,pr_state_at=? WHERE id=?`, PROpen, stamp(now), ticket.ID); err != nil {
+		if _, err := q.ExecContext(ctx, `UPDATE tickets SET pr_state=?,pr_state_at=?,reviewed_head_sha=?,reviewed_base_sha=? WHERE id=?`, PROpen, stamp(now), transition.ReviewedHeadSHA, transition.ReviewedBaseSHA, ticket.ID); err != nil {
 			return err
 		}
 	}
@@ -2195,6 +2264,9 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 		}
 	}
 	if transition.MergedAt != nil {
+		if err := saveMerge(ctx, q, ticket.ID, transition.MergeEvidence); err != nil {
+			return err
+		}
 		if _, err := q.ExecContext(ctx, `UPDATE tickets SET pr_state=?,pr_state_at=?,merged_at=COALESCE(merged_at,?) WHERE id=?`, PRMerged, stamp(now), stamp(*transition.MergedAt), ticket.ID); err != nil {
 			return err
 		}
@@ -2771,7 +2843,7 @@ func (s *Store) RunEvents(ctx context.Context, runID string, after int64) (proto
 
 // ActiveTicketFor finds the active ticket on an issue or PR number.
 func (s *Store) ActiveTicketFor(ctx context.Context, repo string, number int) (Ticket, error) {
-	return scanTicket(s.q().QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE repo=? AND (issue_number=? OR pr_number=?) AND state IN (?,?,?) ORDER BY created_at DESC LIMIT 1`, repo, number, number, StateWorking, StateWaiting, StatePRReady))
+	return scanTicket(s.q().QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE repo=? AND (issue_number=? OR pr_number=?) AND state IN ('working','waiting','needs_you','pr_ready','verifying') ORDER BY created_at DESC LIMIT 1`, repo, number, number))
 }
 
 // Cursor returns a source's stored position. The bool is false on first use.
