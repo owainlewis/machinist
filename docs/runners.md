@@ -123,8 +123,12 @@ Each step starts a fresh Docker container with these safeguards.
 The host forwards GitHub credentials to `checkout` (`checkout.sh` or a direct Git clone),
 `publish` (`publish.sh` or `machinist push`) and `merge` (`machinist merge` with the review
 and gate flags). Keep these commands in trusted factory steps. Other steps receive only
-the configured model environment and runner settings. Use matching runner and sandbox
-versions and keep data needed across steps in the workspace or regular control files.
+the configured model environment and runner settings. Custom steps that call `gh` receive
+no `GH_TOKEN` or `GITHUB_TOKEN`. The RSI observe example skips labeling on Docker and
+continues to the merge gate.
+
+Use matching runner and sandbox versions and keep data needed across steps in the
+workspace or regular control files.
 
 The runner combines the steps' `events.jsonl` streams into one live run log.
 Cancellation and timeouts stop the active container with `docker rm -f`.

@@ -66,7 +66,7 @@ func (g *gitWorkspace) secure(dir string) error {
 		if err != nil {
 			return err
 		}
-		switch strings.ToLower(rel) {
+		switch strings.ToLower(filepath.ToSlash(rel)) {
 		case "commondir", "config.worktree", "info/grafts", "info/attributes", "info/sparse-checkout", "shallow",
 			"objects/info/alternates", "objects/info/http-alternates", "refs/replace", "modules":
 			return fmt.Errorf("unsupported Git metadata %q", rel)

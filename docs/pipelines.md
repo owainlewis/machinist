@@ -146,7 +146,7 @@ evaluation or comments at all, define a pipeline whose steps end at `publish`.
 Extends `default` for bounded, scheduled Recursive Self-Improvement ticks (see [RSI.md](../RSI.md)):
 
 1. Runs a fresh read-only `review` + `revise` pass when `implement` produces commits (and skips review, publish, labeling, and merge-gate cleanly when the stop rule leaves zero commits and writes an audit summary to `$MACHINIST_DIR/result.md`).
-2. Applies the `RSI` label via `label-rsi` after `publish` opens the pull request.
+2. After `publish` opens the pull request, `label-rsi` applies the `RSI` label if it has `GH_TOKEN`. Docker runners skip labeling and continue to the merge gate.
 3. Overrides `merge` with `MACHINIST_AUTO_MERGE=false machinist merge --require-gate` so scheduled RSI pull requests always wait for human review, even when `github.auto_merge: true`.
 
 ## Installing and reloading recipes

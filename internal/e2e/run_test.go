@@ -618,6 +618,55 @@ func TestPullRequestStaysOpenWithoutAutoMergeOrACleanReview(t *testing.T) {
 	}
 }
 
+func TestDockerRSIObserveSkipsLabelAndRunsMergeGate(t *testing.T) {
+	s := startWith(t, options{
+		docker: true, claude: builderClaudeWithCodeChange, github: "  auto_merge: true\n",
+		factory: func(t *testing.T, directory string) {
+			recipe, err := os.ReadFile(filepath.Join("..", "..", "examples", "pipelines", "rsi-observe.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			setPipeline(t, directory, "rsi-observe", string(recipe))
+		},
+	})
+	ticket := s.createTicketWithPipeline(t, "rsi-observe")
+	held := s.waitForState(t, ticket.ID, tickets.StatePRReady)
+	if ahead := git(t, s.remote, "rev-list", "--count", "main.."+ticket.Branch()); ahead != "1" {
+		t.Fatalf("pushed %s commits, want one", ahead)
+	}
+	runs, err := s.store.Runs(t.Context(), ticket.ID)
+	if err != nil || len(runs) != 1 || runs[0].Status != tickets.RunSucceeded {
+		t.Fatalf("runs = %+v, err = %v", runs, err)
+	}
+	const want = "checkout=succeeded implement=succeeded review=succeeded revise=succeeded publish=succeeded label-rsi=succeeded merge-gate=succeeded merge=succeeded"
+	if got := stepStates(runs[0]); got != want {
+		t.Fatalf("steps = %s, want %s", got, want)
+	}
+	if held.MergeGateDecision != "approve" || len(s.github.Merged()) != 0 || runs[0].Report == nil || !strings.Contains(runs[0].Report.Summary, "auto-merge is off") {
+		t.Fatalf("expected approved PR held for observation, gate=%q report=%+v merged=%v", held.MergeGateDecision, runs[0].Report, s.github.Merged())
+	}
+	for _, call := range s.github.Calls() {
+		if strings.HasPrefix(call, "label create RSI") || strings.Contains(call, "--add-label RSI") {
+			t.Fatalf("label-rsi called gh without credentials: %s", call)
+		}
+	}
+	page, err := s.store.RunEvents(t.Context(), runs[0].ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	for _, raw := range page.Events {
+		var event struct{ Data []byte }
+		if err := json.Unmarshal(raw, &event); err != nil {
+			t.Fatal(err)
+		}
+		output.Write(event.Data)
+	}
+	if !strings.Contains(output.String(), "Skipping RSI label") {
+		t.Fatal("missing label-rsi skip message in run log")
+	}
+}
+
 // In an opt-in review pipeline, a clean review runs no revise agent, and a
 // review that asks for a revision gets a fresh review after the fixes, where
 // only that review's verdict decides the merge. The reviser marking its own

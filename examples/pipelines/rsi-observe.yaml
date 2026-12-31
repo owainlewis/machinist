@@ -1,13 +1,13 @@
 # Recursive Self-Improvement (RSI) observe workflow: extends default with a
 # fresh read-only review + revise pass (skipped when the stop rule leaves zero
-# commits), applies the `RSI` label after publish, runs merge-gate, and ALWAYS
+# commits), applies the `RSI` label when authorized, runs merge-gate, and ALWAYS
 # leaves the pull request open for a human — even when `github.auto_merge: true`.
 #
 # Add under `pipelines:` as `rsi-observe:` in factory/factory.yaml (or copy to
 # factory/pipelines/rsi-observe.yaml) alongside
 # examples/automations/rsi-nightly.md in factory/automations/, then run
 # `machinist reload`.
-description: Run an RSI tick with fresh read-only review, RSI labeling, and merge-gate in PR-only observe mode.
+description: Run an RSI tick with fresh read-only review, optional RSI labeling, and merge-gate in PR-only observe mode.
 extends: default
 
 steps:
@@ -32,6 +32,10 @@ steps:
     run: |
       base_ref="${MACHINIST_BASE_REF:-origin/HEAD}"
       if [ "$(git rev-list --count "$base_ref..HEAD")" -gt 0 ]; then
+        if [ -z "${GH_TOKEN:-}" ]; then
+          echo "Skipping RSI label because GH_TOKEN is unavailable. Docker runners restrict GH_TOKEN to checkout, publish, and merge."
+          exit 0
+        fi
         gh label create RSI --color 0E8A16 --description "Recursive self-improvement" 2>/dev/null || true
         gh pr edit "$MACHINIST_BRANCH" --add-label RSI
       fi
