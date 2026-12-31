@@ -212,6 +212,8 @@ func (s *StepEvents) Append(event Event) error {
 		}
 		return s.log.appendOutput(event.Stream, data)
 	}
+	s.log.mu.Lock()
+	defer s.log.mu.Unlock()
 	// Unlike local lifecycle events these records come from a container-
 	// writable file. Bound them as well, including the rewritten sequence.
 	event.Sequence = s.log.sequence + 1

@@ -796,3 +796,35 @@ type completeThenClosedWriter struct{}
 
 func (completeThenClosedWriter) Write(data []byte) (int, error) { return len(data), nil }
 func (completeThenClosedWriter) Close() error                   { return os.ErrClosed }
+
+func TestStepEventsSerializeConcurrentAppends(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	log, err := NewStepEvents(path, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var writers sync.WaitGroup
+	for _, event := range []Event{{Type: "step.started"}, {Type: "process.output", Stream: "stdout", Data: "YQ=="}} {
+		writers.Go(func() {
+			for range 100 {
+				if err := log.Append(event); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	writers.Wait()
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	events := readEvents(t, path)
+	if len(events) != 200 {
+		t.Fatalf("got %d events", len(events))
+	}
+	for i, event := range events {
+		if event.Sequence != int64(i+1) {
+			t.Fatalf("event %d has sequence %d", i, event.Sequence)
+		}
+	}
+}

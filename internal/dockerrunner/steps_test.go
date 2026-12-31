@@ -163,10 +163,14 @@ func TestIsolatedStepMountsCredentialsAndHostReceipt(t *testing.T) {
 }
 
 func TestReviewRejectsWorkspaceTampering(t *testing.T) {
-	for _, change := range []string{"dirty", "hidden edit", "base moved", "new commit", "config symlink", "review symlink"} {
+	for _, change := range []string{
+		"dirty", "hidden edit", "base moved", "new commit", "config symlink", "review symlink",
+		"attributes", "exclude", "sparse-checkout", "shallow", "shadowed main", "shadowed default",
+	} {
 		t.Run(change, func(t *testing.T) {
 			req := fixtureRequest()
 			req.GitHubToken = "fixture"
+			req.BaseBranch = "main"
 			req.Steps = []runner.Step{{Name: "checkout", Run: "checkout.sh"}, {Name: "implement", Run: "true"}, {Name: "check", Run: "review.sh"}}
 			c := Connector{Config: fixtureConfig()}
 			c.startContainer = func(_ []string, args ...string) (containerProcess, error) {
@@ -189,6 +193,24 @@ func TestReviewRejectsWorkspaceTampering(t *testing.T) {
 						put(t, dir, "tracked", "changed")
 					case "base moved":
 						testGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+					case "attributes":
+						put(t, dir, ".git/info/attributes", "* -diff\n")
+					case "exclude":
+						put(t, dir, ".git/info/exclude", "hidden\n")
+						put(t, dir, "hidden", "untracked")
+					case "sparse-checkout":
+						put(t, dir, ".git/info/sparse-checkout", "/*\n")
+					case "shallow":
+						put(t, dir, ".git/shallow", testGit(t, dir, "rev-parse", "HEAD")+"\n")
+					case "shadowed main":
+						testGit(t, dir, "tag", "origin/main", "HEAD^")
+						testGit(t, dir, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+						testGit(t, dir, "update-ref", "refs/remotes/origin/HEAD", "HEAD^")
+						testGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+					case "shadowed default":
+						testGit(t, dir, "tag", "origin/HEAD", "HEAD^")
+						testGit(t, dir, "update-ref", "refs/remotes/origin/other", "HEAD")
+						testGit(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/other")
 					case "config symlink":
 						config := filepath.Join(dir, ".git/config")
 						if err := os.Remove(config); err != nil {
@@ -268,6 +290,7 @@ echo '{"tokens":13,"cost":2}' > "$MACHINIST_DIR/usage.json"`},
 		{Name: "pause", Gate: &runner.Gate{Details: "assumptions.md"}},
 		{Name: "finish", Run: `grep code source; grep pending extra; grep notes "$MACHINIST_DIR/assumptions.md"
 test ! -e "$MACHINIST_DIR/ship.json"
+test ! -e "$MACHINIST_DIR/merge-gate.json"
 grep accepted "$MACHINIST_DIR/review.json"
 if grep -qE 'review_(head|base)_sha' "$MACHINIST_DIR/review.json"; then exit 2; fi
 echo resumed > "$MACHINIST_DIR/result.md"`},
@@ -311,6 +334,7 @@ echo resumed > "$MACHINIST_DIR/result.md"`},
 	req.Checkpoint = paused.Checkpoint
 	req.Checkpoint.ControlFiles[ship.ReviewFile] = `{"verdict":"accepted","review_head_sha":"spoof","review_base_sha":"spoof"}`
 	req.Checkpoint.ControlFiles[protocol.ShipFile] = `{"verdict":"accepted","head":"spoof"}`
+	req.Checkpoint.ControlFiles[ship.GateFile] = "forged"
 	req.ResumeFromStep = "finish"
 	resumed := c.Execute(t.Context(), req, data)
 	if resumed.State != runner.StateSucceeded || resumed.Report.Summary != "resumed" || resumed.Stages[1].Outcome != protocol.StageOutcomeResumed || resumed.Ship != nil || len(resumed.Triggers) != 0 {
@@ -354,6 +378,11 @@ func TestNamedRemoteStepsDoNotElevateAgentCommands(t *testing.T) {
 		{Name: "publish", Run: "machinist agent publish"},
 		{Name: "publish", Run: "publish.sh && review.sh"},
 		{Name: "merge", Run: "machinist merge; env"},
+		{Name: "merge", Run: "MACHINIST_AUTO_MERGE=true machinist merge"},
+		{Name: "merge", Run: "MACHINIST_AUTO_MERGE=false machinist merge; env"},
+		{Name: "checkout", Run: "checkout.sh\ngit checkout --detach HEAD && env"},
+		{Name: "checkout", Run: "checkout.sh\ngit checkout --detach $(env)"},
+		{Name: "checkout", Run: "checkout.sh\ngit checkout --detach HEAD\nenv"},
 		{Name: "merge", Run: "machinist agent merge-gate"},
 		{Name: "review", Run: "publish.sh"},
 		{Name: "deploy", Run: "checkout.sh"},
@@ -387,5 +416,155 @@ func TestAgentClaimsWithoutAnIsolatedReviewStayOpen(t *testing.T) {
 	got := c.Execute(t.Context(), req, t.TempDir())
 	if got.State != runner.StateSucceeded || got.Ship == nil || got.Ship.Hold == "" || got.Ship.ReviewHeadSHA != "" || got.Ship.ReviewBaseSHA != "" {
 		t.Fatalf("result=%+v ship=%+v", got, got.Ship)
+	}
+}
+
+func TestCheckoutRestoresGitExclude(t *testing.T) {
+	for _, present := range []bool{false, true} {
+		dir := t.TempDir()
+		checkoutFixture(t, dir)
+		path := filepath.Join(dir, ".git/info/exclude")
+		if present {
+			put(t, dir, ".git/info/exclude", "trusted\n")
+		} else if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		var workspace gitWorkspace
+		if err := workspace.checkout(t.Context(), dir, fixtureRequest()); err != nil {
+			t.Fatal(err)
+		}
+		put(t, dir, ".git/info/exclude", "forged\n")
+		if err := workspace.secure(dir); err != nil {
+			t.Fatal(err)
+		}
+		body, err := os.ReadFile(path)
+		if present && (err != nil || string(body) != "trusted\n") || !present && !os.IsNotExist(err) {
+			t.Fatalf("initially present=%v, exclude=%q, err=%v", present, body, err)
+		}
+	}
+}
+
+func TestHostGitCanonicalizesWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	checkoutFixture(t, dir)
+	link := filepath.Join(t.TempDir(), "workspace")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := git(t.Context(), link, "config", "--get", "safe.directory")
+	if err != nil || got != want {
+		t.Fatalf("safe.directory = %q, want %q, err=%v", got, want, err)
+	}
+}
+
+func TestCheckpointCannotSupplyMergeEvidence(t *testing.T) {
+	for _, state := range []runner.State{runner.StateFailed, runner.StateWaiting, runner.StateSucceeded} {
+		t.Run(string(state), func(t *testing.T) {
+			req := fixtureRequest()
+			req.Repository = ""
+			req.Steps = []runner.Step{{Name: "implement", Run: "true"}, {Name: "next", Run: "true"}}
+			req.ResumeFromStep = "implement"
+			forged := &protocol.Checkpoint{ControlFiles: map[string]string{
+				ship.GateFile: "forged", protocol.ShipFile: "forged",
+				ship.ReviewFile: `{"verdict":"accepted","review_head_sha":"fake","review_base_sha":"fake","summary":"notes"}`,
+			}}
+			req.Checkpoint = forged
+			check := func(files map[string]string) {
+				t.Helper()
+				if files[ship.GateFile] != "" || files[protocol.ShipFile] != "" || strings.Contains(files[ship.ReviewFile], "fake") || !strings.Contains(files[ship.ReviewFile], "notes") {
+					t.Errorf("unsafe checkpoint or missing notes: %v", files)
+				}
+			}
+			c := Connector{Config: fixtureConfig()}
+			c.startContainer = func(_ []string, args ...string) (containerProcess, error) {
+				exchange := mountSource(args, "/exchange", "rw")
+				control := mountSource(args, "/work/control", "rw")
+				one, err := readRequest(exchange)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if one.Steps[0].Name == "implement" {
+					check(one.Checkpoint.ControlFiles)
+					for name, body := range forged.ControlFiles {
+						put(t, control, name, body)
+					}
+					return fakeResult(exchange, runner.RunResult{State: state, Checkpoint: forged}), nil
+				}
+				files := map[string]string{}
+				for name := range forged.ControlFiles {
+					body, err := os.ReadFile(filepath.Join(control, name))
+					if err != nil && !os.IsNotExist(err) {
+						t.Fatal(err)
+					}
+					files[name] = string(body)
+				}
+				check(files)
+				return fakeResult(exchange, runner.RunResult{State: runner.StateSucceeded}), nil
+			}
+			got := c.Execute(t.Context(), req, t.TempDir())
+			if got.State != state || got.Ship != nil {
+				t.Fatalf("result=%+v", got)
+			}
+			if state != runner.StateSucceeded {
+				if got.Checkpoint == nil {
+					t.Fatal("missing checkpoint")
+				}
+				check(got.Checkpoint.ControlFiles)
+			}
+		})
+	}
+}
+
+func TestObserveAndDeployRemoteCommands(t *testing.T) {
+	for _, step := range []runner.Step{
+		{Name: "merge", Run: "MACHINIST_AUTO_MERGE=false machinist merge --without-review --require-gate"},
+		{Name: "merge", Run: "MACHINIST_AUTO_MERGE=false machinist merge --require-gate"},
+		{Name: "checkout", Run: `checkout.sh
+git checkout --detach "${MACHINIST_MERGE_SHA:-origin/HEAD}"
+`},
+	} {
+		if !remoteStep(step) {
+			t.Errorf("unrecognized %s: %s", step.Name, step.Run)
+		}
+	}
+}
+
+func TestConditionalReviewMaySkipOnlyAtBase(t *testing.T) {
+	for _, ahead := range []bool{false, true} {
+		req := fixtureRequest()
+		req.GitHubToken = "fixture"
+		req.Steps = []runner.Step{{Name: "checkout", Run: "checkout.sh"}, {Name: "implement", Run: "true"}, {Name: "review", Run: "if false; then review.sh; fi"}, {Name: "merge", Run: "MACHINIST_AUTO_MERGE=false machinist merge --require-gate"}}
+		c := Connector{Config: fixtureConfig()}
+		c.startContainer = func(_ []string, args ...string) (containerProcess, error) {
+			exchange := mountSource(args, "/exchange", "rw")
+			one, err := readRequest(exchange)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := mountSource(args, "/work/workspace", "rw")
+			switch one.Steps[0].Name {
+			case "checkout":
+				checkoutFixture(t, dir)
+			case "implement":
+				if ahead {
+					testGit(t, dir, "commit", "-qm", "work", "--allow-empty")
+				}
+			case "merge":
+				put(t, mountSource(args, "/work/control", "rw"), protocol.ShipFile, `{"verdict":"accepted","head":"head"}`)
+			}
+			return fakeResult(exchange, runner.RunResult{State: runner.StateSucceeded}), nil
+		}
+		got := c.Execute(t.Context(), req, t.TempDir())
+		if ahead {
+			if got.State != runner.StateFailed || !strings.Contains(got.Error, ship.ErrNoReview.Error()) {
+				t.Fatalf("missing review accepted: %+v", got)
+			}
+		} else if got.State != runner.StateSucceeded || got.Ship == nil || got.Ship.Hold == "" || got.Ship.ReviewHeadSHA != "" || got.Ship.ReviewBaseSHA != "" {
+			t.Fatalf("no-op review: %+v, ship=%+v", got, got.Ship)
+		}
 	}
 }

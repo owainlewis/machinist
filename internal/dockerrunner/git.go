@@ -18,6 +18,7 @@ type commits struct{ head, base string }
 
 type gitWorkspace struct {
 	config      []byte
+	exclude     []byte
 	base        string
 	defaultBase string
 }
@@ -34,6 +35,10 @@ func (g *gitWorkspace) checkout(ctx context.Context, dir string, request runner.
 		return err
 	}
 	g.config = append(config, []byte("\n[core]\n\thooksPath = /dev/null\n\tfsmonitor = false\n")...)
+	g.exclude, err = outputFile(dir, ".git/info/exclude", protocol.MaxControlFileBytes)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := g.secure(dir); err != nil {
 		return err
 	}
@@ -62,7 +67,8 @@ func (g *gitWorkspace) secure(dir string) error {
 			return err
 		}
 		switch strings.ToLower(rel) {
-		case "commondir", "config.worktree", "info/grafts", "objects/info/alternates", "objects/info/http-alternates", "refs/replace", "modules":
+		case "commondir", "config.worktree", "info/grafts", "info/attributes", "info/sparse-checkout", "shallow",
+			"objects/info/alternates", "objects/info/http-alternates", "refs/replace", "modules":
 			return fmt.Errorf("unsupported Git metadata %q", rel)
 		}
 		if !entry.IsDir() && !entry.Type().IsRegular() {
@@ -73,13 +79,31 @@ func (g *gitWorkspace) secure(dir string) error {
 	if err != nil {
 		return err
 	}
-	// Replace, never truncate, an agent-controlled path (including hardlinks).
-	tmp, err := os.CreateTemp(filepath.Dir(dir), "git-config-*")
+	if err := restoreGitFile(dir, "config", g.config); err != nil {
+		return err
+	}
+	return restoreGitFile(dir, "info/exclude", g.exclude)
+}
+
+// Replace, never truncate, an agent-controlled path (including hardlinks).
+// A nil snapshot means the file did not exist at checkout.
+func restoreGitFile(dir, name string, snapshot []byte) error {
+	target := filepath.Join(dir, ".git", name)
+	if snapshot == nil {
+		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dir), "git-metadata-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err = tmp.Write(g.config); err != nil {
+	if _, err = tmp.Write(snapshot); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -89,7 +113,7 @@ func (g *gitWorkspace) secure(dir string) error {
 	if err = os.Chmod(tmp.Name(), 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), filepath.Join(metadata, "config"))
+	return os.Rename(tmp.Name(), target)
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
@@ -97,6 +121,13 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 }
 
 func gitWithIndex(ctx context.Context, dir, index string, args ...string) (string, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	if canonical, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = canonical
+	}
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = []string{
@@ -116,6 +147,17 @@ func gitWithIndex(ctx context.Context, dir, index string, args ...string) (strin
 	return strings.TrimSpace(out.String()), nil
 }
 
+// The factory uses short refs. A tag can shadow a changed remote-tracking ref.
+func matchesBase(ctx context.Context, dir, ref, want string) bool {
+	for _, name := range []string{"refs/remotes/" + ref, ref} {
+		sha, err := git(ctx, dir, "rev-parse", "--verify", name+"^{commit}")
+		if err != nil || sha != want {
+			return false
+		}
+	}
+	return true
+}
+
 func (g *gitWorkspace) readCommits(ctx context.Context, dir string, request runner.RunRequest) (commits, error) {
 	if g.base == "" {
 		return commits{}, errors.New("cannot verify review without a checked out base commit")
@@ -128,15 +170,12 @@ func (g *gitWorkspace) readCommits(ctx context.Context, dir string, request runn
 	if err != nil {
 		return commits{}, err
 	}
-	base, err := git(ctx, dir, "rev-parse", "--verify", protocol.BaseRef(request.BaseBranch)+"^{commit}")
-	if err != nil || base != g.base {
+	ref := protocol.BaseRef(request.BaseBranch)
+	if !matchesBase(ctx, dir, ref, g.base) {
 		return commits{}, errors.New("review base changed since checkout")
 	}
-	if g.defaultBase != "" {
-		origin, err := git(ctx, dir, "rev-parse", "--verify", "origin/HEAD^{commit}")
-		if err != nil || origin != g.defaultBase {
-			return commits{}, errors.New("default base changed since checkout")
-		}
+	if ref != protocol.DefaultBaseRef && g.defaultBase != "" && !matchesBase(ctx, dir, protocol.DefaultBaseRef, g.defaultBase) {
+		return commits{}, errors.New("default base changed since checkout")
 	}
 	if replaced, err := git(ctx, dir, "for-each-ref", "refs/replace"); err != nil || replaced != "" {
 		return commits{}, errors.New("cannot review replaced Git objects")
@@ -162,5 +201,5 @@ func (g *gitWorkspace) readCommits(ctx context.Context, dir string, request runn
 	if _, err := gitWithIndex(ctx, dir, index, "diff", "--no-ext-diff", "--no-textconv", "--quiet", head, "--"); err != nil {
 		return commits{}, errors.New("workspace differs from reviewed HEAD")
 	}
-	return commits{head: head, base: base}, nil
+	return commits{head: head, base: g.base}, nil
 }

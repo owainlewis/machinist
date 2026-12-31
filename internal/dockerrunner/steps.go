@@ -23,6 +23,7 @@ import (
 // Factory metadata is trusted. Never grant GitHub access solely on the
 // name of a step or to arbitrary shell appended to a credentialed command.
 var cloneCommand = regexp.MustCompile("^git clone [^;&|<>\n\r()`]+( && git switch [^;&|<>\n\r()`]+)?$")
+var detachedCheckout = regexp.MustCompile(`^checkout\.sh[ \t]*\r?\n[ \t]*git checkout --detach ("\$\{MACHINIST_MERGE_SHA:-origin/HEAD\}"|[a-zA-Z0-9][a-zA-Z0-9._/-]*)$`)
 
 func reviewStep(step runner.Step) bool {
 	command := strings.Join(strings.Fields(step.Run), " ")
@@ -41,11 +42,14 @@ func remoteStep(step runner.Step) bool {
 	command := strings.TrimSpace(step.Run)
 	switch step.Name {
 	case "checkout":
-		return command == "checkout.sh" || cloneCommand.MatchString(command)
+		return command == "checkout.sh" || cloneCommand.MatchString(command) || detachedCheckout.MatchString(command)
 	case "publish":
 		return command == "publish.sh" || command == "machinist push"
 	case "merge":
 		words := strings.Fields(command)
+		if len(words) > 0 && words[0] == "MACHINIST_AUTO_MERGE=false" {
+			words = words[1:]
+		}
 		if len(words) < 2 || words[0] != "machinist" || words[1] != "merge" || strings.ContainsAny(command, "\r\n") {
 			return false
 		}
@@ -143,7 +147,7 @@ func (c Connector) runSteps(ctx context.Context, request runner.RunRequest, data
 			return fail(step.Name, ctx.Err())
 		}
 		one := plan.Select(request, i)
-		one.Checkpoint = sandboxCheckpoint(one)
+		one.Checkpoint = sandboxCheckpoint(one.Checkpoint, reviewStep(step))
 		one.TimeoutMillis = time.Until(deadline).Milliseconds()
 		if one.TimeoutMillis <= 0 {
 			result = fail(step.Name, errors.New("the run timed out before this step started"))
@@ -185,11 +189,13 @@ func (c Connector) runSteps(ctx context.Context, request runner.RunRequest, data
 		}
 		result.Triggers = triggers
 		if result.State != runner.StateSucceeded {
+			result.Checkpoint = sandboxCheckpoint(result.Checkpoint, false)
 			if result.FailedStep == "" && result.State != runner.StateWaiting {
 				result.FailedStep = step.Name
 			}
 			return result
 		}
+		result.Checkpoint = nil
 		if err := ctx.Err(); err != nil {
 			return fail(step.Name, err)
 		}
@@ -207,19 +213,23 @@ func (c Connector) runSteps(ctx context.Context, request runner.RunRequest, data
 	return result
 }
 
-func sandboxCheckpoint(one runner.SandboxStep) *protocol.Checkpoint {
-	if one.Checkpoint == nil {
+func sandboxCheckpoint(checkpoint *protocol.Checkpoint, freshReview bool) *protocol.Checkpoint {
+	if checkpoint == nil {
 		return nil
 	}
-	cp := *one.Checkpoint
+	cp := *checkpoint
 	cp.ControlFiles = maps.Clone(cp.ControlFiles)
-	// A resumed step can use previous findings but must earn a new
-	// binding. Never overwrite a factory mount or inherit ship.json.
-	delete(cp.ControlFiles, protocol.ShipFile)
-	delete(cp.ControlFiles, "prompt.md")
-	if body, ok := cp.ControlFiles[ship.ReviewFile]; ok {
-		delete(cp.ControlFiles, ship.ReviewFile)
-		if review, err := ship.ParseReview([]byte(body)); err == nil && !reviewStep(one.Steps[0]) {
+	// Keep findings for revision, but never persist or resume merge evidence.
+	// Drop aliases too on case-insensitive host filesystems.
+	maps.DeleteFunc(cp.ControlFiles, func(name, _ string) bool {
+		switch strings.ToLower(name) {
+		case protocol.ShipFile, ship.GateFile, ship.ReviewFile, "prompt.md":
+			return true
+		}
+		return false
+	})
+	if body, ok := checkpoint.ControlFiles[ship.ReviewFile]; ok && !freshReview {
+		if review, err := ship.ParseReview([]byte(body)); err == nil {
 			review.ReviewHeadSHA, review.ReviewBaseSHA = "", ""
 			sanitized, _ := json.Marshal(review)
 			cp.ControlFiles[ship.ReviewFile] = string(sanitized)
@@ -316,17 +326,19 @@ func (h *stepHandoff) collect(ctx context.Context, dirs RunDirs, one runner.Sand
 			return errors.New("workspace changed during review")
 		}
 		body, ok := files[ship.ReviewFile]
-		if !ok {
+		if !ok && pair.head != pair.base {
 			return ship.ErrNoReview
 		}
-		review, err := ship.ParseReview(body)
-		if err != nil {
-			return err
+		if ok {
+			review, err := ship.ParseReview(body)
+			if err != nil {
+				return err
+			}
+			review.ReviewHeadSHA, review.ReviewBaseSHA = pair.head, pair.base
+			h.review = &review
 		}
-		review.ReviewHeadSHA, review.ReviewBaseSHA = pair.head, pair.base
-		h.review = &review
 	}
-	if !gateStep(step) && one.Checkpoint == nil {
+	if !gateStep(step) {
 		delete(files, ship.GateFile)
 		if body, ok := h.files[ship.GateFile]; ok {
 			files[ship.GateFile] = body
@@ -341,7 +353,9 @@ func (h *stepHandoff) collect(ctx context.Context, dirs RunDirs, one runner.Sand
 		if err != nil {
 			return err
 		}
-	} else if one.Checkpoint == nil || one.Checkpoint.ControlFiles[ship.ReviewFile] == "" {
+	} else if one.Checkpoint != nil && one.Checkpoint.ControlFiles[ship.ReviewFile] != "" {
+		files[ship.ReviewFile] = []byte(one.Checkpoint.ControlFiles[ship.ReviewFile])
+	} else {
 		delete(files, ship.ReviewFile)
 	}
 	if step.Name == "merge" && remoteStep(step) {
@@ -392,6 +406,10 @@ func stepOutputs(control string) (map[string][]byte, error) {
 		switch strings.ToLower(name) {
 		case "prompt.md", "agents", "scripts", "prompts", protocol.ShipFile, harness.UsageFile:
 			continue
+		case ship.GateFile, ship.ReviewFile:
+			if name != strings.ToLower(name) {
+				continue
+			}
 		}
 		body, err := outputFile(control, name, remaining)
 		if err != nil {
