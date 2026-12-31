@@ -113,7 +113,7 @@ func (s *Store) recordAliases(ctx context.Context, tx querier, r NewTicket, id i
 func (s *Store) IssueSnapshot(ctx context.Context, r NewTicket) (string, string, error) {
 	existing, err := s.TicketBySourceKey(ctx, r.SourceKey)
 	if errors.Is(err, ErrNotFound) {
-		existing, err = scanTicket(s.q().QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE repo=? AND issue_number=? AND state IN ('working','waiting','needs_you','pr_ready','verifying')`, r.Repo, r.IssueNumber))
+		existing, err = scanTicket(s.q().QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE (work_key=? OR (repo=? AND issue_number=?)) AND state IN ('working','waiting','needs_you','pr_ready','verifying')`, workKey(r), r.Repo, r.IssueNumber))
 	}
 	if err != nil {
 		return "", "", err

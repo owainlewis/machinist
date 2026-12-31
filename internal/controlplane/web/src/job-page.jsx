@@ -846,7 +846,11 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <p className="prose"><Linked text={failure} /></p>
     </section>}
     <MergeGatePanel ticket={ticket} />
-    {state === "waiting_for_ci" && <p className="page-note" role="status">Merge handoff complete. Awaiting CI and GitHub merge confirmation.</p>}
+    {state === "waiting_for_ci" && <p className="page-note" role="status">
+      {ticket.state === "verifying"
+        ? `Pull request merged. Verifying CI on the merge commit for ${ticket.base_branch || "main"}.`
+        : "Merge handoff complete. Awaiting CI and GitHub merge confirmation."}
+    </p>}
     {result && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><p className="prose"><Linked text={result} /></p></section>}
     {prompt && <details className="panel prompt"><summary className="label">Prompt</summary><p className="prose">{prompt}</p></details>}
     {executions.length ? executions.map(({ runs: execRuns, number, nextExecutionStartedAt }, index) => (

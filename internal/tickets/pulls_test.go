@@ -809,3 +809,70 @@ func TestStaleVerificationCannotFinishCancelledJob(t *testing.T) {
 		t.Fatalf("cancelled job: %+v %v", got, err)
 	}
 }
+
+func TestSupersededFailedPRRecordsMergeWithoutReactivating(t *testing.T) {
+	for _, kind := range []string{"work key", "legacy issue"} {
+		t.Run(kind, func(t *testing.T) {
+			store := openStore(t)
+			ctx := t.Context()
+			r := request("api:linear:eng-474")
+			if kind == "legacy issue" {
+				r.IssueNumber = 5
+			}
+			old, _, err := store.CreateTicket(ctx, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "legacy issue" {
+				if _, err := store.q().ExecContext(ctx, "UPDATE tickets SET work_key='' WHERE id=?", old.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			failed, _, err := store.Apply(ctx, old.ID, StateWorking, Transition{State: StateFailed, PRNumber: 10, Message: "failed"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.SourceKey = "api:LINEAR:ENG-474"
+			next, created, err := store.CreateTicket(ctx, r)
+			if err != nil || !created {
+				t.Fatalf("successor = %+v, %v", next, err)
+			}
+			at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+			got, same, err := store.SetPRState(ctx, failed, PRUpdate{State: PRMerged, Number: 10, At: at, MergeEvidence: MergeEvidence{MergeSHA: "landed"}})
+			if err != nil || !same || got.State != StateFailed || got.PRState != PRMerged || got.MergedAt == nil || !got.MergedAt.Equal(at) || got.MergeSHA != "landed" {
+				t.Fatalf("superseded merge = %+v, %v", got, err)
+			}
+			if active, err := store.Ticket(ctx, next.ID); err != nil || active.State != StateWorking {
+				t.Fatalf("successor = %+v, %v", active, err)
+			}
+		})
+	}
+}
+
+func TestReopeningPRClearsReviewEvidence(t *testing.T) {
+	for _, action := range []string{"rerun", "input", "steward"} {
+		t.Run(action, func(t *testing.T) {
+			store := openStore(t)
+			ctx := t.Context()
+			job := createTicket(t, store, "reviewed")
+			open, _, err := store.Apply(ctx, job.ID, StateWorking, Transition{
+				State: StatePRReady, PRNumber: 42, Shipping: "{}", MergeEvidence: MergeEvidence{ReviewedHeadSHA: "head", ReviewedBaseSHA: "base"},
+			})
+			if err != nil || open.ReviewedHeadSHA == "" || open.ReviewedBaseSHA == "" {
+				t.Fatalf("open = %+v, %v", open, err)
+			}
+			var got Ticket
+			switch action {
+			case "rerun":
+				got, err = store.Rerun(ctx, job.ID, "alice")
+			case "input":
+				got, _, err = store.AddInput(ctx, job.ID, Input{Kind: EntryComment, Author: "alice", Body: "please revise"})
+			case "steward":
+				got, _, err = store.StewardRequeue(ctx, open, StewardRequeueRequest{MaxRetries: 1, Prompt: "repair"})
+			}
+			if err != nil || got.State != StateWorking || got.ReviewedHeadSHA != "" || got.ReviewedBaseSHA != "" {
+				t.Fatalf("reopened = %+v, %v", got, err)
+			}
+		})
+	}
+}

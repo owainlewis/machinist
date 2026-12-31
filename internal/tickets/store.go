@@ -1162,6 +1162,13 @@ func ticketForSourceKey(ctx context.Context, q querier, key string) (Ticket, err
 	return loadTicket(ctx, q, id)
 }
 
+// Prefer the immutable ID if both spellings were admitted before Linear linked them.
+func activeWork(ctx context.Context, q querier, key, alias string) (Ticket, error) {
+	return scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets
+ WHERE work_key <> '' AND work_key IN (?,?) AND state IN ('working','waiting','needs_you','pr_ready','verifying')
+ ORDER BY CASE WHEN work_key=? THEN 0 ELSE 1 END LIMIT 1`, key, alias, key))
+}
+
 func (s *Store) findExistingTicket(ctx context.Context, q querier, request NewTicket, id intakeIdentity) (Ticket, error) {
 	existing, err := ticketForSourceKey(ctx, q, request.SourceKey)
 	if err == nil {
@@ -1171,7 +1178,7 @@ func (s *Store) findExistingTicket(ctx context.Context, q querier, request NewTi
 		return Ticket{}, err
 	}
 	if id.key != "" {
-		existing, err = scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE work_key <> '' AND work_key IN (?,?) AND state IN ('working','waiting','needs_you','pr_ready','verifying')`, id.key, id.alias))
+		existing, err = activeWork(ctx, q, id.key, id.alias)
 		if err == nil {
 			return id.match(existing)
 		}
@@ -1188,6 +1195,11 @@ func (s *Store) findExistingTicket(ctx context.Context, q querier, request NewTi
 		}
 		if strings.HasPrefix(id.key, "linear:") {
 			existing, err = ticketForSourceKey(ctx, q, "identifier:"+id.key)
+			// The identifier is recorded once, on the first assignment. Its
+			// immutable ID can now belong to a later active job.
+			if err == nil && !activeState(existing.State) && existing.WorkKey != "" {
+				existing, err = activeWork(ctx, q, existing.WorkKey, "")
+			}
 			if err == nil && activeState(existing.State) {
 				return id.match(existing)
 			}
@@ -1307,11 +1319,13 @@ func hasOtherWorkingScheduleTicket(ctx context.Context, q querier, ticket Ticket
 }
 
 func hasOtherActiveIssueTicket(ctx context.Context, q querier, ticket Ticket) (bool, error) {
-	if ticket.IssueNumber == 0 {
+	if ticket.IssueNumber == 0 && ticket.WorkKey == "" {
 		return false, nil
 	}
 	var otherActive int
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE repo=? AND issue_number=? AND state IN ('working','waiting','needs_you','pr_ready','verifying') AND id<>?`, ticket.Repo, ticket.IssueNumber, ticket.ID).Scan(&otherActive); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets
+ WHERE ((work_key<>'' AND work_key=?) OR (repo=? AND issue_number=?))
+ AND state IN ('working','waiting','needs_you','pr_ready','verifying') AND id<>?`, ticket.WorkKey, ticket.Repo, nullableInt(ticket.IssueNumber), ticket.ID).Scan(&otherActive); err != nil {
 		return false, err
 	}
 	return otherActive > 0, nil
@@ -1353,7 +1367,7 @@ func (s *Store) AddInput(ctx context.Context, ticketID string, input Input) (Tic
 			return err
 		}
 		if ticket.State == StatePRReady {
-			if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',resume_from_step='',resume_checkpoint_run='',updated_at=? WHERE id=?`, StateWorking, stamp(now), ticketID); err != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,shipping=NULL,reviewed_head_sha='',reviewed_base_sha='',merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',resume_from_step='',resume_checkpoint_run='',updated_at=? WHERE id=?`, StateWorking, stamp(now), ticketID); err != nil {
 				return err
 			}
 		} else {
@@ -2129,14 +2143,14 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		// again that it started and how it ends. A pull request that merged or
 		// closed is finished with, so the new run opens and counts its own. An
 		// open one stays, so the new run keeps working on it.
-		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',steward_retries=0,resume_from_step=?,resume_checkpoint_run=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, stamp(now), ticketID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,reviewed_head_sha='',reviewed_base_sha='',merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',steward_retries=0,resume_from_step=?,resume_checkpoint_run=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, stamp(now), ticketID); err != nil {
 			return err
 		}
 		if ticket.MergedAt != nil || ticket.PRState == PRMerged || ticket.PRState == PRClosed {
 			previousPR := max(ticket.PreviousPRNumber, ticket.PRNumber)
 			if _, err = tx.ExecContext(ctx, `UPDATE tickets SET previous_pr_number=?,pr_number=NULL,merged_at=NULL,
  merge_sha=COALESCE((SELECT p.merge_sha FROM pending_triggers p JOIN ticket_entries e ON e.source_key=p.source_key WHERE e.ticket_id=tickets.id AND e.kind='request'),''),
- main_verified_at=NULL,main_ci_url='',reviewed_head_sha='',reviewed_base_sha='',pr_opened_at=NULL,first_review_at=NULL,human_reviews=NULL WHERE id=?`, previousPR, ticketID); err != nil {
+ main_verified_at=NULL,main_ci_url='',pr_opened_at=NULL,first_review_at=NULL,human_reviews=NULL WHERE id=?`, previousPR, ticketID); err != nil {
 				return err
 			}
 			// Drop touches from the finished pull request so the next pull

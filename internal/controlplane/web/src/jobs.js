@@ -240,7 +240,7 @@ export const quickFilters = [
 ];
 
 const quickFilterStates = {
-  running: "running",
+  running: "running,verifying",
   done: "done,pr_ready",
   failed: "failed",
   needs_person: "pr_ready,waiting",
@@ -280,6 +280,7 @@ export function paginationOf({ total = 0, offset = 0, count = 0, pageSize = list
 
 export function matchesQuick(ticket, running, quick) {
   if (!quick) return true;
+  if (quick === "running" && ticket.state === "verifying") return true;
   if (quick === "needs_person") return ticket.state === "pr_ready" || ticket.state === "waiting";
   if (quick === "done") return ticket.state === "done" || ticket.state === "pr_ready";
   return jobState(ticket, running) === quick;

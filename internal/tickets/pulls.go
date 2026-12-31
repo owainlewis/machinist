@@ -54,7 +54,8 @@ type PRUpdate struct {
 }
 
 // SetPRState records what GitHub says about a job's pull request. listed is
-// the job as TicketsWithOpenPRs returned it. Merges start verification.
+// the job as TicketsWithOpenPRs returned it. Merges start verification unless
+// the job was cancelled or another job already took over its failed work.
 // Closing a PR ends a pr_ready job and leaves failed jobs failed.
 // For a cancelled job, a merged or closed
 // pull request updates pr_state (and merged_at/reviews if merged) while
@@ -95,7 +96,15 @@ func (s *Store) SetPRState(ctx context.Context, listed Ticket, update PRUpdate) 
 		} else {
 			nextState := ticket.State
 			switch {
-			case update.State == PRMerged && ticket.State != StateCancelled:
+			case update.State == PRMerged && ticket.State == StateFailed:
+				superseded, err := hasOtherActiveIssueTicket(ctx, tx, ticket)
+				if err != nil {
+					return err
+				}
+				if !superseded {
+					nextState = StateVerifying
+				}
+			case update.State == PRMerged && ticket.State == StatePRReady:
 				nextState = StateVerifying
 			case ticket.State == StatePRReady:
 				nextState = StateDone
@@ -262,7 +271,7 @@ func (s *Store) StewardRequeue(ctx context.Context, listed Ticket, request Stewa
 		if err = insertEntry(ctx, tx, ticket.ID, EntryCI, authorMachinist, request.Prompt, nil, now); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',resume_from_step='',resume_checkpoint_run='',steward_retries=steward_retries+1,updated_at=? WHERE id=?`, StateWorking, stamp(now), ticket.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,reviewed_head_sha='',reviewed_base_sha='',merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',resume_from_step='',resume_checkpoint_run='',steward_retries=steward_retries+1,updated_at=? WHERE id=?`, StateWorking, stamp(now), ticket.ID); err != nil {
 			return err
 		}
 		updated, err = loadTicket(ctx, tx, ticket.ID)

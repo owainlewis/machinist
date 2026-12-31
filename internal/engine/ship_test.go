@@ -17,15 +17,16 @@ import (
 
 // fakePull is one pull request on GitHub, as the control plane watches it.
 type fakePull struct {
-	pr       ship.PullRequest
-	checks   []ship.Check
-	checkErr error
-	merged   []string
-	mergeSHA string
-	mergeErr error
-	updated  int
-	looks    int
-	onChecks func()
+	pr            ship.PullRequest
+	checks        []ship.Check
+	checkErr      error
+	protectionErr error
+	merged        []string
+	mergeSHA      string
+	mergeErr      error
+	updated       int
+	looks         int
+	onChecks      func()
 }
 
 func (f *fakePull) PullRequest(context.Context) (ship.PullRequest, error) {
@@ -883,5 +884,5 @@ func TestPRStewardDefersWhenSameScheduleTicketIsWorking(t *testing.T) {
 }
 
 func (f *fakePull) BranchProtection(context.Context, string) (ship.Protection, error) {
-	return ship.Protection{Protected: true, Strict: true, RequiredChecks: []string{"test"}}, nil
+	return ship.Protection{Protected: true, Strict: true, RequiredChecks: []string{"test"}}, f.protectionErr
 }

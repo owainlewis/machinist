@@ -119,8 +119,10 @@ A job looks like this:
 **Alpha API change.** Clients that treated an open pull request as `done` should handle
 `waiting_for_ci` and `needs_you`. Keep polling through `verifying` even when `pr_state` is
 `merged`. Machinist checks the exact merge commit every minute. Pending checks wait.
-A missing required check after 150 seconds, a failed, cancelled or skipped required check,
-a missing merge SHA or a branch without required checks fails the job.
+A missing required check fails the job once 150 seconds have passed and no checks are pending.
+A failed, cancelled or skipped required check, a missing merge SHA or a branch without required
+checks fails the job. Machinist retries temporary GitHub errors and fails the job if it
+cannot read branch protection or commit checks due to a permanent error.
 
 Steps run headless without mid-step Q&A; a job pauses only at an explicit `gate:` step in its
 pipeline. Calling `approve` or `deny` on a job that is not `waiting` returns `409`, cancelling a

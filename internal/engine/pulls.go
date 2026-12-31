@@ -484,16 +484,24 @@ func (e *Engine) verifyMerge(ctx context.Context, job tickets.Ticket) error {
 	if e.PullRequests == nil || e.CommitChecks == nil {
 		return errors.New("GitHub verification unavailable")
 	}
+	lookupFailure := func(err error, reason string) error {
+		var transient *ship.TransientError
+		if ctx.Err() != nil || ghclient.IsTransient(err) || errors.As(err, &transient) {
+			return err
+		}
+		// Only the operation belongs in the tracker comment, not raw GitHub output.
+		return finish(reason)
+	}
 	protection, err := e.PullRequests(job.Repo, job.PRNumber).BranchProtection(ctx, branch)
 	if err != nil {
-		return err
+		return lookupFailure(err, "could not read branch protection")
 	}
 	if !protection.Protected || len(protection.RequiredChecks) == 0 {
 		return finish("no required checks on the target branch")
 	}
 	checks, err := e.CommitChecks(ctx, job.Repo, job.MergeSHA)
 	if err != nil {
-		return err
+		return lookupFailure(err, "could not read checks for the merge commit")
 	}
 	pending := false
 	var missing string
@@ -519,14 +527,20 @@ func (e *Engine) verifyMerge(ctx context.Context, job tickets.Ticket) error {
 			missing = name
 		}
 	}
+	if pending {
+		return nil
+	}
 	if missing != "" {
+		// A required aggregate job may not appear until its dependencies finish.
+		for _, check := range checks {
+			if check.Bucket == "pending" {
+				return nil
+			}
+		}
 		if job.MergedAt != nil && e.now().Sub(*job.MergedAt) < ship.StartGrace {
 			return nil
 		}
 		return finish(fmt.Sprintf("required check %q did not start", missing))
-	}
-	if pending {
-		return nil
 	}
 	return finish("")
 }

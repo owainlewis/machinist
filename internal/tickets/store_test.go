@@ -1979,3 +1979,45 @@ func TestCanonicalIssueDigestAndLegacyRetry(t *testing.T) {
 		t.Fatalf("legacy retry: %+v, %v", got, err)
 	}
 }
+
+func TestLinearAssignmentPrefersCanonicalWorkKey(t *testing.T) {
+	store := openStore(t)
+	ctx := t.Context()
+	createTicket(t, store, "api:linear:eng-474")
+	canonical := createTicket(t, store, "api:linear:zz-id")
+	r := request("linear:zz-id")
+	r.Source, r.LinearIdentifier = "linear", "ENG-474"
+	r.Body = r.Title + "\n\n" + r.Body
+	got, created, err := store.CreateTicket(ctx, r)
+	if err != nil || created || got.ID != canonical.ID {
+		t.Fatalf("canonical assignment = %+v, created %v, err %v", got, created, err)
+	}
+}
+
+func TestLinearIdentifierFollowsActiveSuccessor(t *testing.T) {
+	store := openStore(t)
+	ctx := t.Context()
+	r := request("linear:issue-id")
+	r.Source, r.LinearIdentifier = "linear", "ENG-474"
+	first, _, err := store.CreateTicket(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Cancel(ctx, first.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	r.Source, r.SourceKey = "run", "run:linear:issue-id"
+	next, created, err := store.CreateTicket(ctx, r)
+	if err != nil || !created {
+		t.Fatalf("successor = %+v, %v", next, err)
+	}
+	r.SourceKey = "run:linear:eng-474"
+	got, created, err := store.CreateTicket(ctx, r)
+	if err != nil || created || got.ID != next.ID {
+		t.Fatalf("identifier retry = %+v, created %v, err %v", got, created, err)
+	}
+	r.Body = "different"
+	if _, _, err := store.CreateTicket(ctx, r); !errors.Is(err, ErrPayloadConflict) {
+		t.Fatalf("changed payload = %v", err)
+	}
+}

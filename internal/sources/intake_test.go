@@ -156,6 +156,7 @@ func TestIssueAssignmentJoinsGitHubTrackerAndReplaysSnapshot(t *testing.T) {
 	if err != nil || !created {
 		t.Fatal(err)
 	}
+	github.SetIssue(5, "Edited login issue", "New text after tracker intake")
 	req := AssignRequest{Repo: "owner/repo", RequestID: "r1", IssueNumber: 5}
 	for range 2 {
 		job, created, err := intake.Assign(ctx, req, "alice")

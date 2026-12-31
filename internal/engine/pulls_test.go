@@ -897,3 +897,58 @@ func TestMergeVerificationFailsClosed(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeVerificationWaitsForUpstreamChecks(t *testing.T) {
+	e, github, job := jobWithOpenPR(t)
+	github.pr = PR{Number: 42, Merged: true, MergeSHA: "landed", ChangedAt: e.now().Add(-2 * ship.StartGrace)}
+	e.PullRequests = func(string, int) ship.GitHub { return &fakePull{} }
+	checks := []ship.Check{{Name: "build", Bucket: "pending"}}
+	e.CommitChecks = func(context.Context, string, string) ([]ship.Check, error) { return checks, nil }
+	checkPRs(t, e)
+	checkPRs(t, e)
+	if got := ticketOf(t, e, job.ID); got.State != tickets.StateVerifying {
+		t.Fatalf("required test depends on pending build: %+v", got)
+	}
+	checks[0].Bucket = "pass"
+	checkPRs(t, e)
+	if got := ticketOf(t, e, job.ID); got.State != tickets.StateFailed {
+		t.Fatalf("required test still missing after build: %+v", got)
+	}
+}
+
+func TestMergeVerificationLookupErrors(t *testing.T) {
+	permanent := errors.New("invalid response")
+	for _, tc := range []struct {
+		name                     string
+		protectionErr, checksErr error
+		retry                    bool
+	}{
+		{"protection refused", permanent, nil, false},
+		{"checks refused", nil, permanent, false},
+		{"transient protection", &ship.TransientError{Err: errors.New("temporary")}, nil, true},
+		{"transient checks", nil, &ghclient.Error{Kind: ghclient.ErrorTimeout}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, github, job := jobWithOpenPR(t)
+			github.pr = PR{Number: 42, Merged: true, MergeSHA: "landed"}
+			e.PullRequests = func(string, int) ship.GitHub { return &fakePull{protectionErr: tc.protectionErr} }
+			e.CommitChecks = func(context.Context, string, string) ([]ship.Check, error) { return nil, tc.checksErr }
+			checkPRs(t, e)
+			err := e.CheckPRs(t.Context())
+			got := ticketOf(t, e, job.ID)
+			if tc.retry {
+				if err == nil || got.State != tickets.StateVerifying {
+					t.Fatalf("expected retry, got %+v, %v", got, err)
+				}
+				return
+			}
+			if err != nil || got.State != tickets.StateFailed || got.MainVerifiedAt != nil || got.MainCIURL == "" {
+				t.Fatalf("expected failure, got %+v, %v", got, err)
+			}
+			msg, err := e.Store.LatestMessage(t.Context(), job.ID)
+			if err != nil || !strings.Contains(msg, "landed") || !strings.Contains(msg, got.MainCIURL) {
+				t.Fatalf("failure message = %q, %v", msg, err)
+			}
+		})
+	}
+}
