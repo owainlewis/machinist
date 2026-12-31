@@ -132,6 +132,11 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	linearChanged := linearPollerChanged(prev.config, prev.linear != nil, effectiveConfig, nextLinear != nil)
 	githubIssuesChanged := githubIssuesPollerChanged(prev.config, prev.appKeyHash, prev.githubIssues != nil, effectiveConfig, nextAppKeyHash, nextGitHubIssues != nil)
 
+	if nextGitHubIssues != nil && effectiveConfig.GitHubIssues.PRCommands && (prev.githubIssues == nil || !prev.config.GitHubIssues.PRCommands) {
+		if err := nextGitHubIssues.ResetPRCommands(ctx); err != nil {
+			return ReloadResult{}, fmt.Errorf("start GitHub PR command window: %w", err)
+		}
+	}
 	var tokens engine.TokenMinter
 	var identity engine.IdentityFinder
 	if nextApp != nil {
@@ -451,6 +456,7 @@ func githubIssuesPollerChanged(prevCfg config.Config, prevAppHash [32]byte, prev
 		prev.InProgressLabel != next.InProgressLabel ||
 		!slices.Equal(prev.AllowedUsers, next.AllowedUsers) ||
 		effectiveGitHubIssuesPreset(prevCfg) != effectiveGitHubIssuesPreset(nextCfg) ||
+		prev.PRCommands != next.PRCommands ||
 		prev.Base != next.Base ||
 		!slices.Equal(effectiveGitHubIssuesRepositories(prevCfg), effectiveGitHubIssuesRepositories(nextCfg)) ||
 		prev.PollInterval() != next.PollInterval() ||
@@ -484,6 +490,9 @@ func diffGitHubIssues(prevCfg, nextCfg config.Config) string {
 	}
 	if prev.EffectivePipeline() != next.EffectivePipeline() {
 		fields = append(fields, "pipeline")
+	}
+	if prev.PRCommands != next.PRCommands {
+		fields = append(fields, "pr_commands")
 	}
 	if prev.Base != next.Base {
 		fields = append(fields, "base")

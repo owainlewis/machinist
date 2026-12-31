@@ -311,6 +311,8 @@ func validGitHubRepo(repo string) bool {
 type GitHubIssues struct {
 	// Label is the GitHub label whose application queues a job. Defaults to "machinist".
 	Label string `yaml:"label"`
+	// Accept /machinist commands on pull requests opened by GitHub Issues jobs.
+	PRCommands bool `yaml:"pr_commands"`
 	// InProgressLabel is an optional label added when a job starts and removed
 	// when the job returns, fails, or finishes.
 	InProgressLabel string `yaml:"in_progress_label"`
@@ -677,6 +679,7 @@ func applyGitHubIssuesDefaults(ghIssues GitHubIssues, github GitHub, getenv func
 		ghIssues.Repositories != nil ||
 		ghIssues.Pipeline != "" ||
 		ghIssues.Preset != "" ||
+		ghIssues.PRCommands ||
 		ghIssues.Base != "" ||
 		ghIssues.PollSeconds != 0 ||
 		ghIssues.MaxJobsPerHour != 0

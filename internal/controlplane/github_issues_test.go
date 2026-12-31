@@ -168,6 +168,11 @@ func TestReloadGitHubIssuesEnableUpdateDisableAndRejectInvalid(t *testing.T) {
 	t.Setenv(config.GitHubTokenEnv, "ghp_reload_token")
 	rf := newReloadFixture(t)
 
+	// A previous command window must not survive a period with intake off.
+	previous := time.Unix(1, 0)
+	if err := rf.server.store.SetCursor(t.Context(), "github", "#pr-commands", previous); err != nil {
+		t.Fatal(err)
+	}
 	// 1. Enable github_issues via reload.
 	writeFile(t, rf.configPath, `server:
   listen: 127.0.0.1:0
@@ -184,6 +189,7 @@ github:
 
 github_issues:
   allowed_users: [alice]
+  pr_commands: true
   poll_seconds: 30
   max_jobs_per_hour: 8
 `)
@@ -199,6 +205,9 @@ github_issues:
 		t.Fatalf("reloaded githubIssues poller = %+v", poller)
 	}
 
+	if since, ok, err := rf.server.store.Cursor(t.Context(), "github", "#pr-commands"); err != nil || !ok || !since.After(previous) {
+		t.Fatalf("stale command window: %v, %v", since, err)
+	}
 	// 2. Update github_issues settings via reload.
 	writeFile(t, rf.configPath, `server:
   listen: 127.0.0.1:0
@@ -224,7 +233,7 @@ github_issues:
 	if status != http.StatusOK {
 		t.Fatalf("update reload failed: %d %q", status, errMsg)
 	}
-	if !slices.Contains(res.Changed, "github_issues: updated (label, allowed_users, repositories, poll_seconds, max_jobs_per_hour)") {
+	if !slices.Contains(res.Changed, "github_issues: updated (label, allowed_users, repositories, pr_commands, poll_seconds, max_jobs_per_hour)") {
 		t.Fatalf("changed = %v", res.Changed)
 	}
 	poller = rf.server.state().githubIssues

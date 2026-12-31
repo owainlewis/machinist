@@ -447,7 +447,7 @@ func (p *Poller) Poll(ctx context.Context) error {
 	fmt.Fprintf(p.log(), "machinist: %s: %d assignments, %d jobs started\n", name, len(assignments), started)
 	// A tracker that will not answer about replies must not stop the news
 	// about every job.
-	return errors.Join(p.replies(ctx), p.sync(ctx))
+	return errors.Join(p.replies(ctx), p.pullRequestReplies(ctx), p.sync(ctx))
 }
 
 // repliesCursor keeps how far the tracker's replies have been read, beside
@@ -459,22 +459,32 @@ const repliesCursor = "#replies"
 // of one job's new replies go into one run. A reply to a job that is still
 // running waits, with every reply after it, until the run ends.
 func (p *Poller) replies(ctx context.Context) error {
+	return p.pollReplies(ctx, repliesCursor, time.Time{}, p.Tracker.Replies)
+}
+
+// Separate cursors keep newly enabled comment feeds from replaying older commands.
+func (p *Poller) pollReplies(ctx context.Context, feed string, until time.Time, read func(context.Context, time.Time, time.Time) ([]Reply, error)) error {
 	name := p.Tracker.Name()
-	since, found, err := p.Store.Cursor(ctx, name, repliesCursor)
+	since, found, err := p.Store.Cursor(ctx, name, feed)
 	if err != nil {
 		return err
 	}
-	if !found {
-		return p.Store.SetCursor(ctx, name, repliesCursor, p.clock())
+	if !found || since.IsZero() {
+		return p.Store.SetCursor(ctx, name, feed, p.clock())
 	}
 	// Too many replies at once: ask for a shorter span, so the cursor still
 	// moves forward.
-	var until time.Time
-	replies, err := p.Tracker.Replies(ctx, since, until)
-	for span := p.clock().Sub(since); errors.Is(err, ErrTooManyReplies) && span > time.Second; {
+	end := until
+	if end.IsZero() {
+		end = p.clock()
+	} else if !end.After(since) {
+		return nil
+	}
+	replies, err := read(ctx, since, until)
+	for span := end.Sub(since); errors.Is(err, ErrTooManyReplies) && span > time.Second; {
 		span /= 2
 		until = since.Add(span)
-		replies, err = p.Tracker.Replies(ctx, since, until)
+		replies, err = read(ctx, since, until)
 	}
 	if err != nil {
 		return err
@@ -508,7 +518,7 @@ func (p *Poller) replies(ctx context.Context) error {
 			fmt.Fprintf(p.log(), "machinist: %s reply on job %s ignored: user %q may not start jobs\n", name, ticket.ID, reply.Author)
 		case ticket.State == tickets.StateWorking || ticket.State == tickets.StateWaiting:
 			cursor = minTime(cursor, reply.CreatedAt.Add(-time.Nanosecond))
-			return p.runReplies(ctx, order, batches, first, cursor)
+			return p.runReplies(ctx, feed, order, batches, first, cursor)
 		default:
 			if _, seen := batches[ticket.ID]; !seen {
 				order = append(order, ticket.ID)
@@ -518,13 +528,13 @@ func (p *Poller) replies(ctx context.Context) error {
 		}
 		cursor = maxTime(cursor, reply.CreatedAt)
 	}
-	return p.runReplies(ctx, order, batches, first, cursor)
+	return p.runReplies(ctx, feed, order, batches, first, cursor)
 }
 
 // runReplies runs each job with its replies. A job that cannot run now,
 // because the hourly cap is reached or it was started another way meanwhile,
 // keeps its replies for a later poll: the cursor moves back before them.
-func (p *Poller) runReplies(ctx context.Context, order []string, batches map[string][]tickets.Comment, first map[string]time.Time, cursor time.Time) error {
+func (p *Poller) runReplies(ctx context.Context, feed string, order []string, batches map[string][]tickets.Comment, first map[string]time.Time, cursor time.Time) error {
 	name := p.Tracker.Name()
 	for _, ticketID := range order {
 		wait := func(reason string) {
@@ -546,7 +556,7 @@ func (p *Poller) runReplies(ctx context.Context, order []string, batches map[str
 			fmt.Fprintf(p.log(), "machinist: %s replies ran job %s again\n", name, ticketID)
 		}
 	}
-	return p.Store.SetCursor(ctx, name, repliesCursor, cursor)
+	return p.Store.SetCursor(ctx, name, feed, cursor)
 }
 
 func maxTime(a, b time.Time) time.Time {

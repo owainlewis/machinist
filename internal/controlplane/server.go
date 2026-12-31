@@ -428,6 +428,7 @@ func githubIssuesPoller(machinistConfig config.Config, loaded *factory.Factory, 
 		Token:           token,
 		Repositories:    watched,
 		Label:           ghIssues.EffectiveLabel(),
+		PRCommands:      ghIssues.PRCommands,
 		InProgressLabel: ghIssues.InProgressLabel,
 	}
 	if app != nil {
