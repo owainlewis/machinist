@@ -176,6 +176,16 @@ test("Factory view edit locations collapse to one column on mobile and wrap long
   assert.match(settingsPages, /function FactorySkeleton\(\)/);
 });
 
+test("a job row's link is placed from its title cell, since Safari ignores a positioned table row", async () => {
+  const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  assert.doesNotMatch(styles, /\.jobs (?:tbody )?tr \{[^}]*position: relative;/);
+  assert.match(styles, /\.jobs \.job-title \{[^}]*position: relative;/);
+  assert.doesNotMatch(styles, /\.jobs \.job-title \{[^}]*overflow: hidden;/, "the cell must not clip the link to itself");
+  assert.match(styles, /\.jobs \.job-title a \{[^}]*overflow: hidden; text-overflow: ellipsis;/);
+  assert.match(styles, /\.jobs \.job-title a::after \{[^}]*inset: 0 -100vw 0 0;/);
+  assert.match(styles, /\.jobs-page \.list-card \{ overflow: clip; \}/);
+});
+
 test("board card retry action sits above the stretched title link overlay", async () => {
   const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
   assert.match(styles, /\.board-card \.retry-as-new[^{]*\{[^}]*position: relative;[^}]*z-index: 1;/);
