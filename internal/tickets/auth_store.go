@@ -72,7 +72,8 @@ func ScopeToUserRole(scope string) string {
 		return UserRoleAdmin
 	case ScopeRun:
 		return UserRoleMember
-	case ScopeRead:
+	case ScopeRead, ScopeSubmit:
+		// No human role matches submit. Only token checks grant its writes.
 		return UserRoleViewer
 	default:
 		return UserRoleViewer

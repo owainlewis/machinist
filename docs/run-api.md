@@ -3,6 +3,13 @@
 Any system can start a job with one HTTP call: a tracker, a webhook, a cron job or `curl`.
 Every route needs a token from `machinist token create`.
 
+For an external manager, issue `machinist token create manager --scope submit`.
+This includes `read` access plus starting and cancelling jobs through the run API,
+`/api/v1/tickets` and [MCP](mcp.md). A manager can cancel a waiting job without
+recording a gate decision. Approving, denying, rerunning, editing automations and
+admin routes return `403`. Existing `run` and full operator tokens can still decide
+gates. Give them only to authorized people and revoke any held by managers.
+
 ## Start a job
 
 ```sh
@@ -40,8 +47,8 @@ harness, model and runner labels. Jobs created before payload digests keep the o
 | --- | --- |
 | `GET /machinist/jobs` | Lists the newest jobs. `?repo=owner/name` and `?source=linear` (or `?source=github`) filter them |
 | `GET /machinist/jobs/{id}` | Returns one job, including any direct triggered `children` |
-| `POST /machinist/jobs/{id}/approve` | Approves a job paused at a gate (`state: "waiting"`) so it resumes from the next step. Optional JSON body `{"reason": "..."}` (trimmed, max 1024 bytes). Requires `run` scope (`403` for `read` tokens or `viewer` users); returns `409` if the job is not `waiting` or the gate can no longer be resumed |
-| `POST /machinist/jobs/{id}/deny` | Denies a job paused at a gate (`state: "waiting"`), cancelling it. Optional JSON body `{"reason": "..."}` (trimmed, max 1024 bytes). Requires `run` scope (`403` for `read` tokens or `viewer` users); returns `409` if the job is not `waiting` |
+| `POST /machinist/jobs/{id}/approve` | Approves a job paused at a gate (`state: "waiting"`) so it resumes from the next step. Optional JSON body `{"reason": "..."}` (trimmed, max 1024 bytes). Requires `run` scope (`403` for `read` or `submit` tokens or `viewer` users); returns `409` if the job is not `waiting` or the gate can no longer be resumed |
+| `POST /machinist/jobs/{id}/deny` | Denies a job paused at a gate (`state: "waiting"`), cancelling it. Optional JSON body `{"reason": "..."}` (trimmed, max 1024 bytes). Requires `run` scope (`403` for `read` or `submit` tokens or `viewer` users); returns `409` if the job is not `waiting` |
 | `POST /machinist/jobs/{id}/cancel` | Stops a `queued`, `running`, or `waiting` job. Its pull request stays open |
 | `POST /machinist/jobs/{id}/rerun` | Runs an ended job again, on the same branch, and returns it. Returns `409` while the job is `queued`, `running`, or `waiting` |
 | `DELETE /machinist/jobs/{id}` | Permanently deletes a job and its runs (`204 No Content`). Requires a full operator (`admin`) token; returns `409` while the job is `queued`, `running`, or `waiting` |
@@ -100,6 +107,9 @@ A job looks like this:
 | `cost_usd` | What the job's runs cost in US dollars, added up as runs end. `null` until a run reports a cost. Some harnesses report tokens but no cost |
 | `pr_number`, `pr_state` | The job's pull request, once it has one |
 | `merge_gate_decision`, `merge_gate_risk`, `merge_gate_reason` | The merge gate's judgment (`approve` or `human_review`, risk `low`/`medium`/`high`, and reason), when a merge gate ran. Left out when no merge gate ran |
+| `reviewed_head_sha`, `reviewed_base_sha` | The head and base commits bound to the review, when recorded |
+| `merge_sha` | The landed commit or the parent commit supplied to an `on_merge` job |
+| `main_ci_url`, `main_verified_at` | Link to the merge commit checks or a failed check. The timestamp appears only after successful verification |
 | `created_by` | The token or source that started the job |
 | `created_at` | When the job was made |
 | `updated_at` | When the job last changed: it started running, paused at or left a gate, opened a pull request, ended, or its pull request merged or closed |

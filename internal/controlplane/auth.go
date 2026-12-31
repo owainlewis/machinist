@@ -31,7 +31,7 @@ type Principal struct {
 	Name        string
 	Role        string // "admin", "member", or "viewer"
 	TokenRole   string // raw token role ("", "operator", "runner")
-	TokenScope  string // raw token scope ("", "run", "read")
+	TokenScope  string // raw token scope ("", "run", "submit", "read")
 	GitHubLogin string
 	Email       string
 	DisplayName string
