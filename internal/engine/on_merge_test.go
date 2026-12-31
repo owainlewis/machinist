@@ -120,7 +120,7 @@ func newOnMergeTestEnv(t *testing.T) *onMergeTestEnv {
 				URL:              "https://github.com/owner/repo/pull/42",
 				State:            "OPEN",
 				MergeStateStatus: "CLEAN",
-				HeadRefOid:       "headsha1",
+				HeadRefOid:       "headsha1", BaseRefOid: "base", BaseRefName: "main",
 			},
 			checks:   []ship.Check{{Name: "test", Bucket: "pass"}},
 			mergeSHA: "automerge1111111111111111111111111111111",
@@ -201,7 +201,7 @@ func TestOnMergeAutoMergeFiresOnceAndInjectsMergeSHA(t *testing.T) {
 	if err := env.eng.Complete(ctx, req.RunID, protocol.Completion{
 		State:  tickets.RunSucceeded,
 		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Opened PR #42."},
-		Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "headsha1"},
+		Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "headsha1", ReviewHeadSHA: "headsha1", ReviewBaseSHA: "base"},
 	}); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
@@ -307,7 +307,7 @@ func TestOnMergeAutoMergeFallsBackToFindPRWhenLookMergeSHAEmpty(t *testing.T) {
 	if err := env.eng.Complete(ctx, req.RunID, protocol.Completion{
 		State:  tickets.RunSucceeded,
 		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Opened PR #42."},
-		Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "headsha1"},
+		Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "headsha1", ReviewHeadSHA: "headsha1", ReviewBaseSHA: "base"},
 	}); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
@@ -573,7 +573,7 @@ func TestOnMergeTransientFailureAndRestartRecovery(t *testing.T) {
 		if err := env.eng.Complete(ctx, req.RunID, protocol.Completion{
 			State:  tickets.RunSucceeded,
 			Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Opened PR #42."},
-			Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "headsha1"},
+			Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "headsha1", ReviewHeadSHA: "headsha1", ReviewBaseSHA: "base"},
 		}); err != nil {
 			t.Fatalf("Complete: %v", err)
 		}
@@ -810,4 +810,8 @@ func TestOnMergeInheritedNonEmptyDefaultRejectsEmptyAndDeliversDefault(t *testin
 	if err != nil || len(children) != 1 || children[0].Agent != "deploy" || children[0].Vars["environment"] != "staging" {
 		t.Fatalf("children = %+v (err=%v), want 1 deploy child with environment=staging", children, err)
 	}
+}
+
+func (f *onMergeFakePull) BranchProtection(context.Context, string) (ship.Protection, error) {
+	return ship.Protection{Protected: true, Strict: true, RequiredChecks: []string{"test"}}, nil
 }

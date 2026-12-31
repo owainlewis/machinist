@@ -280,7 +280,7 @@ func TestWebhookForHandedOverPullRequest(t *testing.T) {
 	t.Run("auto-merged PR never notifies", func(t *testing.T) {
 		spy := newWebhookSpy(t, http.StatusOK)
 		notifier := NewWebhookNotifier(spy.server.URL, "https://machinist.example.com", io.Discard)
-		e, pull, _ := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+		e, pull, _ := handedOver(t, true, reviewedShip("sha1"))
 		e.Notify = notifier
 
 		// Pending check: no notification.
@@ -307,14 +307,14 @@ func TestWebhookForHandedOverPullRequest(t *testing.T) {
 		e.AutoMerge = false
 		withPR(e)
 		pull := &fakePull{
-			pr:     ship.PullRequest{Number: 42, URL: "https://github.com/owner/repo/pull/42", State: "OPEN", MergeStateStatus: "CLEAN", HeadRefOid: "sha1"},
+			pr:     ship.PullRequest{Number: 42, URL: "https://github.com/owner/repo/pull/42", State: "OPEN", MergeStateStatus: "CLEAN", HeadRefOid: "sha1", BaseRefOid: "base", BaseRefName: "main"},
 			checks: []ship.Check{{Name: "test", Bucket: "pending"}},
 		}
 		e.PullRequests = func(string, int) ship.GitHub { return pull }
 		ticket := newPrivateTicket(t, e, "Review me")
 		run := assignRun(t, e)
 		completion := succeed(protocol.OutcomeNoChange, "Waiting on checks")
-		completion.Ship = &protocol.Ship{Verdict: ship.Accepted}
+		completion.Ship = reviewedShip("sha1")
 		if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
 			t.Fatal(err)
 		}
@@ -342,7 +342,7 @@ func TestWebhookForHandedOverPullRequest(t *testing.T) {
 	t.Run("failed check notifies once as failed", func(t *testing.T) {
 		spy := newWebhookSpy(t, http.StatusOK)
 		notifier := NewWebhookNotifier(spy.server.URL, "https://machinist.example.com", io.Discard)
-		e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+		e, pull, ticket := handedOver(t, true, reviewedShip("sha1"))
 		e.Notify = notifier
 
 		pull.checks = []ship.Check{{Name: "test", Bucket: "fail", Link: "https://ci.example.test/secret"}}

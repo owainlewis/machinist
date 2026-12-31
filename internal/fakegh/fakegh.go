@@ -43,10 +43,11 @@ case "$1 $2" in
   *--json*)
     state=$(sed -n 's/.*"number":'"$number"',"state":"\([A-Z]*\)".*/\1/p' "$file")
     merge_sha=$(sed -n 's/.*"mergeCommit":{"oid":"\([^"]*\)"}.*/\1/p' "$file")
+    base=$(show "$dir/base-$number" main)
     if [ "$state" = MERGED ] && [ -n "$merge_sha" ]; then
-      printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"fakehead","mergeCommit":{"oid":"%%s"}}\n' "$number" "$number" "$state" "$merge_sha"
+      printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"fakehead","baseRefName":"%%s","baseRefOid":"fakebase","mergeCommit":{"oid":"%%s"}}\n' "$number" "$number" "$state" "$base" "$merge_sha"
     else
-      printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"fakehead","mergeCommit":null}\n' "$number" "$number" "$state"
+      printf '{"number":%%s,"url":"https://github.com/owner/repo/pull/%%s","state":"%%s","mergeStateStatus":"CLEAN","headRefOid":"fakehead","baseRefName":"%%s","baseRefOid":"fakebase","mergeCommit":null}\n' "$number" "$number" "$state" "$base"
     fi;;
   *) echo "https://github.com/owner/repo/pull/$number";;
   esac
@@ -59,7 +60,7 @@ case "$1 $2" in
 "pr create")
   number=$(cat "$dir/next-pr")
   echo $((number + 1)) > "$dir/next-pr"
-  while [ $# -gt 0 ]; do if [ "$1" = --body-file ]; then cp "$2" "$dir/pr-body-$number"; fi; shift; done
+  while [ $# -gt 0 ]; do if [ "$1" = --base ]; then echo "$2" > "$dir/base-$number"; fi; if [ "$1" = --body-file ]; then cp "$2" "$dir/pr-body-$number"; fi; shift; done
   branch=$(git branch --show-current)
   printf '[{"number":%%s,"state":"OPEN","isCrossRepository":false}]' "$number" > "$dir/prlist-$(printf %%s "$branch" | tr / _)"
   cp "$dir/open-pr" "$dir/pr-$number"
@@ -127,6 +128,8 @@ case "$method $endpoint" in
 "GET repos/"*"/pulls/"*"/reviews"*)
   number=$(printf %%s "$endpoint" | sed -n 's/.*pulls\/\([0-9]*\)\/reviews.*/\1/p')
   show "$dir/reviews-$number" '[[]]';;
+"GET repos/"*"/rules/branches/"*) show "$dir/rules" '[[]]';;
+"GET repos/"*"/branches/"*"/protection") show "$dir/protection" '{"required_status_checks":{"strict":true,"contexts":["test"]},"enforce_admins":{"enabled":true}}';;
 "GET repos/"*"/branches/"*) show "$dir/branch" '{"protected":true}';;
 "GET repos/"*"/commits/"*)
   sha=${endpoint##*/}
@@ -267,6 +270,13 @@ func (g *GitHub) SetAccess(protected, admin bool) {
 	g.t.Helper()
 	g.write("branch", map[string]bool{"protected": protected})
 	g.write("repository", map[string]any{"default_branch": "main", "permissions": map[string]bool{"admin": admin}})
+}
+
+// SetProtection sets the paginated ruleset and classic protection responses.
+func (g *GitHub) SetProtection(rules, classic string) {
+	g.t.Helper()
+	g.writeText("rules", rules)
+	g.writeText("protection", classic)
 }
 
 // SetRepository sets what the repository's API answer holds, such as its

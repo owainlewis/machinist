@@ -832,7 +832,7 @@ func TestScorerStaleEvidenceInvalidOutputTimeoutCancellationAndStorageFailure(t 
 				if err := eng.Complete(ctx, req.RunID, protocol.Completion{
 					State:  tickets.RunSucceeded,
 					Report: &protocol.Report{Outcome: protocol.OutcomePRReady, Summary: "Opened PR #77."},
-					Ship:   &protocol.Ship{WithoutReview: true, Head: "head1"},
+					Ship:   reviewedShip("head1"),
 				}); err != nil {
 					t.Fatalf("Complete parent failed: %v", err)
 				}
@@ -857,7 +857,7 @@ type fakeShipGH struct {
 }
 
 func (f *fakeShipGH) PullRequest(context.Context) (ship.PullRequest, error) {
-	return ship.PullRequest{Number: 77, State: "OPEN", MergeStateStatus: "CLEAN", HeadRefOid: "head1"}, nil
+	return ship.PullRequest{Number: 77, State: "OPEN", MergeStateStatus: "CLEAN", HeadRefOid: "head1", BaseRefOid: "base", BaseRefName: "main"}, nil
 }
 
 func (f *fakeShipGH) Checks(context.Context) ([]ship.Check, error) {
@@ -893,4 +893,8 @@ func execSQLite(t *testing.T, dbPath, query string, args ...any) {
 	if _, err := db.Exec(query, args...); err != nil {
 		t.Fatalf("exec %q: %v", query, err)
 	}
+}
+
+func (f *fakeShipGH) BranchProtection(context.Context, string) (ship.Protection, error) {
+	return ship.Protection{Protected: true, Strict: true, RequiredChecks: []string{"test"}}, nil
 }

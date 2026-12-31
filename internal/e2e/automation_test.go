@@ -39,7 +39,7 @@ func TestAutomationRunsTheDefaultPreset(t *testing.T) {
 	if ticket.Source != "schedule:tidy-readme" || ticket.Agent != "default" {
 		t.Fatalf("ticket = %+v", ticket)
 	}
-	s.waitForState(t, ticket.ID, tickets.StateDone)
+	s.waitForState(t, ticket.ID, tickets.StatePRReady)
 	if view := s.job(t, ticket.ID); view.PRNumber == 0 {
 		t.Fatalf("job = %+v", view)
 	}

@@ -3,6 +3,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -818,7 +819,13 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			transition.FirstPR = e.firstPR(ticket, pr.Number)
 		}
 		if transition.State == tickets.StatePRReady && completion.Ship != nil {
-			transition.Shipping = e.startWatch(*completion.Ship)
+			watch := ship.NewWatch(e.autoMerge(), *completion.Ship, e.now())
+			// Older runners can promise a merge that the control plane forbids.
+			if watch.Hold != "" && watch.Hold != completion.Ship.Hold {
+				transition.Message = fmt.Sprintf("Left open: %s. https://github.com/%s/pull/%d", watch.Hold, ticket.Repo, transition.PRNumber)
+			}
+			body, _ := json.Marshal(watch)
+			transition.Shipping = string(body)
 		}
 		if completion.Ship != nil && (transition.State == tickets.StatePRReady || transition.State == tickets.StateDone) {
 			transition.MergeGate = mergeGateOf(*completion.Ship)

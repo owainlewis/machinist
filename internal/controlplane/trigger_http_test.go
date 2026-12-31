@@ -445,7 +445,7 @@ func TestOnMergeControlPlaneFakeGHCapturesMergeSHA(t *testing.T) {
 	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+runReq.RunID+"/complete", f.token, protocol.Completion{
 		State:  tickets.RunSucceeded,
 		Report: &protocol.Report{Outcome: protocol.OutcomeNoChange, Summary: "Opened PR #7."},
-		Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "fakehead"},
+		Ship:   &protocol.Ship{Verdict: ship.Accepted, Head: "fakehead", ReviewHeadSHA: "fakehead", ReviewBaseSHA: "fakebase"},
 	}); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("complete status = %d: %s", resp.StatusCode, body)
 	}

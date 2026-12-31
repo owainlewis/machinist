@@ -33,9 +33,11 @@ type Finding struct {
 
 // Review is what the review step wrote.
 type Review struct {
-	Verdict  string    `json:"verdict"`
-	Summary  string    `json:"summary"`
-	Findings []Finding `json:"findings"`
+	ReviewHeadSHA string    `json:"review_head_sha,omitempty"`
+	ReviewBaseSHA string    `json:"review_base_sha,omitempty"`
+	Verdict       string    `json:"verdict"`
+	Summary       string    `json:"summary"`
+	Findings      []Finding `json:"findings"`
 }
 
 // ErrNoReview means the control directory has no review.json.

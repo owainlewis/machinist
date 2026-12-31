@@ -292,7 +292,7 @@ func TestCheckPRsStopsEarlyOnRateLimit(t *testing.T) {
 }
 
 func TestFailedJobWithOpenPRMergedByHumanTransitionsToDone(t *testing.T) {
-	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+	e, pull, ticket := handedOver(t, true, reviewedShip("sha1"))
 	github := &githubPRs{pr: PR{Number: 42}}
 	e.FindPR = github.find
 
@@ -346,7 +346,7 @@ func TestFailedJobWithOpenPRMergedByHumanTransitionsToDone(t *testing.T) {
 }
 
 func TestFailedJobWithOpenPRClosedByHumanStaysFailed(t *testing.T) {
-	e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+	e, pull, ticket := handedOver(t, true, reviewedShip("sha1"))
 	github := &githubPRs{pr: PR{Number: 42}}
 	e.FindPR = github.find
 
@@ -396,7 +396,7 @@ func TestCancelledJobWithOpenPRReconcilesMergedAndClosedWithoutAutoMerge(t *test
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+			e, pull, ticket := handedOver(t, true, reviewedShip("sha1"))
 			github := &githubPRs{pr: PR{Number: 42}}
 			e.FindPR = github.find
 			pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
@@ -464,14 +464,13 @@ func TestFailedAndCancelledJobsWithOpenPRNeverRunShipOrSteward(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, pull, ticket := handedOver(t, true, &protocol.Ship{Verdict: ship.Accepted})
+			e, pull, ticket := handedOver(t, true, reviewedShip("sha1"))
 			github := &githubPRs{pr: PR{Number: 42}}
 			e.FindPR = github.find
 
 			tc.setup(t, e, pull, ticket)
 
-			// Enable PR Steward and set up conditions that would trigger Merge,
-			// UpdateBranch, and Steward on a pr_ready job.
+			// A failed check would trigger PR Steward on an active, unheld job.
 			e.StewardRetries = 2
 			github.calls = 0
 			pull.looks = 0

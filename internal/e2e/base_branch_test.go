@@ -56,7 +56,7 @@ case "$*" in
   echo '{"decision":"approve","risk":"low","reason":"Low-risk change against target base branch."}' > "$MACHINIST_DIR/merge-gate.json"
   exit 0;;
 esac
-cat > /dev/null
+` + fakeLaterSteps(output) + `cat > /dev/null
 printf '%s|%s\n' "$MACHINIST_BASE_BRANCH" "$MACHINIST_BASE_REF" > ` + output + `/base-env
 test -f batch.txt
 if [ -f work.txt ]; then
@@ -73,11 +73,12 @@ echo '{"type":"result","subtype":"success","num_turns":1,"duration_ms":100,"tota
 }
 
 func TestEndToEndCustomBaseBranchCheckoutPublishMergeGateAndRerun(t *testing.T) {
-	s := startWith(t, options{claude: customBaseClaudeScript, github: "  auto_merge: true\n"})
+	s := startWith(t, options{claude: customBaseClaudeScript, factory: installReviewPipeline, github: "  auto_merge: true\n"})
 	seedCustomBaseBranch(t, s.remote)
 
 	status, body := s.call(t, http.MethodPost, "/machinist/run", map[string]any{
 		"key":         "e2e:custom-base",
+		"preset":      "with-review",
 		"base_branch": "feature/batch",
 		"vars":        map[string]string{"repo": "owner/repo"},
 		"prompt":      "Add work on feature/batch",
@@ -145,6 +146,9 @@ func TestEndToEndCustomBaseBranchCheckoutPublishMergeGateAndRerun(t *testing.T) 
 
 	// Verify gh pr create passed --base feature/batch.
 	calls := s.github.Calls()
+	if !strings.Contains(strings.Join(calls, " "), "rules/branches/feature%2Fbatch") {
+		t.Fatalf("custom base rules were not checked: %v", calls)
+	}
 	if !slices.ContainsFunc(calls, func(line string) bool {
 		return strings.Contains(line, "pr create") && strings.Contains(line, "--base feature/batch")
 	}) {

@@ -42,7 +42,7 @@ func TestReadGateValidation(t *testing.T) {
 }
 
 func TestMergeWithLowRiskApprovedGateCommentsAndAllowsAutoMerge(t *testing.T) {
-	directory := control(t, accepted)
+	directory := control(t, acceptedAt("sha1"))
 	reason := "Small unit test addition with no production logic changes."
 	writeGate(t, directory, `{"decision":"approve","risk":"low","reason":"`+reason+`"}`)
 	gh := &stepGH{state: "OPEN"}
@@ -50,8 +50,8 @@ func TestMergeWithLowRiskApprovedGateCommentsAndAllowsAutoMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := protocol.Ship{
-		Verdict:           Accepted,
-		Head:              "sha1",
+		Verdict: Accepted,
+		Head:    "sha1", ReviewHeadSHA: "sha1", ReviewBaseSHA: "base",
 		MergeGateDecision: GateApprove,
 		MergeGateRisk:     RiskLow,
 		MergeGateReason:   reason,
@@ -136,7 +136,7 @@ func TestBlockerEnforcesMergeGateFields(t *testing.T) {
 	}{
 		{
 			name:    "low risk approve allows auto-merge",
-			request: protocol.Ship{Verdict: Accepted, MergeGateDecision: GateApprove, MergeGateRisk: RiskLow, MergeGateReason: "Safe."},
+			request: protocol.Ship{Verdict: Accepted, Head: "sha1", ReviewHeadSHA: "sha1", ReviewBaseSHA: "base", MergeGateDecision: GateApprove, MergeGateRisk: RiskLow, MergeGateReason: "Safe."},
 			want:    "",
 		},
 		{
@@ -164,7 +164,7 @@ func TestBlockerEnforcesMergeGateFields(t *testing.T) {
 }
 
 func TestMergeStopsCommentingAfterApproval(t *testing.T) {
-	dir := control(t, accepted)
+	dir := control(t, acceptedAt("8f5a0ab123456"))
 	writeGate(t, dir, `{"decision":"approve","risk":"low","reason":"Scoped hardening with unit tests."}`)
 	gh := &stepGH{state: "OPEN", head: "8f5a0ab123456"}
 
@@ -179,6 +179,9 @@ func TestMergeStopsCommentingAfterApproval(t *testing.T) {
 	// Simulate an unrelated comment and a PR Steward rebase pushing a new commit.
 	gh.comments = append(gh.comments, prComment{Body: "CI check passed."})
 	gh.head = "e976d43567890"
+	if err := os.WriteFile(filepath.Join(dir, ReviewFile), []byte(acceptedAt(gh.head)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	gh.calls = nil
 	writeGate(t, dir, `{"decision":"approve","risk":"low","reason":"Clean merge conflict resolution with tests passing."}`)
 	if err := Merge(t.Context(), MergeOptions{Control: dir, Branch: "machinist/t_1", AutoMerge: true, RequireGate: true, GH: gh.run}); err != nil {
@@ -239,7 +242,7 @@ func TestMergeCommentsWhenOutcomeChangesOrHeldPRUpdates(t *testing.T) {
 	})
 
 	t.Run("held PR upgraded to approved posts once then stops", func(t *testing.T) {
-		dir := control(t, accepted)
+		dir := control(t, acceptedAt("e976d43"))
 		gh := &stepGH{
 			state: "OPEN",
 			head:  "e976d43",
@@ -257,6 +260,9 @@ func TestMergeCommentsWhenOutcomeChangesOrHeldPRUpdates(t *testing.T) {
 
 		// Subsequent approved commit stops commenting.
 		gh.head = "faecd2f"
+		if err := os.WriteFile(filepath.Join(dir, ReviewFile), []byte(acceptedAt(gh.head)), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		if err := Merge(t.Context(), MergeOptions{Control: dir, Branch: "machinist/t_1", AutoMerge: true, RequireGate: true, GH: gh.run}); err != nil {
 			t.Fatal(err)
 		}
@@ -293,7 +299,7 @@ func TestMergeCommentsWhenOutcomeChangesOrHeldPRUpdates(t *testing.T) {
 	})
 
 	t.Run("minimized prior approval does not suppress new approval", func(t *testing.T) {
-		dir := control(t, accepted)
+		dir := control(t, acceptedAt("e976d43"))
 		writeGate(t, dir, `{"decision":"approve","risk":"low","reason":"Safe."}`)
 		gh := &stepGH{
 			state: "OPEN",

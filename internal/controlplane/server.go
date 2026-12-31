@@ -518,8 +518,7 @@ type pullRequest struct {
 }
 
 func (p pullRequest) PullRequest(ctx context.Context) (ship.PullRequest, error) {
-	found, err := p.client.PullRequest(ctx, p.repository, p.number)
-	return ship.PullRequest(found), err
+	return p.client.PullRequest(ctx, p.repository, p.number)
 }
 
 func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
@@ -527,11 +526,12 @@ func (p pullRequest) Checks(ctx context.Context) ([]ship.Check, error) {
 	if ghclient.IsCheckAccessDenied(err) {
 		return nil, fmt.Errorf("%w: %w", ship.ErrCheckAccessDenied, err)
 	}
-	checks := make([]ship.Check, len(found))
-	for i, check := range found {
-		checks[i] = ship.Check(check)
-	}
-	return checks, err
+	return found, err
+}
+
+func (p pullRequest) BranchProtection(ctx context.Context, branch string) (ship.Protection, error) {
+	protection, err := p.client.BranchProtection(ctx, p.repository, branch)
+	return protection, githubAnswer(err)
 }
 
 func (p pullRequest) Merge(ctx context.Context, head string) (string, error) {
@@ -539,11 +539,7 @@ func (p pullRequest) Merge(ctx context.Context, head string) (string, error) {
 	return sha, githubAnswer(err)
 }
 
-func (p pullRequest) UpdateBranch(ctx context.Context) error {
-	return githubAnswer(p.client.UpdateBranch(ctx, p.repository, p.number))
-}
-
-// githubAnswer turns a ghclient failure from Merge or UpdateBranch into either
+// githubAnswer turns a ghclient failure from Merge or BranchProtection into either
 // a ship.TransientError (so the watcher keeps waiting and retries) or GitHub's
 // refusal message, which the person reads in why their pull request stays open.
 func githubAnswer(err error) error {

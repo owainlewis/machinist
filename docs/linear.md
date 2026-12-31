@@ -229,7 +229,7 @@ Machinist writes to Linear itself. The agent gets no Linear access.
   own, are ignored.
 - **Cancel.** If someone removes Machinist as the issue's delegate and it is not the
   assignee either, or moves the issue out of every started state, Machinist cancels the job
-  (whether running or waiting at a gate) on the next poll. Moving it to another started state,
+  on the next poll while it runs, waits at a gate or watches CI. Moving it to another started state,
   such as **In Review**, does not.
 
 Each of these happens once per job. If a write to Linear fails, the next poll tries again.

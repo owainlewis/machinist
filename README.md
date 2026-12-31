@@ -119,10 +119,9 @@ OS user; see [Security](SECURITY.md) before using real team repositories.
    Otherwise correct or close it without merging.
 
    After that first result, use the [factory readiness checklist](docs/factory-standard.md)
-   before turning on automatic merging. With auto-merge enabled and an eligible low-risk
-   verdict, Machinist hands off the PR to the control plane; it waits for passing checks and
-   confirms the merge, or records why the job needs attention. GitHub branch protection
-   still decides what is allowed to merge.
+   before turning on automatic merging. The default pipeline leaves the PR open even when
+   auto-merge is enabled. Pipelines with a review step must meet the
+   [merge requirements](docs/factory.md#automatic-merge-requirements).
 
 **What was installed?** Commit the configuration and factory files to a repository you
 control, not the private state or credentials. Run commands from the configuration directory
@@ -202,13 +201,14 @@ and `server.public_url` in `config.yaml` to send a Slack-compatible webhook when
 person or fails.
 
 Every job uses the `default` pipeline unless it names another: `checkout`, `implement`,
-`publish`, `merge-gate`, and `merge`. When `github.auto_merge` is `true`
-(the default), a pull request merges once its checks pass and `merge-gate` marks it `low` risk
-(opt-in pipelines such as [`cross-model-review.yaml`](examples/pipelines/cross-model-review.yaml)
-add separate `review` and `revise` steps on a second model family). Medium- or high-risk pull
-requests stay open in **Review** for a person. Auto-merging pull requests waiting on checks show `Waiting for CI`. If CI fails
-or a parallel merge causes a conflict, **PR Steward** starts a fix run on the same branch up to
-`github.steward_retries` times (default `2`), without overwriting human commits. Commit
+`publish`, `merge-gate`, and `merge`. The default pipeline posts a risk assessment and
+leaves the pull request open for a person. Auto-merge requires `github.auto_merge: true`,
+an accepted review tied to the current head and base commits, and passing required checks.
+The target branch must enforce up-to-date checks. Pull requests that require a merge queue
+stay open. The merge gate must approve the change as low risk when configured.
+On unheld PRs with failed checks or merge conflicts, **PR Steward** starts a fix run
+on the same branch up to `github.steward_retries` times (default `2`), without
+overwriting human commits. Commit
 `.machinist/merge-policy.md` to a repository's default branch to override
 `factory/prompts/merge-policy.md`. Set `github.auto_merge: false` for **observe mode**:
 `merge-gate` still comments its verdict on every pull request, and leaves every pull request
@@ -247,9 +247,8 @@ and self-reviewing its diff in `implement`), opens one pull request in `publish`
 `merge-gate` without GitHub credentials to judge risk against `.machinist/merge-policy.md` on the
 default branch (or `factory/prompts/merge-policy.md`). Then `machinist merge --without-review --require-gate`
 posts the merge-gate comment and hands the pull request to the control plane, so the runner does
-not wait on CI. The control plane merges it only when `github.auto_merge` is `true`, `merge-gate`
-approved it as `low` risk, and all checks pass (opt-in pipelines such as `cross-model-review.yaml`
-also run `review` and `revise` and enforce `review.json`). That merge rule is Go code, not an agent. How
+not wait on CI. The control plane still records failed checks. Pipelines that include
+a separate review must supply both reviewed commit SHAs to qualify for automatic merging. How
 the pull request is written is in `factory/agents/publish.md`. Branch protection still decides
 what can merge. See [Security](SECURITY.md).
 

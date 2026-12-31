@@ -600,8 +600,9 @@ func TestTrustedScorerBoundary_SuccessLeavesParentUnchanged(t *testing.T) {
 	s := startWith(t, options{
 		claude: builderClaudeWithCodeChange,
 		factory: func(t *testing.T, directory string) {
+			installReviewPipeline(t, directory)
 			setPipeline(t, directory, "deploy", "description: Downstream deploy.\nsteps:\n  - name: deploy\n    run: echo deployed > \"$MACHINIST_DIR/result.md\"\n")
-			setPipeline(t, directory, "scored", "description: Default with on_merge deploy.\nextends: default\non_merge:\n  - preset: deploy\n")
+			setPipeline(t, directory, "scored", "description: Default with on_merge deploy.\nextends: with-review\non_merge:\n  - preset: deploy\n")
 		},
 	})
 	// Hold CI pending until we record the real squash commit SHA on main.

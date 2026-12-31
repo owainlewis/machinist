@@ -119,7 +119,7 @@ func fakeLaterSteps(output string) string {
   verdict=accepted; [ -f ` + output + `/verdict ] && verdict=$(cat ` + output + `/verdict)
   if [ -s ` + output + `/verdicts ]; then verdict=$(head -n 1 ` + output + `/verdicts); sed -i.bak 1d ` + output + `/verdicts; fi
   echo "$verdict" >> ` + output + `/reviews
-  echo "{\"verdict\":\"$verdict\",\"summary\":\"Looks right.\",\"findings\":[]}" > "$MACHINIST_DIR/review.json"
+  echo "{\"verdict\":\"$verdict\",\"review_head_sha\":\"fakehead\",\"review_base_sha\":\"fakebase\",\"summary\":\"Looks right.\",\"findings\":[]}" > "$MACHINIST_DIR/review.json"
   exit 0;;
 *"Your step is to address the review"*)
   cat > /dev/null
@@ -462,8 +462,8 @@ func (s *system) job(t *testing.T, id string) jobView {
 	return view
 }
 
-// The whole path: a run request, the shipped default preset and a pull request,
-// in one run that never waits for a person.
+// The default factory opens a PR and watches CI. Its low-risk gate alone
+// cannot authorize a merge.
 func TestRunOpensAPullRequestInOneGo(t *testing.T) {
 	s := start(t)
 	status, body := s.call(t, http.MethodPost, "/machinist/run", map[string]any{
@@ -474,7 +474,12 @@ func TestRunOpensAPullRequestInOneGo(t *testing.T) {
 		t.Fatalf("status = %d: %s", status, body)
 	}
 
-	finished := s.waitForState(t, created.ID, tickets.StateDone)
+	finished := s.waitForState(t, created.ID, tickets.StatePRReady)
+	eventually(t, "default PR left open after CI", func() bool {
+		got, err := s.store.Ticket(t.Context(), created.ID)
+		return err == nil && got.State == tickets.StatePRReady && got.Shipping == ""
+	})
+	// The run API maps both pr_ready and done to "done".
 	if view := s.job(t, created.ID); view.State != "done" || view.PRNumber != 7 || view.MergeGateDecision != "approve" || view.MergeGateRisk != "low" || view.MergeGateReason != "Low-risk change covered by tests." {
 		t.Fatalf("job = %+v", view)
 	}
@@ -535,11 +540,11 @@ func TestRunOpensAPullRequestInOneGo(t *testing.T) {
 	if body := s.github.PRBody(7); !strings.Contains(body, "## Summary") || !strings.Contains(body, "## Assumptions") || !strings.Contains(body, "Used Postgres") {
 		t.Fatalf("PR body:\n%s", body)
 	}
-	if merged := s.github.Merged(); len(merged) != 1 || merged[0] != "7" {
+	if merged := s.github.Merged(); len(merged) != 0 {
 		t.Fatalf("merged = %v", merged)
 	}
-	if figures, err := s.store.TicketFigures(t.Context(), created.ID); err != nil || !figures.Merged {
-		t.Fatalf("a job that merged its own PR was not counted as merged: %+v, %v", figures, err)
+	if figures, err := s.store.TicketFigures(t.Context(), created.ID); err != nil || figures.Merged {
+		t.Fatalf("default PR was counted as merged: %+v, %v", figures, err)
 	}
 	for _, call := range s.github.Calls() {
 		if strings.Contains(call, "--draft") {
@@ -547,7 +552,7 @@ func TestRunOpensAPullRequestInOneGo(t *testing.T) {
 		}
 	}
 	entries, err := s.store.Entries(t.Context(), created.ID)
-	if err != nil || entries[len(entries)-1].Body != "Merged: https://github.com/owner/repo/pull/7" {
+	if err != nil || !strings.Contains(entries[len(entries)-1].Body, "--without-review") {
 		t.Fatalf("entries = %+v, err = %v", entries, err)
 	}
 	if status, _ := s.call(t, http.MethodPost, "/machinist/jobs/"+created.ID+"/input", map[string]string{"text": "Use Postgres"}); status == http.StatusOK {
@@ -627,6 +632,9 @@ func TestARevisedChangeMergesOnlyAfterAFreshReview(t *testing.T) {
 			if len(reviews) != test.wantReviews || (test.wantRevised && reviews[1] != "revised") {
 				t.Fatalf("reviews = %v, want %d entries (revised=%v)", reviews, test.wantReviews, test.wantRevised)
 			}
+			if test.merged && !strings.Contains(strings.Join(s.github.Calls(), " "), "--match-head-commit fakehead") {
+				t.Fatal("missing expected-head guard")
+			}
 			if merged := len(s.github.Merged()) == 1; merged != test.merged {
 				t.Fatalf("merged = %v, want %v", s.github.Merged(), test.merged)
 			}
@@ -656,9 +664,9 @@ func TestAFailedCheckFailsTheJob(t *testing.T) {
 // When a PR fails CI and PR Steward is enabled, Machinist automatically
 // requeues a follow-up run on the same branch and merges once checks turn green.
 func TestPRStewardRetriesAFailedCheckAndMerges(t *testing.T) {
-	s := startWith(t, options{claude: claudeScript})
+	s := startWith(t, options{claude: claudeScript, factory: installReviewPipeline})
 	s.github.SetChecks([]map[string]string{{"name": "test", "bucket": "fail", "link": "https://ci.example.test/2"}})
-	ticket := s.createTicket(t)
+	ticket := s.createTicketWithPipeline(t, "with-review")
 	eventually(t, "steward requeue", func() bool {
 		got, err := s.store.Ticket(t.Context(), ticket.ID)
 		return err == nil && got.StewardRetries == 1
@@ -690,9 +698,9 @@ func TestPRStewardRetriesAFailedCheckAndMerges(t *testing.T) {
 // runner slot is free while CI runs. The control plane merges the pull
 // request once its checks pass.
 func TestTheRunnerIsFreeWhileChecksRun(t *testing.T) {
-	s := startWith(t, options{claude: claudeScript})
+	s := startWith(t, options{claude: claudeScript, factory: installReviewPipeline})
 	s.github.SetChecks([]map[string]string{{"name": "test", "bucket": "pending", "link": "https://ci.example.test/1"}})
-	ticket := s.createTicket(t)
+	ticket := s.createTicketWithPipeline(t, "with-review")
 	s.waitForState(t, ticket.ID, tickets.StatePRReady)
 	runs, err := s.store.Runs(t.Context(), ticket.ID)
 	if err != nil || len(runs) != 1 || runs[0].Status != tickets.RunSucceeded || runs[0].Report.Summary != "Merges once its checks pass: https://github.com/owner/repo/pull/7" {
@@ -801,11 +809,11 @@ func TestAJobThatNeedsNoChangeIsDoneWithoutAPullRequest(t *testing.T) {
 // A pull request rejected by the merge gate gets a judgment comment on GitHub
 // and stays open for human review even when auto-merge is on and code review accepted.
 func TestMergeGateCommentsAndHoldsHighRiskPullRequest(t *testing.T) {
-	s := startWith(t, options{claude: claudeScript})
+	s := startWith(t, options{claude: claudeScript, factory: installReviewPipeline})
 	if err := os.WriteFile(filepath.Join(s.output, "gate"), []byte(`{"decision":"human_review","risk":"high","reason":"Adds a destructive SQL database migration."}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ticket := s.createTicket(t)
+	ticket := s.createTicketWithPipeline(t, "with-review")
 	held := s.waitForState(t, ticket.ID, tickets.StatePRReady)
 	if held.MergeGateDecision != "human_review" || held.MergeGateRisk != "high" || held.MergeGateReason != "Adds a destructive SQL database migration." {
 		t.Fatalf("persisted merge gate = %+v", held)

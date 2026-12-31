@@ -599,7 +599,7 @@ func TestCheckAccessDeniedLeavesPROpen(t *testing.T) {
 			github.FailOn("pr checks", message)
 			pull := pullRequest{client: ghclient.New(), repository: "owner/repo", number: 7}
 			now := time.Now()
-			got, err := ship.LookOnce(t.Context(), pull, ship.Watch{Since: now.Add(-2 * ship.StartGrace)}, now)
+			got, err := ship.LookOnce(t.Context(), pull, ship.Watch{Since: now.Add(-2 * ship.StartGrace), Head: "fakehead", ReviewHeadSHA: "fakehead", ReviewBaseSHA: "fakebase"}, now)
 			if err != nil || got.Outcome != ship.LeftOpen || !strings.Contains(got.Message, "Checks") || !strings.Contains(got.Message, "GitHub App") || got.Steward != nil || len(github.Merged()) != 0 {
 				t.Fatalf("look=%+v err=%v merges=%v", got, err, github.Merged())
 			}
@@ -619,7 +619,7 @@ func TestCheckReadTransientErrorsStillWait(t *testing.T) {
 			github.FailOn("pr checks", message)
 			pull := pullRequest{client: ghclient.New(), repository: "owner/repo", number: 7}
 			now := time.Now()
-			watch := ship.Watch{Since: now.Add(-2 * ship.StartGrace)}
+			watch := ship.Watch{Since: now.Add(-2 * ship.StartGrace), Head: "fakehead", ReviewHeadSHA: "fakehead", ReviewBaseSHA: "fakebase"}
 			got, err := ship.LookOnce(t.Context(), pull, watch, now)
 			if err == nil || got.Outcome != ship.Waiting || len(github.Merged()) != 0 {
 				t.Fatalf("look=%+v err=%v merges=%v", got, err, github.Merged())
@@ -629,6 +629,32 @@ func TestCheckReadTransientErrorsStillWait(t *testing.T) {
 			got, err = ship.LookOnce(t.Context(), pull, got.Watch, now)
 			if err != nil || got.Outcome != ship.Merged || len(github.Merged()) != 1 {
 				t.Fatalf("recovered look=%+v err=%v merges=%v", got, err, github.Merged())
+			}
+		})
+	}
+}
+
+func TestTransientBranchProtectionFailureRetries(t *testing.T) {
+	for _, tc := range []struct{ endpoint, message string }{
+		{"/rules/branches/", "gh: API rate limit exceeded (HTTP 403)"},
+		{"/protection", "gh: Server Error (HTTP 502)"},
+	} {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			github := fakegh.Install(t, "bot")
+			github.SetBranchPR("machinist/t_1", 7, "OPEN", false)
+			github.FailOn(tc.endpoint, tc.message)
+			pull := pullRequest{client: ghclient.New(), repository: "owner/repo", number: 7}
+			now := time.Now()
+			watch := ship.Watch{Head: "fakehead", ReviewHeadSHA: "fakehead", ReviewBaseSHA: "fakebase", Since: now}
+			got, err := ship.LookOnce(t.Context(), pull, watch, now)
+			var transient *ship.TransientError
+			if !errors.As(err, &transient) || got.Outcome != ship.Waiting || len(github.Merged()) != 0 {
+				t.Fatalf("look=%+v err=%v", got, err)
+			}
+			github.Recover()
+			got, err = ship.LookOnce(t.Context(), pull, got.Watch, now.Add(time.Minute))
+			if err != nil || got.Outcome != ship.Merged || len(github.Merged()) != 1 {
+				t.Fatalf("retry=%+v err=%v", got, err)
 			}
 		})
 	}

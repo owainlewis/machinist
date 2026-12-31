@@ -807,11 +807,12 @@ func (p *Poller) sync(ctx context.Context) error {
 		}
 		if err := p.syncJob(ctx, issue, job); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", job.SourceKey, err))
-			continue
 		}
+		// Even when reporting the PR failed, honor owner withdrawal.
 		// Only a job whose issue Machinist moved to In Progress on an
 		// earlier poll is watched, so a slow write is never read as a move.
-		if (job.State == tickets.StateWorking || job.State == tickets.StateWaiting) && job.Reported[tickets.ReportStarted] {
+		if (job.State == tickets.StateWorking || job.State == tickets.StateWaiting ||
+			job.State == tickets.StatePRReady && job.Shipping) && job.Reported[tickets.ReportStarted] {
 			watched[issue] = job
 		}
 	}

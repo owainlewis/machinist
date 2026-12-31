@@ -36,10 +36,11 @@ Compare the original request with the completed diff and explain in one sentence
 	s := startWith(t, options{
 		claude: builderClaudeWithCodeChange,
 		factory: func(t *testing.T, directory string) {
+			installReviewPipeline(t, directory)
 			writeFile(t, filepath.Join(directory, "scorers", "quality.md"), rubric100, 0o600)
 			writeFile(t, filepath.Join(directory, "scorers", "disabled.md"), rubric0, 0o600)
-			setPipeline(t, directory, "scored", "description: Default with quality scorer.\nextends: default\nscorers: [quality]\n")
-			setPipeline(t, directory, "rate0", "description: Default with 0% scorer.\nextends: default\nscorers: [disabled]\n")
+			setPipeline(t, directory, "scored", "description: Default with quality scorer.\nextends: with-review\nscorers: [quality]\n")
+			setPipeline(t, directory, "rate0", "description: Default with 0% scorer.\nextends: with-review\nscorers: [disabled]\n")
 			setPipeline(t, directory, "optout", "description: Explicitly disables inherited scorer.\nextends: scored\nscorers: []\n")
 		},
 	})

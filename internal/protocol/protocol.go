@@ -113,16 +113,16 @@ const ShipFile = "ship.json"
 type Ship struct {
 	// Verdict is the verdict in review.json, or empty when there was none.
 	Verdict string `json:"verdict,omitempty"`
-	// WithoutReview means the preset has no review step, so no verdict is
-	// needed.
+	// WithoutReview records a PR-only handoff. It never authorizes a merge.
 	WithoutReview bool `json:"without_review,omitempty"`
 	// Hold says why the pull request must stay open, such as an invalid
 	// review.json. Its checks are still watched, so a failed one fails the job.
 	Hold string `json:"hold,omitempty"`
-	// Head is the pull request's head commit when the step ran, after the
-	// review. Only that commit, or one the control plane's own branch update
-	// made from it, may merge.
-	Head string `json:"head,omitempty"`
+	// Head is the pull request's head commit at handoff. The review must
+	// independently identify both commits it evaluated.
+	Head          string `json:"head,omitempty"`
+	ReviewHeadSHA string `json:"review_head_sha,omitempty"`
+	ReviewBaseSHA string `json:"review_base_sha,omitempty"`
 	// MergeGateDecision, MergeGateRisk and MergeGateReason carry the judgment
 	// from merge-gate.json when the merge-gate step produced a valid verdict.
 	MergeGateDecision string `json:"merge_gate_decision,omitempty"`
