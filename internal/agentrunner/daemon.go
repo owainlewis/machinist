@@ -43,6 +43,7 @@ type Daemon struct {
 	retryTimeout      time.Duration
 	retryMaxAttempts  int
 	completeTimeout   time.Duration
+	evidenceMu        sync.Mutex
 	// maxBackoff caps the wait between polls while the control plane
 	// rejects the runner's token.
 	maxBackoff time.Duration
@@ -137,6 +138,14 @@ func (d *Daemon) Run(ctx context.Context) error {
 			}
 		}
 	}
+	// The local runner holds an exclusive data-directory lock. Non-local
+	// runners may share a directory and do not use this evidence store.
+	if d.config.Kind() == "local" {
+		pruneContext, stopPrune := context.WithCancel(ctx)
+		pruned := make(chan struct{})
+		go func() { defer close(pruned); d.pruneCompletionEvidenceUntilDone(pruneContext) }()
+		defer func() { stopPrune(); <-pruned }()
+	}
 	var slots sync.WaitGroup
 	for range d.config.Slots {
 		slots.Go(func() { d.serveSlot(ctx) })
@@ -203,9 +212,13 @@ func (d *Daemon) handle(ctx context.Context, request runner.RunRequest) {
 	defer stopRun()
 	leaseContext, stopLease := context.WithCancel(context.WithoutCancel(ctx))
 	heartbeats := make(chan struct{})
+	var stopped atomic.Bool
 	go func() {
 		defer close(heartbeats)
-		d.keepLease(leaseContext, request.RunID, stopRun)
+		d.keepLease(leaseContext, request.RunID, func() {
+			stopped.Store(true)
+			stopRun()
+		})
 	}()
 	stopEvents := d.streamRunEvents(leaseContext, request.RunID)
 
@@ -219,9 +232,21 @@ func (d *Daemon) handle(ctx context.Context, request runner.RunRequest) {
 	result := d.executor.Execute(runContext, request)
 
 	stopEvents()
-	d.report(ctx, request.RunID, result)
+	completion := completionOf(result)
+	reportErr := d.report(ctx, request.RunID, completion)
 	stopLease()
 	<-heartbeats
+	// A failed response is not proof the completion was rejected. Keep private
+	// evidence, but never replay it after the original lease is no longer known.
+	// Terminal server responses, cancelled results, and an explicit stop observed
+	// by the heartbeat do not need this uncertain-delivery evidence.
+	if d.config.Kind() == "local" && reportErr != nil && retryable(reportErr) && !stopped.Load() && result.State != runner.StateCancelled {
+		if err := d.retainCompletionEvidence(request.RunID, completion); err != nil {
+			fmt.Fprintf(d.log, "machinist: could not retain private completion evidence for run %s\n", request.RunID)
+		} else {
+			fmt.Fprintf(d.log, "machinist: retained private completion evidence for run %s; delivery remains uncertain\n", request.RunID)
+		}
+	}
 	if err := os.RemoveAll(d.runDirectory(request.RunID)); err != nil {
 		fmt.Fprintf(d.log, "machinist: remove run %s: %v\n", request.RunID, err)
 	}
@@ -253,15 +278,7 @@ func (d *Daemon) keepLease(ctx context.Context, runID string, stopRun context.Ca
 	}
 }
 
-// report sends a run's result to the control plane and returns the error that
-// ended the attempt, if any. Callers that delete the run's files must check it.
-func (d *Daemon) report(ctx context.Context, runID string, result runner.RunResult) error {
-	eventBudget := min(d.retryBudget(), defaultEventRetryTimeout)
-	if err := d.retry(ctx, callTimeout, eventBudget, func(call context.Context) error {
-		return d.flushRunEvents(call, runID)
-	}); err != nil {
-		fmt.Fprintf(d.log, "machinist: send events for run %s: %v\n", runID, err)
-	}
+func completionOf(result runner.RunResult) protocol.Completion {
 	completion := protocol.Completion{
 		State:       string(result.State),
 		Report:      result.Report,
@@ -276,11 +293,32 @@ func (d *Daemon) report(ctx context.Context, runID string, result runner.RunResu
 		Triggers:    result.Triggers,
 	}
 	completion.Tokens, completion.Cost = protocol.Totals(result.Stages)
+	return completion
+}
+
+// report sends a run's result to the control plane and returns the error that
+// ended the attempt, if any. Callers that delete the run's files must check it.
+func (d *Daemon) report(ctx context.Context, runID string, completion protocol.Completion) error {
+	eventBudget := min(d.retryBudget(), defaultEventRetryTimeout)
+	if err := d.retry(ctx, callTimeout, eventBudget, func(call context.Context) error {
+		return d.flushRunEvents(call, runID)
+	}); err != nil {
+		fmt.Fprintf(d.log, "machinist: send events for run %s: %v\n", runID, err)
+	}
 	attemptTimeout := d.completionTimeout()
 	if err := d.retry(ctx, attemptTimeout, d.retryBudget(), func(call context.Context) error {
 		return d.client.PostWithTimeout(call, attemptTimeout, "/api/v1/runs/"+runID+"/complete", completion, nil)
 	}); err != nil {
-		fmt.Fprintf(d.log, "machinist: report run %s: %v\n", runID, err)
+		// The response body may contain a private completion; do not log it.
+		var response *ResponseError
+		switch {
+		case errors.As(err, &response):
+			fmt.Fprintf(d.log, "machinist: report run %s: HTTP %d\n", runID, response.Status)
+		case errors.Is(err, context.DeadlineExceeded):
+			fmt.Fprintf(d.log, "machinist: report run %s: request timed out\n", runID)
+		default:
+			fmt.Fprintf(d.log, "machinist: report run %s: delivery failed (%T)\n", runID, err)
+		}
 		return err
 	}
 	return nil
