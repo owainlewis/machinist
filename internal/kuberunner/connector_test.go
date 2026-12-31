@@ -844,6 +844,12 @@ func TestSweepOrphansReportsOnlyConfirmedJobsInScope(t *testing.T) {
 	if len(deleted) != 2 || deleted[0] != objectName("run-", remaining) || deleted[1] != objectName("run-", fixtureRun) {
 		t.Fatalf("deleted %v", deleted)
 	}
+	for _, body := range []string{`{}`, `{"items":null}`} {
+		list = []byte(body)
+		if ids, err := c.SweepOrphans(t.Context(), io.Discard); err == nil || len(ids) != 0 {
+			t.Fatalf("accepted incomplete job list %s: %v, %v", body, ids, err)
+		}
+	}
 	c.RunnerID = ""
 	if ids, err := c.SweepOrphans(t.Context(), io.Discard); err != nil || len(ids) != 0 {
 		t.Fatalf("unscoped sweep = %v, %v", ids, err)

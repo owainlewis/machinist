@@ -72,7 +72,7 @@ func NewDaemon(runnerConfig config.Runner, executor Executor, log io.Writer) (*D
 	if log == nil {
 		log = io.Discard
 	}
-	if kube, ok := executor.(*Kubernetes); ok {
+	if kube, ok := executor.(*Kubernetes); ok && kube != nil {
 		executor = kube.forDaemon(runnerConfig.ControlPlane, token)
 	}
 	daemon := &Daemon{
@@ -145,9 +145,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 				if ctx.Err() != nil {
 					return nil
 				}
-				if d.reportLostRun(ctx, runID) {
-					d.removeRunDirectory(runID)
-				}
+				d.recoverStoppedRun(ctx, runID)
 			}
 		}
 	}
@@ -227,12 +225,9 @@ func (d *Daemon) handle(ctx context.Context, request runner.RunRequest) {
 		request.RefreshToken = func(ctx context.Context) (string, error) {
 			var reply protocol.GitHubToken
 			err := d.client.Post(ctx, "/api/v1/runs/"+request.RunID+"/github-token", struct{}{}, &reply)
-			if stopped(err) {
-				stopRun()
-				return "", runner.ErrRunStopped
-			}
 			if err != nil && !retryable(err) {
 				stopRun()
+				return "", fmt.Errorf("%w: %w", runner.ErrRunStopped, err)
 			}
 			return reply.Token, err
 		}
@@ -254,12 +249,6 @@ func (d *Daemon) removeRunDirectory(runID string) {
 	if err := os.RemoveAll(d.runDirectory(runID)); err != nil {
 		fmt.Fprintf(d.log, "machinist: remove run %s: %v\n", runID, err)
 	}
-}
-
-// reportLostRun is called only after recovery has confirmed the run stopped.
-func (d *Daemon) reportLostRun(ctx context.Context, runID string) bool {
-	err := d.report(ctx, runID, runner.RunResult{State: runner.StateCancelled, Error: "the runner restarted and lost this run"})
-	return err == nil || stopped(err)
 }
 
 func stopped(err error) bool {
@@ -317,10 +306,8 @@ func (d *Daemon) keepLease(ctx context.Context, runID string, stopRun context.Ca
 		timer.Reset(time.Until(deadline))
 	}
 	if ctx.Err() == nil {
-		// If the timer already fired, its callback owns cancellation.
-		if timer.Stop() {
-			stopRun()
-		}
+		// The timer callback may still be running. Cancel before returning.
+		stopRun()
 		fmt.Fprintf(d.log, "machinist: stopping run %s after %s without a confirmed lease renewal\n", runID, window)
 	}
 }

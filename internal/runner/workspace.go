@@ -203,6 +203,11 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 	if err := createDurableDirectory(runDirectory); err != nil {
 		return RunResult{State: StateFailed, Error: fmt.Sprintf("create run directory: %v", err)}
 	}
+	// Recovery must distinguish a run stopped before its first command
+	// from a legacy run with events and no ownership tracking.
+	if err := recordProcessOwner(runDirectory, ""); err != nil {
+		return RunResult{State: StateFailed, Error: err.Error()}
+	}
 	// Every step appends to one event log, so the sequence numbers stay
 	// continuous for the whole run.
 	log, err := newEventLogForSteps(filepath.Join(runDirectory, "events.jsonl"), len(request.Steps))

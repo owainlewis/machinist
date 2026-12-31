@@ -11,21 +11,23 @@ import (
 )
 
 // processOwnersFile lists the process owner of every step a run has started,
-// one per line. It lives in the run directory, which the runner removes when
-// the run finishes, so it only survives a runner that stopped mid-run.
+// one per line. An empty file means no command has started. Older daemons
+// left no file at all.
 const processOwnersFile = "process-owners"
 
 // recordProcessOwner appends a step's process owner to the run directory and
-// syncs it. Execute calls it before the step starts, so a runner killed at any
-// later point still leaves a record of every process it may have left running.
+// syncs it. An empty owner initializes the file without truncating any
+// existing records. Execute records each owner before starting the command.
 func recordProcessOwner(runDirectory, owner string) error {
 	file, err := os.OpenFile(filepath.Join(runDirectory, processOwnersFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("record process owner: %w", err)
 	}
-	if _, err := file.WriteString(owner + "\n"); err != nil {
-		_ = file.Close()
-		return fmt.Errorf("record process owner: %w", err)
+	if owner != "" {
+		if _, err := file.WriteString(owner + "\n"); err != nil {
+			_ = file.Close()
+			return fmt.Errorf("record process owner: %w", err)
+		}
 	}
 	if err := file.Sync(); err != nil {
 		_ = file.Close()
@@ -37,9 +39,8 @@ func recordProcessOwner(runDirectory, owner string) error {
 	return syncDirectory(runDirectory)
 }
 
-// ReadProcessOwners returns the process owners recorded for a run directory. A
-// missing or empty record supplies no evidence of ownership. A malformed
-// record is an error: the run's processes cannot be accounted for.
+// ReadProcessOwners returns nil for a missing file and a non-nil slice for
+// an existing file, even when empty. Malformed records prevent recovery.
 func ReadProcessOwners(runDirectory string) ([]string, error) {
 	raw, err := os.ReadFile(filepath.Join(runDirectory, processOwnersFile))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -48,7 +49,7 @@ func ReadProcessOwners(runDirectory string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read process owners: %w", err)
 	}
-	var owners []string
+	owners := []string{}
 	for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
 		if line == "" {
 			continue

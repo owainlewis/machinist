@@ -275,6 +275,9 @@ func (c Connector) SweepOrphans(ctx context.Context, log io.Writer) ([]string, e
 	if err := json.Unmarshal(body, &list); err != nil {
 		return nil, fmt.Errorf("read orphaned Kubernetes Jobs: %w", err)
 	}
+	if list.Items == nil {
+		return nil, errors.New("read orphaned Kubernetes Jobs: missing items array")
+	}
 	var removed []string
 	var errs []error
 	for _, job := range list.Items {

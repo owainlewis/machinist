@@ -362,6 +362,13 @@ func TestDockerDaemonSweepsOwnOrphansBeforePollingAndLeavesSiblingsUntouched(t *
 		}
 	}
 
+	orphanDirs := []string{filepath.Join(dirA, "work", lostRun), filepath.Join(dirA, "runs", lostRun)}
+	for _, dir := range orphanDirs {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	var logBuf bytes.Buffer
 	daemonA, err := NewDaemon(cfgA, executorA, &logBuf)
 	if err != nil {
@@ -391,6 +398,12 @@ func TestDockerDaemonSweepsOwnOrphansBeforePollingAndLeavesSiblingsUntouched(t *
 	}
 	if !strings.Contains(logBuf.String(), "removed orphaned docker container machinist-run_aaaaaaaaaaaaaaaaaaaaaaaa") {
 		t.Fatalf("expected daemon log to record removed orphan, got %q", logBuf.String())
+	}
+
+	for _, dir := range orphanDirs {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("sweep left %s: %v", dir, err)
+		}
 	}
 
 	// Sibling runner's container, unscoped container, and unrelated container must remain intact.

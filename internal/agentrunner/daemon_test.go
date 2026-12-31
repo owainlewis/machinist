@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1097,7 +1098,7 @@ func TestHandleKeepsFilesUntilCompletionAcknowledged(t *testing.T) {
 }
 
 func TestStoppedRefreshCancelsBeforeNextStep(t *testing.T) {
-	for _, status := range []int{401, 404, 409} {
+	for _, status := range []int{401, 403, 404, 409} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			var refreshes atomic.Int32
 			plane := newFakeControlPlane()
@@ -1122,6 +1123,9 @@ func TestStoppedRefreshCancelsBeforeNextStep(t *testing.T) {
 				Steps: []runner.Step{{Name: "build", Run: "true"}, {Name: "publish", Run: "touch '" + marker + "'"}},
 			})
 			got := plane.completion(fixtureRun)
+			if !strings.Contains(got.Error, "HTTP "+strconv.Itoa(status)) {
+				t.Errorf("missing refresh status in %q", got.Error)
+			}
 			if _, err := os.Stat(marker); !os.IsNotExist(err) || refreshes.Load() != 2 || got.State != "cancelled" || got.FailedStep != "publish" || len(got.Stages) != 2 || got.Stages[1].State != "cancelled" {
 				t.Fatalf("marker err = %v, refreshes = %d, completion = %+v", err, refreshes.Load(), got)
 			}

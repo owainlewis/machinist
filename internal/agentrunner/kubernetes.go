@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"path/filepath"
+	"strings"
 
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/kuberunner"
@@ -37,7 +39,9 @@ func (k *Kubernetes) Execute(ctx context.Context, request runner.RunRequest) run
 // with ephemeral storage. Each runner must use its own runner token. A
 // standalone runner check remains outside the daemon's sweep.
 func (k Kubernetes) forDaemon(controlPlane, token string) *Kubernetes {
-	id := sha256.Sum256([]byte("machinist/kubernetes/runner\x00" + controlPlane + "\x00" + k.dataDirectory + "\x00" + token))
+	controlPlane = strings.TrimRight(controlPlane, "/")
+	data := filepath.Clean(k.dataDirectory)
+	id := sha256.Sum256([]byte("machinist/kubernetes/runner\x00" + controlPlane + "\x00" + data + "\x00" + token))
 	k.connector.RunnerID = hex.EncodeToString(id[:12])
 	return &k
 }

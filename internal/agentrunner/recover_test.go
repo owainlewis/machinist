@@ -364,3 +364,48 @@ func TestRecoveryRetriesWorkCleanup(t *testing.T) {
 		return os.IsNotExist(err)
 	})
 }
+
+func TestRecoveryAfterFailedLocalCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		commands int
+	}{
+		{"stopped before first command", 0},
+		{"finished one command", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local, data := newLocal(t, config.Runner{})
+			plane := newFakeControlPlane()
+			plane.completeErr.Store(1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/github-token") && tc.commands == 0 {
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				plane.ServeHTTP(w, r)
+			}))
+			defer server.Close()
+			d := &Daemon{config: local.config, client: NewClient(server.URL, "token"), executor: local,
+				log: io.Discard, heartbeatInterval: time.Hour, eventInterval: time.Hour, retryMaxAttempts: 1}
+			req := localRequest(runner.Step{Name: "build", Run: "true"})
+			req.GitHubToken = "initial"
+			d.handle(t.Context(), req)
+			dir := d.runDirectory(req.RunID)
+			if _, err := os.Stat(d.eventSpool(req.RunID)); err != nil || plane.completeErr.Load() != 0 {
+				t.Fatalf("expected retained events after one failed completion: %v", err)
+			}
+			if owners, err := runner.ReadProcessOwners(dir); err != nil || owners == nil || len(owners) != tc.commands {
+				t.Fatalf("recorded owners = %v, err = %v", owners, err)
+			}
+			d.recoverLostRuns(t.Context())
+			if got := plane.completion(req.RunID); got.State != "cancelled" {
+				t.Errorf("recovery completion = %+v", got)
+			}
+			for _, path := range []string{dir, filepath.Join(data, "work", req.RunID)} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Errorf("recovery left %s: %v", path, err)
+				}
+			}
+		})
+	}
+}

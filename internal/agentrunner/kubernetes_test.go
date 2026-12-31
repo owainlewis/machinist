@@ -49,7 +49,15 @@ func TestKubernetesDaemonReportsSweptJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := NewDaemon(cfg, (*Kubernetes)(nil), io.Discard); err != nil {
+		t.Fatal(err)
+	}
 	owner := k.forDaemon(server.URL, "runner-token").connector.RunnerID
+	alias := *k
+	alias.dataDirectory += "/./"
+	if alias.forDaemon(server.URL+"//", "runner-token").connector.RunnerID != owner {
+		t.Fatal("equivalent runner configuration changed the sweep scope")
+	}
 	if owner == "" || owner == k.forDaemon(server.URL, "sibling-token").connector.RunnerID || k.connector.RunnerID != "" {
 		t.Fatal("daemon scope missing or shared with sibling or runner check")
 	}
