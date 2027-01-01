@@ -1337,3 +1337,86 @@ func TestGitHubIssuesBaseLabelErrorDedupAndRecovery(t *testing.T) {
 		t.Fatalf("tickets after fixing base label = %+v, want one job with base release/next", listed)
 	}
 }
+
+func TestGitHubBlockersDoNotHoldIndependentJobs(t *testing.T) {
+	p := newGHPolling(t)
+	p.tracker.RespectBlockers = true
+	var phase int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/dependencies/blocked_by") {
+			p.fake.ServeHTTP(w, r)
+			return
+		}
+		if strings.Contains(r.URL.Path, "/issues/2/") {
+			fmt.Fprint(w, "[]")
+			return
+		}
+		if r.URL.Query().Get("page") == "2" {
+			fmt.Fprint(w, `[{"state":"open"}]`)
+			return
+		}
+		switch phase {
+		case 0:
+			w.Header().Set("Link", "<http://"+r.Host+r.URL.Path+`?page=2>; rel="next"`)
+		case 1:
+			w.WriteHeader(403)
+			return
+		}
+		fmt.Fprint(w, `[{"state":"closed"}]`)
+	}))
+	defer server.Close()
+	p.tracker.Endpoint = server.URL
+	p.poll(t)
+	p.now = p.now.Add(time.Minute)
+	p.fake.addIssue("owner/repo", 1, "Blocked", "wait", "machinist", "alice", p.now)
+	p.fake.addIssue("owner/repo", 2, "Ready", "start", "machinist", "alice", p.now.Add(time.Second))
+	p.now = p.now.Add(time.Minute)
+	p.poll(t)
+	if got := p.tickets(t); len(got) != 1 || got[0].Title != "Ready" {
+		t.Fatalf("unexpected jobs: %+v", got)
+	}
+	phase = 1
+	p.poll(t)
+	if len(p.tickets(t)) != 1 {
+		t.Fatal("unreadable blockers started a job")
+	}
+	phase = 2
+	p.poll(t)
+	p.poll(t)
+	if len(p.tickets(t)) != 2 {
+		t.Fatal("expected exactly one new job after unblock")
+	}
+}
+
+func TestBlockedIssueDoesNotPinPagination(t *testing.T) {
+	p := newGHPolling(t)
+	p.tracker.RespectBlockers = true
+	p.fake.issuePageSize = 1
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/dependencies/blocked_by") {
+			if strings.Contains(r.URL.Path, "/issues/1/") {
+				fmt.Fprint(w, `[{"state":"open"}]`)
+			} else {
+				fmt.Fprint(w, "[]")
+			}
+			return
+		}
+		p.fake.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	p.tracker.Endpoint = server.URL
+	p.poll(t)
+	for i := 1; i <= maxGitHubPages+1; i++ {
+		p.now = p.now.Add(time.Minute)
+		actor := "mallory"
+		if i == 1 || i == maxGitHubPages+1 {
+			actor = "alice"
+		}
+		p.fake.addIssue("owner/repo", i, "issue", "body", "machinist", actor, p.now)
+	}
+	p.poll(t)
+	p.poll(t)
+	if len(p.tickets(t)) != 1 {
+		t.Fatal("later page starved behind blocker")
+	}
+}

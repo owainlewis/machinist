@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,6 +45,8 @@ var errGitHubNotFound = errors.New("github: not found")
 // follow-up comments, and posts status updates back through the GitHub REST API.
 // It implements Tracker.
 type GitHubIssues struct {
+	// Wait for open GitHub Blocked by issues before starting a new job.
+	RespectBlockers bool
 	// Token is a fixed GitHub token (such as GH_TOKEN), used when TokenFor is nil.
 	Token string
 	// TokenFor, when set, returns a repository-scoped token (such as a GitHub
@@ -163,37 +166,11 @@ func (g *GitHubIssues) Assignments(ctx context.Context, since time.Time) ([]Assi
 				if !hasGitHubLabel(item.Labels, label) {
 					continue
 				}
-				actor, givenAt, err := g.labelActor(ctx, repo, item.Number, label)
+				assignment, err := g.assignment(ctx, repo, item)
 				if err != nil {
 					return nil, err
 				}
-				issueRef := formatGitHubIssue(repo, item.Number)
-				issueURL := item.HTMLURL
-				if issueURL == "" {
-					issueURL = fmt.Sprintf("https://github.com/%s/issues/%d", repo, item.Number)
-				}
-				var labels []string
-				if len(item.Labels) > 0 {
-					labels = make([]string, 0, len(item.Labels))
-					for _, l := range item.Labels {
-						if l.Name != "" {
-							labels = append(labels, l.Name)
-						}
-					}
-				}
-				assignments = append(assignments, Assignment{
-					Key:        "github:" + issueRef,
-					Issue:      issueRef,
-					Identifier: issueRef,
-					Title:      item.Title,
-					Body:       item.Body,
-					URL:        issueURL,
-					Repo:       repo,
-					Labels:     labels,
-					Actor:      actor,
-					GivenAt:    givenAt,
-					UpdatedAt:  item.UpdatedAt,
-				})
+				assignments = append(assignments, assignment)
 			}
 			nextURL = parseNextLink(link, g.endpoint())
 		}
@@ -202,6 +179,83 @@ func (g *GitHubIssues) Assignments(ctx context.Context, since time.Time) ([]Assi
 		return assignments[a].UpdatedAt.Before(assignments[b].UpdatedAt)
 	})
 	return assignments, nil
+}
+
+func (g *GitHubIssues) assignment(ctx context.Context, repo string, item githubIssue) (Assignment, error) {
+	label := g.label()
+	actor, givenAt, err := g.labelActor(ctx, repo, item.Number, label)
+	if err != nil {
+		return Assignment{}, err
+	}
+	issueRef := formatGitHubIssue(repo, item.Number)
+	issueURL := item.HTMLURL
+	if issueURL == "" {
+		issueURL = fmt.Sprintf("https://github.com/%s/issues/%d", repo, item.Number)
+	}
+	var labels []string
+	if len(item.Labels) > 0 {
+		labels = make([]string, 0, len(item.Labels))
+		for _, l := range item.Labels {
+			if l.Name != "" {
+				labels = append(labels, l.Name)
+			}
+		}
+	}
+	return Assignment{
+		Key:        "github:" + issueRef,
+		Issue:      issueRef,
+		Identifier: issueRef,
+		Title:      item.Title,
+		Body:       item.Body,
+		URL:        issueURL,
+		Repo:       repo,
+		Labels:     labels,
+		Actor:      actor,
+		GivenAt:    givenAt,
+		UpdatedAt:  item.UpdatedAt,
+	}, nil
+}
+
+// Blocked checks only direct dependencies. GitHub may return closed issues too.
+// An unreadable or incomplete response is never permission to start work.
+func (g *GitHubIssues) Blocked(ctx context.Context, issue string) (bool, error) {
+	if !g.RespectBlockers {
+		return false, nil
+	}
+	repo, number, err := parseGitHubIssue(issue)
+	if err != nil {
+		return false, err
+	}
+	next := fmt.Sprintf("%s/repos/%s/issues/%d/dependencies/blocked_by?per_page=%d", g.endpoint(), repo, number, githubPageSize)
+	for page := 0; next != ""; page++ {
+		if page >= maxGitHubPages {
+			return false, errors.New("github: too many dependency pages")
+		}
+		var blockers []struct {
+			State string `json:"state"`
+		}
+		link, err := g.doJSON(ctx, repo, http.MethodGet, next, nil, &blockers)
+		if err != nil {
+			return false, err
+		}
+		if blockers == nil {
+			return false, errors.New("github: missing dependencies")
+		}
+		for _, b := range blockers {
+			switch b.State {
+			case "open":
+				return true, nil
+			case "closed":
+			default:
+				return false, errors.New("github: unknown dependency state")
+			}
+		}
+		next = parseNextLink(link, g.endpoint())
+		if next == "" && strings.Contains(link, `rel="next"`) {
+			return false, errors.New("github: invalid dependency page")
+		}
+	}
+	return false, nil
 }
 
 // labelActor reads the issue's timeline to find who most recently applied label.
@@ -665,4 +719,53 @@ func parseNextLink(header, baseEndpoint string) string {
 		return candidate
 	}
 	return ""
+}
+
+// Keep dependency retries separate so a long-lived blocker cannot pin
+// the shared cursor ahead of the same eight pages on every poll.
+const blockedSource = "github-blocked"
+
+func (p *Poller) retryBlocked(ctx context.Context, g *GitHubIssues) error {
+	keys, err := p.Store.CursorKeys(ctx, blockedSource)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		repo, number, err := parseGitHubIssue(key)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(g.Repositories, repo) {
+			continue
+		}
+		var item githubIssue
+		target := fmt.Sprintf("%s/repos/%s/issues/%d", g.endpoint(), repo, number)
+		_, err = g.doJSON(ctx, repo, http.MethodGet, target, nil, &item)
+		if errors.Is(err, ErrRateLimited) {
+			return err
+		}
+		if err != nil || item.Number != number {
+			continue
+		}
+		if item.State == "open" && !item.isPR() && hasGitHubLabel(item.Labels, g.label()) {
+			assignment, err := g.assignment(ctx, repo, item)
+			if err != nil {
+				return err
+			}
+			outcome, err := p.handle(ctx, assignment)
+			if err != nil {
+				return err
+			}
+			if outcome == handledLater {
+				return nil
+			}
+			if outcome == handledBlocked {
+				continue
+			}
+		}
+		if err := p.Store.DeleteCursor(ctx, blockedSource, key); err != nil {
+			return err
+		}
+	}
+	return nil
 }

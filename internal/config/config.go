@@ -309,6 +309,8 @@ func validGitHubRepo(repo string) bool {
 // by polling the GitHub REST API on an interval. It is off until allowed_users
 // is configured.
 type GitHubIssues struct {
+	// Wait for open GitHub Blocked by issues before starting a new job.
+	RespectBlockers bool `yaml:"respect_blockers"`
 	// Label is the GitHub label whose application queues a job. Defaults to "machinist".
 	Label string `yaml:"label"`
 	// InProgressLabel is an optional label added when a job starts and removed
@@ -671,7 +673,7 @@ func applyAuthDefaults(auth Auth, getenv func(string) string) (Auth, error) {
 }
 
 func applyGitHubIssuesDefaults(ghIssues GitHubIssues, github GitHub, getenv func(string) string) (GitHubIssues, error) {
-	configured := ghIssues.Label != "" ||
+	configured := ghIssues.RespectBlockers || ghIssues.Label != "" ||
 		ghIssues.InProgressLabel != "" ||
 		ghIssues.AllowedUsers != nil ||
 		ghIssues.Repositories != nil ||

@@ -416,6 +416,11 @@ func (p *Poller) Poll(ctx context.Context) error {
 			return err
 		}
 	}
+	if g, ok := p.Tracker.(*GitHubIssues); ok {
+		if err := p.retryBlocked(ctx, g); err != nil {
+			return err
+		}
+	}
 	assignments, err := p.Tracker.Assignments(ctx, since)
 	if err != nil {
 		return err
@@ -429,6 +434,12 @@ func (p *Poller) Poll(ctx context.Context) error {
 		}
 		if outcome == handledLater {
 			break
+		}
+		if outcome == handledBlocked {
+			// Record the retry before advancing, even if the issue never changes again.
+			if err := p.Store.SetCursor(ctx, blockedSource, assignment.Issue, assignment.UpdatedAt); err != nil {
+				return err
+			}
 		}
 		if outcome == handledStarted {
 			started++
@@ -567,6 +578,7 @@ type handled int
 
 const (
 	handledLater handled = iota
+	handledBlocked
 	handledStarted
 	handledSkipped
 )
@@ -608,6 +620,16 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 	if baseReason != "" {
 		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, baseReason)
 		return handledSkipped, p.invalidBase(ctx, assignment, baseReason)
+	}
+	if deps, ok := p.Tracker.(*GitHubIssues); ok {
+		blocked, err := deps.Blocked(ctx, assignment.Issue)
+		if errors.Is(err, ErrRateLimited) {
+			return handledLater, err
+		}
+		if err != nil || blocked {
+			fmt.Fprintf(p.log(), "machinist: %s issue %s waits for dependencies: open or unavailable\n", name, assignment.Identifier)
+			return handledBlocked, nil
+		}
 	}
 	if !p.allow(p.clock()) {
 		fmt.Fprintf(p.log(), "machinist: %s issue %s waits: %d jobs started in the last hour\n", name, assignment.Identifier, p.MaxJobsPerHour)
