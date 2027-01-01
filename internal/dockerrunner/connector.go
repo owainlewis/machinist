@@ -598,7 +598,8 @@ func (c Connector) prepareRunDirs(root, scratch string) (RunDirs, string, error)
 		Tmp:       filepath.Join(scratch, "tmp"),
 		Exchange:  filepath.Join(scratch, "exchange"),
 	}
-	for _, dir := range []string{dirs.Workspace, dirs.Control, dirs.Home, dirs.Tmp, dirs.Exchange} {
+	// Codex requires an explicit CODEX_HOME to exist before it starts.
+	for _, dir := range []string{dirs.Workspace, dirs.Control, dirs.Home, filepath.Join(dirs.Home, ".codex"), dirs.Tmp, dirs.Exchange} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return RunDirs{}, "", fmt.Errorf("create run directory %q: %w", dir, err)
 		}
