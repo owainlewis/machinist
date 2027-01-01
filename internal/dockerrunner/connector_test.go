@@ -45,6 +45,29 @@ func fixtureRequest() runner.RunRequest {
 	}
 }
 
+func TestPrepareRunDirsCreatesPrivateCodexHomePerStep(t *testing.T) {
+	root := t.TempDir()
+	c := Connector{}
+	for i := range 2 {
+		dirs, _, err := c.prepareRunDirs(root, filepath.Join(root, fmt.Sprintf("step-%d", i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		home := filepath.Join(dirs.Home, ".codex")
+		info, err := os.Stat(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Fatalf("CODEX_HOME mode = %v, want a private directory", info.Mode())
+		}
+		// The next step must start without the first step's state.
+		if err := os.Mkdir(filepath.Join(home, "sessions"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestBuildRunArgsHardenedDefaults(t *testing.T) {
 	c := Connector{
 		Config: fixtureConfig(),
@@ -83,6 +106,7 @@ func TestBuildRunArgsHardenedDefaults(t *testing.T) {
 		"-v /data/work/" + fixtureRun + "/exchange:/exchange:rw",
 		"-w /work/workspace",
 		"-e HOME=/home/agent",
+		"-e CODEX_HOME=/home/agent/.codex",
 		"-e GH_TOKEN",
 		"-e ANTHROPIC_API_KEY",
 		"-e OPENAI_API_KEY",
