@@ -202,6 +202,9 @@ func (g GitHub) StewardRetryLimit() int {
 type GitHubApp struct {
 	ID             int64  `yaml:"id"`
 	PrivateKeyFile string `yaml:"private_key_file"`
+	// RerunWorkflows lets a run re-run workflow runs (Actions: write), which also allows
+	// cancelling runs and managing caches and artifacts. Off unless set.
+	RerunWorkflows bool `yaml:"rerun_workflows"`
 }
 
 // Linear starts jobs from issues assigned to the Machinist app, by asking
